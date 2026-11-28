@@ -1,0 +1,819 @@
+'use strict';
+
+const { execFile } = require('child_process');
+const dns = require('dns').promises;
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const IS_WINDOWS = process.platform === 'win32';
+const POWERSHELL_EXE = IS_WINDOWS
+  ? path.join(
+      process.env.SystemRoot || 'C:\\Windows',
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe'
+    )
+  : 'powershell.exe';
+const NETSH_EXE = IS_WINDOWS
+  ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'netsh.exe')
+  : 'netsh';
+const NET_EXE = IS_WINDOWS
+  ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'net.exe')
+  : 'net';
+
+// ---------------------------------------------------------------------------
+// Strict input validation helpers (defense against command/argument injection)
+// ---------------------------------------------------------------------------
+
+const SAFE_RULE_SUFFIX_RE = /^[A-Za-z0-9._-]{1,68}$/;
+const WIN_EXECUTABLE_RE = /^[A-Za-z]:\\[^<>:"/|?*\r\n\0]+\.(exe|com|bat|cmd|bin)$/i;
+const IPV4_OR_CIDR_RE =
+  /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\/(?:3[0-2]|[12]?\d))?$/;
+const IPV6_OR_CIDR_RE = /^[0-9a-fA-F:]{2,39}(?:\/(?:12[0-8]|1[01]\d|[1-9]?\d))?$/;
+const DOMAIN_RE =
+  /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/;
+
+function buildManagedRuleName(ruleId, suffix = '') {
+  const cleaned = String(ruleId || '')
+    .replace(/[^A-Za-z0-9._-]/g, '_')
+    .slice(0, 56);
+  const fullSuffix = suffix ? `${cleaned}_${suffix}` : cleaned;
+  if (!SAFE_RULE_SUFFIX_RE.test(fullSuffix)) {
+    throw new Error('Invalid firewall rule identifier.');
+  }
+  return `GlassShark_${fullSuffix}`;
+}
+
+function validateWindowsExecutablePath(rawPath) {
+  if (typeof rawPath !== 'string' || rawPath.length < 6 || rawPath.length > 320) {
+    throw new Error('Invalid executable path.');
+  }
+  const normalized = path.win32.normalize(rawPath.trim());
+  if (normalized.includes('..') || !WIN_EXECUTABLE_RE.test(normalized)) {
+    throw new Error('Executable path failed Windows path validation.');
+  }
+  if (IS_WINDOWS && !fs.existsSync(normalized)) {
+    throw new Error('Executable path does not exist on disk.');
+  }
+  return normalized;
+}
+
+function validateIpOrCidr(raw) {
+  const cleaned = String(raw || '').trim();
+  if (IPV4_OR_CIDR_RE.test(cleaned)) return cleaned;
+  if (cleaned.includes(':') && IPV6_OR_CIDR_RE.test(cleaned)) return cleaned;
+  throw new Error('Invalid IP address or CIDR block.');
+}
+
+function validatePort(raw) {
+  const str = String(raw || '').trim();
+  if (!/^\d{1,5}$/.test(str)) {
+    throw new Error('Port must be a number between 1 and 65535.');
+  }
+  const num = Number(str);
+  if (!Number.isInteger(num) || num < 1 || num > 65535) {
+    throw new Error('Port must be between 1 and 65535.');
+  }
+  return String(num);
+}
+
+function validateDomain(raw) {
+  const cleaned = String(raw || '').trim().toLowerCase();
+  if (!DOMAIN_RE.test(cleaned)) {
+    throw new Error('Invalid domain name.');
+  }
+  return cleaned;
+}
+
+function normalizeDirections(dir) {
+  if (dir === 'in' || dir === 'inbound') return ['in'];
+  if (dir === 'out' || dir === 'outbound') return ['out'];
+  if (dir === 'both') return ['in', 'out'];
+  throw new Error('Invalid firewall direction.');
+}
+
+function execFileSafe(binary, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      binary,
+      args,
+      {
+        shell: false,
+        windowsHide: true,
+        timeout: options.timeout || 12000,
+        maxBuffer: options.maxBuffer || 8 * 1024 * 1024,
+        env: options.env || process.env,
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          const err = new Error(
+            (stderr || stdout || error.message || 'Command failed').toString().trim()
+          );
+          err.code = error.code;
+          reject(err);
+          return;
+        }
+        resolve({
+          stdout: (stdout || '').toString(),
+          stderr: (stderr || '').toString(),
+        });
+      }
+    );
+  });
+}
+
+function encodePsCommand(script) {
+  return Buffer.from(script, 'utf16le').toString('base64');
+}
+
+// ---------------------------------------------------------------------------
+// Static read-only PowerShell telemetry scripts (ZERO user input interpolated)
+// ---------------------------------------------------------------------------
+
+const NETWORK_SNAPSHOT_PS = `
+$ErrorActionPreference = 'SilentlyContinue'
+
+$adapters = @(Get-NetAdapterStatistics | ForEach-Object {
+  [PSCustomObject]@{
+    name = $_.Name
+    rxBytes = [double]$_.ReceivedBytes
+    txBytes = [double]$_.SentBytes
+    rxUnicast = [double]$_.ReceivedUnicastPackets
+    txUnicast = [double]$_.SentUnicastPackets
+  }
+})
+
+$tcp = @(Get-NetTCPConnection | Where-Object {
+  $_.State -in @('Established', 'SynSent', 'SynReceived', 'CloseWait', 'FinWait1', 'FinWait2') -and
+  $_.RemoteAddress -notin @('0.0.0.0', '::', '127.0.0.1', '::1')
+} | Select-Object -First 280 | ForEach-Object {
+  [PSCustomObject]@{
+    pid = [int]$_.OwningProcess
+    localAddress = $_.LocalAddress
+    localPort = [int]$_.LocalPort
+    remoteAddress = $_.RemoteAddress
+    remotePort = [int]$_.RemotePort
+    state = $_.State.ToString()
+    proto = 'TCP'
+  }
+})
+
+$pidSet = @{}
+foreach ($c in $tcp) {
+  if ($c.pid -gt 0) { $pidSet[$c.pid] = $true }
+}
+
+$procs = @()
+if ($pidSet.Count -gt 0) {
+  $allPids = @($pidSet.Keys)
+  $procMap = @{}
+  foreach ($p in (Get-Process -Id $allPids)) {
+    $procMap[$p.Id] = $p
+  }
+  foreach ($procId in $allPids) {
+    $p = $procMap[$procId]
+    if ($null -ne $p) {
+      $exePath = ''
+      $company = ''
+      $desc = ''
+      try { $exePath = $p.Path } catch {}
+      try { $company = $p.Company } catch {}
+      try { $desc = $p.Description } catch {}
+      $procs += [PSCustomObject]@{
+        pid = [int]$procId
+        name = $p.ProcessName
+        path = if ($exePath) { $exePath } else { '' }
+        company = if ($company) { $company } else { '' }
+        description = if ($desc) { $desc } else { '' }
+        cpuSec = if ($p.CPU) { [math]::Round([double]$p.CPU, 2) } else { 0 }
+        ramMB = [math]::Round(($p.WorkingSet64 / 1MB), 1)
+      }
+    }
+  }
+}
+
+$dns = @(Get-DnsClientCache | Where-Object {
+  $_.Data -and $_.Entry -and $_.Type -in @(1, 28, 5, 65)
+} | Select-Object -First 40 | ForEach-Object {
+  [PSCustomObject]@{
+    domain = $_.Entry
+    data = $_.Data
+    type = [int]$_.Type
+    status = [int]$_.Status
+    ttl = [int]$_.TimeToLive
+  }
+})
+
+$neighbors = @(Get-NetNeighbor -AddressFamily IPv4 | Where-Object {
+  $_.State -in @('Reachable', 'Stale', 'Delay', 'Probe', 'Permanent') -and
+  $_.IPAddress -notlike '224.*' -and
+  $_.IPAddress -notlike '239.*' -and
+  $_.IPAddress -notlike '255.*' -and
+  $_.IPAddress -ne '127.0.0.1' -and
+  $_.LinkLayerAddress -and
+  $_.LinkLayerAddress -ne '00-00-00-00-00-00' -and
+  $_.LinkLayerAddress -ne 'FF-FF-FF-FF-FF-FF'
+} | Select-Object -First 48 | ForEach-Object {
+  [PSCustomObject]@{
+    ip = $_.IPAddress
+    mac = $_.LinkLayerAddress
+    state = $_.State.ToString()
+    iface = $_.InterfaceAlias
+  }
+})
+
+$fwRules = @(Get-NetFirewallRule -DisplayName 'GlassShark_*' | Select-Object -First 120 | ForEach-Object {
+  [PSCustomObject]@{
+    name = $_.DisplayName
+    enabled = ($_.Enabled.ToString() -eq 'True')
+    direction = $_.Direction.ToString()
+    action = $_.Action.ToString()
+  }
+})
+
+$result = [PSCustomObject]@{
+  timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  hostname = $env:COMPUTERNAME
+  adapters = $adapters
+  connections = $tcp
+  processes = $procs
+  dnsCache = $dns
+  neighbors = $neighbors
+  firewallRules = $fwRules
+}
+
+$result | ConvertTo-Json -Depth 5 -Compress
+`;
+
+const HARDWARE_SNAPSHOT_PS = `
+$ErrorActionPreference = 'SilentlyContinue'
+
+$cpuObj = Get-CimInstance Win32_Processor | Select-Object -First 1
+$osObj = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1
+$gpuObj = Get-CimInstance Win32_VideoController | Select-Object -First 1
+$diskObj = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'" | Select-Object -First 1
+$nicObj = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Select-Object -First 1
+
+$topProcs = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 14 | ForEach-Object {
+  [PSCustomObject]@{
+    pid = [int]$_.Id
+    name = $_.ProcessName
+    cpuSec = if ($_.CPU) { [math]::Round([double]$_.CPU, 2) } else { 0 }
+    ramMB = [math]::Round(($_.WorkingSet64 / 1MB), 1)
+  }
+})
+
+$totalRamGB = if ($osObj.TotalVisibleMemorySize) { [math]::Round(([double]$osObj.TotalVisibleMemorySize / 1MB), 1) } else { 16.0 }
+$freeRamGB = if ($osObj.FreePhysicalMemory) { [math]::Round(([double]$osObj.FreePhysicalMemory / 1MB), 1) } else { 8.0 }
+$usedRamGB = [math]::Round([math]::Max(0.5, ($totalRamGB - $freeRamGB)), 1)
+
+$diskTotalGB = if ($diskObj.Size) { [math]::Round(([double]$diskObj.Size / 1GB), 0) } else { 512 }
+$diskFreeGB = if ($diskObj.FreeSpace) { [math]::Round(([double]$diskObj.FreeSpace / 1GB), 0) } else { 200 }
+$diskUsedGB = [math]::Max(0, ($diskTotalGB - $diskFreeGB))
+
+$uptimeSec = 0
+if ($osObj.LastBootUpTime) {
+  $uptimeSec = [math]::Round(((Get-Date) - $osObj.LastBootUpTime).TotalSeconds)
+}
+
+$linkMbps = 1000
+if ($nicObj -and $nicObj.LinkSpeed) {
+  if ($nicObj.LinkSpeed -match '([0-9\\.]+)\\s*Gbps') { $linkMbps = [int]([double]$Matches[1] * 1000) }
+  elseif ($nicObj.LinkSpeed -match '([0-9\\.]+)\\s*Mbps') { $linkMbps = [int]([double]$Matches[1]) }
+}
+
+$result = [PSCustomObject]@{
+  timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  cpuPct = if ($null -ne $cpuObj.LoadPercentage) { [int]$cpuObj.LoadPercentage } else { 0 }
+  cpuClockGhz = if ($cpuObj.CurrentClockSpeed) { [math]::Round(([double]$cpuObj.CurrentClockSpeed / 1000), 2) } else { 3.2 }
+  cpuCores = if ($cpuObj.NumberOfLogicalProcessors) { [int]$cpuObj.NumberOfLogicalProcessors } else { 8 }
+  ramUsedGB = $usedRamGB
+  ramTotalGB = $totalRamGB
+  gpuName = if ($gpuObj.Name) { $gpuObj.Name } else { 'Windows Display Adapter' }
+  vramTotalGB = if ($gpuObj.AdapterRAM -and $gpuObj.AdapterRAM -gt 0) { [math]::Round(([double]$gpuObj.AdapterRAM / 1GB), 1) } else { 4.0 }
+  diskUsedGB = $diskUsedGB
+  diskTotalGB = $diskTotalGB
+  nicName = if ($nicObj.InterfaceDescription) { $nicObj.InterfaceDescription } else { 'Windows Network Adapter' }
+  nicLinkMbps = $linkMbps
+  uptimeSeconds = $uptimeSec
+  processes = $topProcs
+}
+
+$result | ConvertTo-Json -Depth 4 -Compress
+`;
+
+const LAN_NEIGHBOR_SCAN_PS = `
+$ErrorActionPreference = 'SilentlyContinue'
+$neighbors = @(Get-NetNeighbor -AddressFamily IPv4 | Where-Object {
+  $_.State -in @('Reachable', 'Stale', 'Delay', 'Probe', 'Permanent') -and
+  $_.IPAddress -notlike '224.*' -and
+  $_.IPAddress -notlike '239.*' -and
+  $_.IPAddress -notlike '255.*' -and
+  $_.IPAddress -ne '127.0.0.1' -and
+  $_.LinkLayerAddress -and
+  $_.LinkLayerAddress -ne '00-00-00-00-00-00' -and
+  $_.LinkLayerAddress -ne 'FF-FF-FF-FF-FF-FF'
+} | Select-Object -First 64 | ForEach-Object {
+  $hostName = ''
+  try {
+    $resolved = [System.Net.Dns]::GetHostEntry($_.IPAddress)
+    if ($resolved -and $resolved.HostName) { $hostName = $resolved.HostName }
+  } catch {}
+  [PSCustomObject]@{
+    ip = $_.IPAddress
+    mac = $_.LinkLayerAddress
+    state = $_.State.ToString()
+    iface = $_.InterfaceAlias
+    hostname = $hostName
+  }
+})
+$neighbors | ConvertTo-Json -Depth 3 -Compress
+`;
+
+const ELEVATE_SELF_PS = `
+$exe = $env:GLASSSHARK_ELEVATE_EXE
+if ($exe -and (Test-Path -LiteralPath $exe)) {
+  Start-Process -FilePath $exe -Verb RunAs
+}
+`;
+
+const NETWORK_SNAPSHOT_B64 = encodePsCommand(NETWORK_SNAPSHOT_PS);
+const HARDWARE_SNAPSHOT_B64 = encodePsCommand(HARDWARE_SNAPSHOT_PS);
+const LAN_NEIGHBOR_SCAN_B64 = encodePsCommand(LAN_NEIGHBOR_SCAN_PS);
+const ELEVATE_SELF_B64 = encodePsCommand(ELEVATE_SELF_PS);
+
+// ---------------------------------------------------------------------------
+// Delta tracking & cached Authenticode signature verification
+// ---------------------------------------------------------------------------
+
+let prevAdapterSample = null; // { timestamp, rxBytes, txBytes, rxPackets, txPackets }
+let prevProcCpuSample = new Map(); // pid -> { timestamp, cpuSec }
+const signatureCache = new Map(); // exePath -> { signed: boolean, publisher: string, checkedAt: number }
+
+const SIGN_CHECK_PS = `
+$ErrorActionPreference = 'SilentlyContinue'
+$p = $env:GLASSSHARK_SIG_PATH
+if (-not $p -or -not (Test-Path -LiteralPath $p)) {
+  '{"signed":false,"publisher":"Unknown Publisher"}'
+  exit 0
+}
+$sig = Get-AuthenticodeSignature -FilePath $p
+$signed = ($sig -and $sig.Status -eq 'Valid')
+$subj = ''
+if ($sig -and $sig.SignerCertificate -and $sig.SignerCertificate.Subject) {
+  if ($sig.SignerCertificate.Subject -match 'CN=([^,]+)') {
+    $subj = $Matches[1].Trim('"')
+  }
+}
+[PSCustomObject]@{
+  signed = $signed
+  publisher = if ($subj) { $subj } else { 'Unsigned Executable' }
+} | ConvertTo-Json -Compress
+`;
+const SIGN_CHECK_B64 = encodePsCommand(SIGN_CHECK_PS);
+
+async function checkSignatureCached(exePath) {
+  if (!IS_WINDOWS || !exePath) {
+    return { signed: false, publisher: 'Unknown Publisher' };
+  }
+  const key = exePath.toLowerCase();
+  const cached = signatureCache.get(key);
+  if (cached && Date.now() - cached.checkedAt < 10 * 60_000) {
+    return cached;
+  }
+
+  // Fast heuristic for built-in Windows binaries to avoid excessive PowerShell spawns
+  const sysRoot = (process.env.SystemRoot || 'C:\\Windows').toLowerCase();
+  if (key.startsWith(sysRoot + '\\system32\\') || key.startsWith(sysRoot + '\\syswow64\\')) {
+    const entry = { signed: true, publisher: 'Microsoft Windows', checkedAt: Date.now() };
+    signatureCache.set(key, entry);
+    return entry;
+  }
+
+  try {
+    const normalized = validateWindowsExecutablePath(exePath);
+    const { stdout } = await execFileSafe(
+      POWERSHELL_EXE,
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', SIGN_CHECK_B64],
+      {
+        timeout: 4500,
+        env: { ...process.env, GLASSSHARK_SIG_PATH: normalized },
+      }
+    );
+    const parsed = JSON.parse(stdout.trim() || '{}');
+    const entry = {
+      signed: Boolean(parsed.signed),
+      publisher: typeof parsed.publisher === 'string' && parsed.publisher ? parsed.publisher : 'Unsigned Executable',
+      checkedAt: Date.now(),
+    };
+    signatureCache.set(key, entry);
+    return entry;
+  } catch {
+    const entry = { signed: false, publisher: 'Unverified Publisher', checkedAt: Date.now() };
+    signatureCache.set(key, entry);
+    return entry;
+  }
+}
+
+function asArray(val) {
+  if (!val) return [];
+  return Array.isArray(val) ? val : [val];
+}
+
+// ---------------------------------------------------------------------------
+// Public Windows 11 Bridge API
+// ---------------------------------------------------------------------------
+
+async function checkAdminPrivileges() {
+  if (!IS_WINDOWS) return false;
+  try {
+    await execFileSafe(NET_EXE, ['session'], { timeout: 3000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function pollNetworkSnapshot() {
+  if (!IS_WINDOWS) {
+    return { supported: false, platform: process.platform };
+  }
+
+  const { stdout } = await execFileSafe(
+    POWERSHELL_EXE,
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', NETWORK_SNAPSHOT_B64],
+    { timeout: 10000 }
+  );
+
+  const raw = JSON.parse(stdout.trim() || '{}');
+  const now = Number(raw.timestamp) || Date.now();
+  const adapters = asArray(raw.adapters);
+  const connections = asArray(raw.connections);
+  const processes = asArray(raw.processes);
+  const dnsCache = asArray(raw.dnsCache);
+  const neighbors = asArray(raw.neighbors);
+  const firewallRules = asArray(raw.firewallRules);
+
+  // Sum all active network interfaces to compute accurate live download/upload bytes/sec
+  let rxBytes = 0;
+  let txBytes = 0;
+  let rxPackets = 0;
+  let txPackets = 0;
+  for (const a of adapters) {
+    rxBytes += Number(a.rxBytes) || 0;
+    txBytes += Number(a.txBytes) || 0;
+    rxPackets += Number(a.rxUnicast) || 0;
+    txPackets += Number(a.txUnicast) || 0;
+  }
+
+  let totalInBps = 0;
+  let totalOutBps = 0;
+  let packetsInPerSec = 0;
+  let packetsOutPerSec = 0;
+
+  if (prevAdapterSample && now > prevAdapterSample.timestamp) {
+    const dtSec = Math.max(0.25, (now - prevAdapterSample.timestamp) / 1000);
+    if (rxBytes >= prevAdapterSample.rxBytes) {
+      totalInBps = Math.round((rxBytes - prevAdapterSample.rxBytes) / dtSec);
+    }
+    if (txBytes >= prevAdapterSample.txBytes) {
+      totalOutBps = Math.round((txBytes - prevAdapterSample.txBytes) / dtSec);
+    }
+    if (rxPackets >= prevAdapterSample.rxPackets) {
+      packetsInPerSec = Math.round((rxPackets - prevAdapterSample.rxPackets) / dtSec);
+    }
+    if (txPackets >= prevAdapterSample.txPackets) {
+      packetsOutPerSec = Math.round((txPackets - prevAdapterSample.txPackets) / dtSec);
+    }
+  }
+  prevAdapterSample = { timestamp: now, rxBytes, txBytes, rxPackets, txPackets };
+
+  // Enrich up to 2 uncached process paths per tick with real Windows Authenticode signature checks
+  let sigLookupsThisTick = 0;
+  const enrichedProcesses = [];
+  for (const p of processes) {
+    let sig = { signed: Boolean(p.company), publisher: p.company || 'Unknown Publisher' };
+    if (p.path) {
+      const cached = signatureCache.get(p.path.toLowerCase());
+      if (cached) {
+        sig = cached;
+      } else if (sigLookupsThisTick < 2) {
+        sigLookupsThisTick += 1;
+        sig = await checkSignatureCached(p.path);
+      }
+    }
+    enrichedProcesses.push({
+      pid: Number(p.pid) || 0,
+      name: String(p.name || 'Unknown'),
+      path: String(p.path || ''),
+      company: String(p.company || sig.publisher || 'Unknown Publisher'),
+      description: String(p.description || ''),
+      signed: Boolean(sig.signed),
+      publisher: String(sig.publisher || p.company || 'Unknown Publisher'),
+      cpuSec: Number(p.cpuSec) || 0,
+      ramMB: Number(p.ramMB) || 0,
+    });
+  }
+
+  return {
+    supported: true,
+    platform: 'win32',
+    timestamp: now,
+    hostname: String(raw.hostname || os.hostname()),
+    totalInBps,
+    totalOutBps,
+    packetsInPerSec,
+    packetsOutPerSec,
+    connections,
+    processes: enrichedProcesses,
+    dnsCache,
+    neighbors,
+    firewallRules,
+  };
+}
+
+async function pollHardwareSnapshot() {
+  if (!IS_WINDOWS) {
+    return { supported: false, platform: process.platform };
+  }
+
+  const { stdout } = await execFileSafe(
+    POWERSHELL_EXE,
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', HARDWARE_SNAPSHOT_B64],
+    { timeout: 10000 }
+  );
+  const raw = JSON.parse(stdout.trim() || '{}');
+  const now = Number(raw.timestamp) || Date.now();
+  const logicalCores = Math.max(1, Number(raw.cpuCores) || os.cpus().length || 4);
+
+  const processes = asArray(raw.processes).map((p) => {
+    const pid = Number(p.pid) || 0;
+    const cpuSec = Number(p.cpuSec) || 0;
+    let cpuPct = 0;
+    const prev = prevProcCpuSample.get(pid);
+    if (prev && now > prev.timestamp && cpuSec >= prev.cpuSec) {
+      const dtSec = Math.max(0.5, (now - prev.timestamp) / 1000);
+      cpuPct = Math.min(100, Math.round((((cpuSec - prev.cpuSec) / dtSec) / logicalCores) * 1000) / 10);
+    }
+    prevProcCpuSample.set(pid, { timestamp: now, cpuSec });
+    return {
+      pid,
+      name: String(p.name || 'Process'),
+      ramMB: Number(p.ramMB) || 0,
+      cpuPct,
+    };
+  });
+
+  // Trim stale PIDs from cache
+  if (prevProcCpuSample.size > 300) {
+    for (const [k, v] of prevProcCpuSample.entries()) {
+      if (now - v.timestamp > 60_000) prevProcCpuSample.delete(k);
+    }
+  }
+
+  return {
+    supported: true,
+    timestamp: now,
+    cpuPct: Math.min(100, Math.max(0, Number(raw.cpuPct) || 0)),
+    cpuClockGhz: Number(raw.cpuClockGhz) || 3.2,
+    cpuCores: logicalCores,
+    ramUsedGB: Number(raw.ramUsedGB) || 0,
+    ramTotalGB: Number(raw.ramTotalGB) || 16,
+    gpuName: String(raw.gpuName || 'Windows Display Adapter'),
+    vramTotalGB: Number(raw.vramTotalGB) || 4,
+    diskUsedGB: Number(raw.diskUsedGB) || 0,
+    diskTotalGB: Number(raw.diskTotalGB) || 512,
+    nicName: String(raw.nicName || 'Windows Network Adapter'),
+    nicLinkMbps: Number(raw.nicLinkMbps) || 1000,
+    uptimeSeconds: Number(raw.uptimeSeconds) || Math.round(os.uptime()),
+    processes,
+  };
+}
+
+async function scanLanNeighbors() {
+  if (!IS_WINDOWS) return [];
+  const { stdout } = await execFileSafe(
+    POWERSHELL_EXE,
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', LAN_NEIGHBOR_SCAN_B64],
+    { timeout: 14000 }
+  );
+  const parsed = JSON.parse(stdout.trim() || '[]');
+  return asArray(parsed);
+}
+
+// ---------------------------------------------------------------------------
+// Windows Defender Firewall Enforcement (netsh.exe, GlassShark_ prefix scoped)
+// ---------------------------------------------------------------------------
+
+async function blockAppInFirewall(ruleId, programPath) {
+  if (!IS_WINDOWS) return { ok: false, error: 'Windows Defender Firewall requires Windows 11.' };
+  const validPath = validateWindowsExecutablePath(programPath);
+  const ruleOut = buildManagedRuleName(ruleId, 'app_out');
+  const ruleIn = buildManagedRuleName(ruleId, 'app_in');
+
+  // Remove any stale rules with the same managed name before adding
+  await execFileSafe(NETSH_EXE, ['advfirewall', 'firewall', 'delete', 'rule', `name=${ruleOut}`]).catch(() => {});
+  await execFileSafe(NETSH_EXE, ['advfirewall', 'firewall', 'delete', 'rule', `name=${ruleIn}`]).catch(() => {});
+
+  await execFileSafe(NETSH_EXE, [
+    'advfirewall',
+    'firewall',
+    'add',
+    'rule',
+    `name=${ruleOut}`,
+    'dir=out',
+    'action=block',
+    `program=${validPath}`,
+    'enable=yes',
+    'profile=any',
+  ]);
+  await execFileSafe(NETSH_EXE, [
+    'advfirewall',
+    'firewall',
+    'add',
+    'rule',
+    `name=${ruleIn}`,
+    'dir=in',
+    'action=block',
+    `program=${validPath}`,
+    'enable=yes',
+    'profile=any',
+  ]);
+
+  return { ok: true, rules: [ruleOut, ruleIn] };
+}
+
+async function unblockAppInFirewall(ruleId) {
+  if (!IS_WINDOWS) return { ok: false, error: 'Windows Defender Firewall requires Windows 11.' };
+  const ruleOut = buildManagedRuleName(ruleId, 'app_out');
+  const ruleIn = buildManagedRuleName(ruleId, 'app_in');
+
+  await execFileSafe(NETSH_EXE, ['advfirewall', 'firewall', 'delete', 'rule', `name=${ruleOut}`]).catch(() => {});
+  await execFileSafe(NETSH_EXE, ['advfirewall', 'firewall', 'delete', 'rule', `name=${ruleIn}`]).catch(() => {});
+
+  return { ok: true, removed: [ruleOut, ruleIn] };
+}
+
+async function addCustomFirewallRule(ruleId, target, targetType, direction) {
+  if (!IS_WINDOWS) return { ok: false, error: 'Windows Defender Firewall requires Windows 11.' };
+  const dirs = normalizeDirections(direction);
+  const created = [];
+
+  if (targetType === 'ip') {
+    const validIp = validateIpOrCidr(target);
+    for (const dir of dirs) {
+      const name = buildManagedRuleName(ruleId, `ip_${dir}`);
+      await execFileSafe(NETSH_EXE, ['advfirewall', 'firewall', 'delete', 'rule', `name=${name}`]).catch(() => {});
+      await execFileSafe(NETSH_EXE, [
+        'advfirewall',
+        'firewall',
+        'add',
+        'rule',
+        `name=${name}`,
+        `dir=${dir}`,
+        'action=block',
+        `remoteip=${validIp}`,
+        'enable=yes',
+        'profile=any',
+      ]);
+      created.push(name);
+    }
+    return { ok: true, rules: created };
+  }
+
+  if (targetType === 'port') {
+    const validPort = validatePort(target);
+    for (const dir of dirs) {
+      for (const proto of ['TCP', 'UDP']) {
+        const name = buildManagedRuleName(ruleId, `p_${dir}_${proto}`);
+        await execFileSafe(NETSH_EXE, ['advfirewall', 'firewall', 'delete', 'rule', `name=${name}`]).catch(() => {});
+        await execFileSafe(NETSH_EXE, [
+          'advfirewall',
+          'firewall',
+          'add',
+          'rule',
+          `name=${name}`,
+          `dir=${dir}`,
+          'action=block',
+          `protocol=${proto}`,
+          `remoteport=${validPort}`,
+          'enable=yes',
+          'profile=any',
+        ]);
+        created.push(name);
+      }
+    }
+    return { ok: true, rules: created };
+  }
+
+  if (targetType === 'domain') {
+    const validDomain = validateDomain(target);
+    let ips = [];
+    try {
+      const v4 = await dns.resolve4(validDomain).catch(() => []);
+      const v6 = await dns.resolve6(validDomain).catch(() => []);
+      ips = [...v4, ...v6].map((ip) => validateIpOrCidr(ip)).slice(0, 16);
+    } catch {
+      ips = [];
+    }
+    if (ips.length === 0) {
+      return {
+        ok: false,
+        error: `Could not resolve DNS addresses for ${validDomain}.`,
+      };
+    }
+    const remoteIpList = ips.join(',');
+    for (const dir of dirs) {
+      const name = buildManagedRuleName(ruleId, `dom_${dir}`);
+      await execFileSafe(NETSH_EXE, ['advfirewall', 'firewall', 'delete', 'rule', `name=${name}`]).catch(() => {});
+      await execFileSafe(NETSH_EXE, [
+        'advfirewall',
+        'firewall',
+        'add',
+        'rule',
+        `name=${name}`,
+        `dir=${dir}`,
+        'action=block',
+        `remoteip=${remoteIpList}`,
+        'enable=yes',
+        'profile=any',
+      ]);
+      created.push(name);
+    }
+    return { ok: true, rules: created, resolvedIps: ips };
+  }
+
+  throw new Error('Unsupported firewall rule target type.');
+}
+
+async function removeCustomFirewallRule(ruleId) {
+  if (!IS_WINDOWS) return { ok: false, error: 'Windows Defender Firewall requires Windows 11.' };
+  const suffixes = [
+    'ip_in',
+    'ip_out',
+    'dom_in',
+    'dom_out',
+    'p_in_TCP',
+    'p_in_UDP',
+    'p_out_TCP',
+    'p_out_UDP',
+  ];
+  for (const sfx of suffixes) {
+    const name = buildManagedRuleName(ruleId, sfx);
+    await execFileSafe(NETSH_EXE, ['advfirewall', 'firewall', 'delete', 'rule', `name=${name}`]).catch(() => {});
+  }
+  return { ok: true };
+}
+
+async function setLockdownMode(enabled) {
+  if (!IS_WINDOWS) return { ok: false, error: 'Windows Defender Firewall requires Windows 11.' };
+  const ruleName = 'GlassShark_Lockdown_Out';
+  await execFileSafe(NETSH_EXE, ['advfirewall', 'firewall', 'delete', 'rule', `name=${ruleName}`]).catch(() => {});
+
+  if (enabled) {
+    // Blocks outbound non-loopback traffic while preserving local loopback
+    await execFileSafe(NETSH_EXE, [
+      'advfirewall',
+      'firewall',
+      'add',
+      'rule',
+      `name=${ruleName}`,
+      'dir=out',
+      'action=block',
+      'remoteip=0.0.0.1-126.255.255.255,128.0.0.0-223.255.255.255',
+      'enable=yes',
+      'profile=any',
+    ]);
+  }
+  return { ok: true, lockdownEnabled: Boolean(enabled) };
+}
+
+async function relaunchAsAdmin(execPath) {
+  if (!IS_WINDOWS) return { ok: false, error: 'UAC elevation is only available on Windows.' };
+  const validExe = validateWindowsExecutablePath(execPath);
+  await execFileSafe(
+    POWERSHELL_EXE,
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', ELEVATE_SELF_B64],
+    {
+      timeout: 8000,
+      env: { ...process.env, GLASSSHARK_ELEVATE_EXE: validExe },
+    }
+  );
+  return { ok: true };
+}
+
+module.exports = {
+  IS_WINDOWS,
+  checkAdminPrivileges,
+  pollNetworkSnapshot,
+  pollHardwareSnapshot,
+  scanLanNeighbors,
+  blockAppInFirewall,
+  unblockAppInFirewall,
+  addCustomFirewallRule,
+  removeCustomFirewallRule,
+  setLockdownMode,
+  relaunchAsAdmin,
+};

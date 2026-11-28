@@ -1,0 +1,537 @@
+import React, { useEffect, useMemo, useRef } from 'react';
+import {
+  ArrowUpDown,
+  Cpu,
+  HardDrive,
+  MemoryStick,
+  MonitorCog,
+  Network,
+  ShieldAlert,
+} from 'lucide-react';
+import { HardwareSnapshot } from '../engine/useHardwareMonitor';
+import { usePersistentState } from '../hooks/usePersistentState';
+import { ThemeTokens } from '../types/theme';
+import { formatSpeed } from '../utils/format';
+
+interface HardwareViewProps {
+  hardware: HardwareSnapshot;
+  currentInBps: number;
+  currentOutBps: number;
+  tokens: ThemeTokens;
+  onInspectApp: (appId: string) => void;
+}
+
+type ResourceMetricFocus = 'cpu' | 'ram' | 'gpu' | 'disk';
+type SortField = 'cpuPct' | 'ramMB' | 'diskMBs' | 'netBps';
+
+function formatUptime(sec: number): string {
+  const days = Math.floor(sec / 86400);
+  const hrs = Math.floor((sec % 86400) / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  return `${days}d ${hrs}h ${mins}m`;
+}
+
+export const HardwareView: React.FC<HardwareViewProps> = ({
+  hardware,
+  currentInBps,
+  currentOutBps,
+  tokens,
+  onInspectApp,
+}) => {
+  const [focus, setFocus] = usePersistentState<ResourceMetricFocus>(
+    'prismwire_hardware_focus',
+    'cpu'
+  );
+  const [sortBy, setSortBy] = usePersistentState<SortField>(
+    'prismwire_hardware_sortBy',
+    'cpuPct'
+  );
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  // Draw crisp retina resource timeline chart
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const wrap = wrapRef.current;
+    if (!canvas || !wrap) return;
+
+    const draw = () => {
+      const width = Math.max(300, Math.floor(wrap.clientWidth));
+      const height = 210;
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+
+      const pts = hardware.history;
+      if (pts.length < 2) return;
+
+      const padTop = 14;
+      const padRight = 56;
+      const padBottom = 22;
+      const padLeft = 10;
+      const plotW = width - padLeft - padRight;
+      const plotH = height - padTop - padBottom;
+
+      const isDisk = focus === 'disk';
+      const maxVal = isDisk
+        ? Math.max(
+            60,
+            ...pts.map((p) => Math.max(p.diskReadMBs, p.diskWriteMBs) * 1.2)
+          )
+        : 100;
+
+      const xAt = (i: number) => padLeft + (i / (pts.length - 1)) * plotW;
+      const yAt = (v: number) =>
+        padTop + plotH - Math.min(1, Math.max(0, v / maxVal)) * plotH;
+
+      // Grid lines
+      ctx.font = '500 11px "IBM Plex Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i <= 4; i++) {
+        const ratio = i / 4;
+        const y = Math.round(padTop + plotH * (1 - ratio)) + 0.5;
+        ctx.strokeStyle = tokens.graphColors.grid;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(padLeft, y);
+        ctx.lineTo(padLeft + plotW, y);
+        ctx.stroke();
+
+        ctx.fillStyle = tokens.graphColors.label;
+        const val = maxVal * ratio;
+        ctx.fillText(
+          isDisk ? `${Math.round(val)} MB/s` : `${Math.round(val)}%`,
+          padLeft + plotW + 8,
+          y
+        );
+      }
+
+      const drawSeries = (vals: number[], stroke: string, fillAlpha: string) => {
+        ctx.beginPath();
+        ctx.moveTo(xAt(0), padTop + plotH);
+        ctx.lineTo(xAt(0), yAt(vals[0]));
+        for (let i = 1; i < vals.length; i++) {
+          const px = xAt(i - 1);
+          const py = yAt(vals[i - 1]);
+          const cx = xAt(i);
+          const cy = yAt(vals[i]);
+          const mx = (px + cx) / 2;
+          ctx.bezierCurveTo(mx, py, mx, cy, cx, cy);
+        }
+        ctx.lineTo(xAt(vals.length - 1), padTop + plotH);
+        ctx.closePath();
+
+        const grad = ctx.createLinearGradient(0, padTop, 0, padTop + plotH);
+        grad.addColorStop(0, fillAlpha);
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.moveTo(xAt(0), yAt(vals[0]));
+        for (let i = 1; i < vals.length; i++) {
+          const px = xAt(i - 1);
+          const py = yAt(vals[i - 1]);
+          const cx = xAt(i);
+          const cy = yAt(vals[i]);
+          const mx = (px + cx) / 2;
+          ctx.bezierCurveTo(mx, py, mx, cy, cx, cy);
+        }
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      };
+
+      if (focus === 'cpu') {
+        drawSeries(
+          pts.map((p) => p.cpuPct),
+          tokens.graphColors.appPalette[0],
+          tokens.isDark ? 'rgba(34, 211, 238, 0.24)' : 'rgba(2, 132, 199, 0.2)'
+        );
+      } else if (focus === 'ram') {
+        drawSeries(
+          pts.map((p) => p.ramPct),
+          tokens.graphColors.appPalette[1],
+          tokens.isDark ? 'rgba(167, 139, 250, 0.24)' : 'rgba(124, 58, 237, 0.18)'
+        );
+      } else if (focus === 'gpu') {
+        drawSeries(
+          pts.map((p) => p.gpuPct),
+          tokens.graphColors.appPalette[2],
+          tokens.isDark ? 'rgba(52, 211, 153, 0.24)' : 'rgba(5, 150, 105, 0.18)'
+        );
+      } else {
+        drawSeries(
+          pts.map((p) => p.diskReadMBs),
+          tokens.graphColors.inbound,
+          tokens.graphColors.inboundTop
+        );
+        drawSeries(
+          pts.map((p) => p.diskWriteMBs),
+          tokens.graphColors.outbound,
+          tokens.graphColors.outboundTop
+        );
+      }
+    };
+
+    draw();
+    const ro = new ResizeObserver(draw);
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, [hardware.history, focus, tokens]);
+
+  const sortedProcesses = useMemo(() => {
+    return [...hardware.processes].sort((a, b) => b[sortBy] - a[sortBy]);
+  }, [hardware.processes, sortBy]);
+
+  const ramPct = Math.round((hardware.ramUsedGB / hardware.ramTotalGB) * 100);
+  const diskCapPct = Math.round((hardware.diskUsedGB / hardware.diskTotalGB) * 100);
+
+  return (
+    <div className="space-y-6">
+      {/* Top Resource Metric Cards — selectable to focus the main timeline */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <button
+          type="button"
+          onClick={() => setFocus('cpu')}
+          className={`rounded-xl border p-4 text-left transition-colors ${tokens.surface} ${
+            focus === 'cpu' ? 'ring-1 ring-sky-500/60 border-sky-500/60' : ''
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <Cpu className="h-3.5 w-3.5 text-sky-500" />
+              Processor (CPU)
+            </span>
+            <span className="font-mono tabular-nums">{hardware.cpuTempC}°C</span>
+          </div>
+          <div className="mt-2 flex items-baseline justify-between">
+            <span className="font-mono text-2xl font-semibold tabular-nums">
+              {hardware.cpuPct}%
+            </span>
+            <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+              {hardware.cpuClockGhz.toFixed(2)} GHz
+            </span>
+          </div>
+          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+            User {hardware.cpuUserPct}% · Kernel {hardware.cpuSysPct}%
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFocus('ram')}
+          className={`rounded-xl border p-4 text-left transition-colors ${tokens.surface} ${
+            focus === 'ram' ? 'ring-1 ring-violet-500/60 border-violet-500/60' : ''
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <MemoryStick className="h-3.5 w-3.5 text-violet-500" />
+              Memory (RAM)
+            </span>
+            <span className="font-mono tabular-nums">{ramPct}%</span>
+          </div>
+          <div className="mt-2 flex items-baseline justify-between">
+            <span className="font-mono text-2xl font-semibold tabular-nums">
+              {hardware.ramUsedGB.toFixed(1)} GB
+            </span>
+            <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+              of {hardware.ramTotalGB.toFixed(0)} GB
+            </span>
+          </div>
+          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+            Cached {hardware.ramCachedGB.toFixed(1)} GB · Swap {hardware.ramSwapGB.toFixed(1)} GB
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFocus('gpu')}
+          className={`rounded-xl border p-4 text-left transition-colors ${tokens.surface} ${
+            focus === 'gpu' ? 'ring-1 ring-emerald-500/60 border-emerald-500/60' : ''
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <MonitorCog className="h-3.5 w-3.5 text-emerald-500" />
+              Graphics (GPU)
+            </span>
+            <span className="font-mono tabular-nums">{hardware.gpuTempC}°C</span>
+          </div>
+          <div className="mt-2 flex items-baseline justify-between">
+            <span className="font-mono text-2xl font-semibold tabular-nums">
+              {hardware.gpuPct}%
+            </span>
+            <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+              {hardware.gpuPowerW} W
+            </span>
+          </div>
+          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
+            VRAM {hardware.vramUsedGB.toFixed(1)}/{hardware.vramTotalGB} GB · {hardware.gpuName}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFocus('disk')}
+          className={`rounded-xl border p-4 text-left transition-colors ${tokens.surface} ${
+            focus === 'disk' ? 'ring-1 ring-amber-500/60 border-amber-500/60' : ''
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <HardDrive className="h-3.5 w-3.5 text-amber-500" />
+              NVMe Storage I/O
+            </span>
+            <span className="font-mono tabular-nums">{diskCapPct}% Full</span>
+          </div>
+          <div className="mt-2 flex items-baseline justify-between">
+            <span className="font-mono text-2xl font-semibold tabular-nums">
+              {(hardware.diskReadMBs + hardware.diskWriteMBs).toFixed(1)}
+            </span>
+            <span className="font-mono text-xs text-slate-500 dark:text-slate-400">MB/s</span>
+          </div>
+          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+            R {hardware.diskReadMBs.toFixed(1)} · W {hardware.diskWriteMBs.toFixed(1)} MB/s
+          </div>
+        </button>
+      </div>
+
+      {/* Resource Timeline + Per-Core & NIC Details */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 items-stretch">
+        <section className={`xl:col-span-8 rounded-xl border ${tokens.surface} flex flex-col`}>
+          <div className={`flex flex-wrap items-center justify-between gap-3 border-b ${tokens.border} px-4 py-3`}>
+            <div>
+              <h2 className="text-sm font-semibold">
+                {focus === 'cpu'
+                  ? 'CPU Utilization (60s)'
+                  : focus === 'ram'
+                    ? 'Memory Allocation (60s)'
+                    : focus === 'gpu'
+                      ? 'GPU Compute Load (60s)'
+                      : 'Disk Read / Write Throughput (60s)'}
+              </h2>
+            </div>
+            <div className={`inline-flex items-center rounded-md p-0.5 ${tokens.segmentedBg}`}>
+              {(
+                [
+                  { id: 'cpu', label: 'CPU' },
+                  { id: 'ram', label: 'RAM' },
+                  { id: 'gpu', label: 'GPU' },
+                  { id: 'disk', label: 'Disk I/O' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFocus(tab.id)}
+                  className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                    focus === tab.id
+                      ? tokens.segmentedActive
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div ref={wrapRef} className="flex-1 p-3">
+            <canvas ref={canvasRef} className="block w-full" />
+          </div>
+        </section>
+
+        {/* Per-Core Bars + NIC Hardware Telemetry */}
+        <section className={`xl:col-span-4 rounded-xl border ${tokens.surface} p-4 flex flex-col justify-between space-y-5`}>
+          <div>
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">CPU Logical Cores</h3>
+              <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                Uptime {formatUptime(hardware.uptimeSeconds)}
+              </span>
+            </div>
+
+            <div className="mt-3 grid grid-cols-4 gap-2.5">
+              {hardware.cores.map((load, idx) => (
+                <div key={idx} className="space-y-1">
+                  <div className="flex items-center justify-between font-mono text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
+                    <span>C{idx}</span>
+                    <span>{load}%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-xs bg-slate-200 dark:bg-white/10">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        load > 80
+                          ? 'bg-red-500'
+                          : load > 55
+                            ? 'bg-amber-500'
+                            : 'bg-sky-500'
+                      }`}
+                      style={{ width: `${load}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className={`border-t ${tokens.border} pt-4`}>
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              <Network className="h-4 w-4 text-sky-500" />
+              Network Interface Hardware
+            </div>
+            <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {hardware.nicName} · {hardware.nicLinkMbps / 1000} Gbps Full Duplex
+            </div>
+
+            <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Live RX / TX</div>
+                <div className="mt-0.5 font-mono font-medium tabular-nums">
+                  {formatSpeed(currentInBps)} / {formatSpeed(currentOutBps)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Packets/sec</div>
+                <div className="mt-0.5 font-mono font-medium tabular-nums">
+                  {hardware.packetsInPerSec.toLocaleString()} in ·{' '}
+                  {hardware.packetsOutPerSec.toLocaleString()} out
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Dropped Frames</div>
+                <div
+                  className={`mt-0.5 font-mono font-medium tabular-nums ${
+                    hardware.packetDrops > 0
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {hardware.packetDrops} drops
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Storage Volume</div>
+                <div className="mt-0.5 font-mono font-medium tabular-nums">
+                  {hardware.diskUsedGB} / {hardware.diskTotalGB} GB
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Top Resource-Consuming Processes */}
+      <section className={`rounded-xl border ${tokens.surface} overflow-hidden`}>
+        <div className={`flex flex-wrap items-center justify-between gap-3 border-b ${tokens.border} px-4 py-3`}>
+          <h2 className="text-sm font-semibold">Process Resource Utilization</h2>
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+            <ArrowUpDown className="h-3.5 w-3.5" />
+            <span>Sort by:</span>
+            {(
+              [
+                { id: 'cpuPct', label: 'CPU' },
+                { id: 'ramMB', label: 'Memory' },
+                { id: 'diskMBs', label: 'Disk' },
+                { id: 'netBps', label: 'Network' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setSortBy(opt.id)}
+                className={`rounded px-2 py-0.5 text-xs font-medium transition-colors ${
+                  sortBy === opt.id
+                    ? 'text-sky-600 dark:text-sky-400 underline underline-offset-4'
+                    : 'hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className={`border-b ${tokens.border} text-slate-500 dark:text-slate-400`}>
+                <th className="py-2.5 pl-4 pr-3 font-medium">Process</th>
+                <th className="px-3 py-2.5 font-medium text-right">PID</th>
+                <th className="px-3 py-2.5 font-medium text-right">CPU %</th>
+                <th className="px-3 py-2.5 font-medium text-right">Memory</th>
+                <th className="px-3 py-2.5 font-medium text-right">Disk I/O</th>
+                <th className="py-2.5 pl-3 pr-4 font-medium text-right">Network</th>
+              </tr>
+            </thead>
+            <tbody className={`divide-y ${tokens.divider}`}>
+              {sortedProcesses.map((proc) => (
+                <tr key={proc.id} className={`transition-colors ${tokens.rowHover}`}>
+                  <td className="py-2.5 pl-4 pr-3">
+                    {proc.appId ? (
+                      <button
+                        type="button"
+                        onClick={() => onInspectApp(proc.appId!)}
+                        className="text-left group"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          {proc.suspicious && (
+                            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-red-500" />
+                          )}
+                          <span className="font-medium group-hover:text-sky-600 dark:group-hover:text-sky-400">
+                            {proc.name}
+                          </span>
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          {proc.binaryName}
+                        </div>
+                      </button>
+                    ) : (
+                      <div>
+                        <div className="font-medium">{proc.name}</div>
+                        <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          {proc.binaryName}
+                        </div>
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {proc.pid}
+                  </td>
+                  <td
+                    className={`px-3 py-2.5 text-right font-mono tabular-nums font-medium ${
+                      proc.cpuPct > 25 ? 'text-red-600 dark:text-red-400' : ''
+                    }`}
+                  >
+                    {proc.cpuPct.toFixed(1)}%
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                    {proc.ramMB >= 1024
+                      ? `${(proc.ramMB / 1024).toFixed(2)} GB`
+                      : `${proc.ramMB} MB`}
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                    {proc.diskMBs.toFixed(1)} MB/s
+                  </td>
+                  <td className="py-2.5 pl-3 pr-4 text-right font-mono tabular-nums text-sky-600 dark:text-sky-400">
+                    {formatSpeed(proc.netBps)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+};

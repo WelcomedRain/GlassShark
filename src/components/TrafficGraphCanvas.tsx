@@ -1,0 +1,1056 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  NetworkApp,
+  SecurityAlert,
+  TimeRange,
+  TrafficChannel,
+  TrafficEventMarker,
+  TrafficPoint,
+} from '../types/network';
+import { ThemeTokens } from '../types/theme';
+import { formatSpeed, formatTime } from '../utils/format';
+
+export type GraphDisplayMode = 'stacked' | 'dual';
+
+interface TrafficGraphCanvasProps {
+  history: TrafficPoint[];
+  apps: NetworkApp[];
+  alerts?: SecurityAlert[];
+  timeRange: TimeRange;
+  channel: TrafficChannel;
+  displayMode: GraphDisplayMode;
+  focusedAppId: string | null;
+  tokens: ThemeTokens;
+  height?: number;
+  fillHeight?: boolean;
+  selectedMarkerId?: string | null;
+  onSelectApp: (appId: string) => void;
+  onSelectAlertMarker?: (marker: TrafficEventMarker) => void;
+}
+
+interface DisplayPoint {
+  timestamp: number;
+  inBps: number;
+  outBps: number;
+  totalInBps: number;
+  totalOutBps: number;
+  perAppTotal: Record<string, number>;
+  topApps: { id: string; name: string; bps: number; suspicious: boolean; color: string }[];
+  markers: TrafficEventMarker[];
+}
+
+const RANGE_SECONDS: Record<TimeRange, number> = {
+  '5m': 120,
+  '15m': 900,
+  '1h': 3600,
+  '24h': 86400,
+};
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return `rgba(56, 189, 248, ${alpha})`;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function compactMarkerLabel(marker: TrafficEventMarker): string {
+  const t = marker.title.toLowerCase();
+  if (t.includes('malicious') || t.includes('c2') || t.includes('4444')) return 'C2 Alert';
+  if (t.includes('exfil') || t.includes('upload burst') || t.includes('powershell')) return 'Exfil Spike';
+  if (t.includes('port scan') || t.includes('syn')) return 'Port Scan';
+  if (t.includes('stratum') || t.includes('mining')) return 'Crypto Miner';
+  if (t.includes('lan') || t.includes('iot') || t.includes('192.168.')) return 'New LAN';
+  if (t.includes('first') || t.includes('unsigned')) return 'First Access';
+  if (t.includes('dns')) return 'DNS Change';
+  if (t.includes('block') || t.includes('quarantine') || t.includes('lockdown')) return 'Blocked';
+  return marker.severity === 'critical'
+    ? 'Critical'
+    : marker.severity === 'warning'
+      ? 'Warning'
+      : 'Event';
+}
+
+export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
+  history,
+  apps,
+  alerts = [],
+  timeRange,
+  channel,
+  displayMode,
+  focusedAppId,
+  tokens,
+  height = 300,
+  fillHeight = false,
+  selectedMarkerId = null,
+  onSelectApp,
+  onSelectAlertMarker,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasBoxRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const markerHitTargetsRef = useRef<
+    {
+      marker: TrafficEventMarker;
+      x: number;
+      hitLeft: number;
+      hitRight: number;
+      hitTop: number;
+      hitBottom: number;
+    }[]
+  >([]);
+  const [size, setSize] = useState({ width: 960, height });
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [hoveredMarkerId, setHoveredMarkerId] = useState<string | null>(null);
+
+  const appMap = useMemo(() => {
+    const m = new Map<string, NetworkApp>();
+    apps.forEach((a) => m.set(a.id, a));
+    return m;
+  }, [apps]);
+
+  // Top 5 apps for stacked GlassWire ribbon display
+  const stackedAppSeries = useMemo(() => {
+    const palette = tokens.graphColors.appPalette;
+    return [...apps]
+      .filter((a) => a.firewallState === 'allowed')
+      .sort((a, b) => b.inBps + b.outBps - (a.inBps + a.outBps))
+      .slice(0, 5)
+      .map((app, idx) => ({
+        id: app.id,
+        name: app.name,
+        color:
+          app.riskLevel === 'suspicious'
+            ? '#EF4444'
+            : palette[idx % palette.length],
+      }));
+  }, [apps, tokens.graphColors.appPalette]);
+
+  const displayPoints = useMemo<DisplayPoint[]>(() => {
+    if (history.length === 0) return [];
+
+    const colorForApp = (id: string, idx: number) => {
+      const app = appMap.get(id);
+      if (app?.riskLevel === 'suspicious') return '#EF4444';
+      return tokens.graphColors.appPalette[idx % tokens.graphColors.appPalette.length];
+    };
+
+    const attachAlertsToPoints = (pts: DisplayPoint[]): DisplayPoint[] => {
+      if (pts.length === 0 || alerts.length === 0) return pts;
+      const startTs = pts[0].timestamp;
+      const endTs = pts[pts.length - 1].timestamp;
+      const span = Math.max(1, endTs - startTs);
+      const tolerance = Math.max(5_000, span * 0.03);
+
+      const cloned = pts.map((p) => ({ ...p, markers: [...p.markers] }));
+
+      alerts.forEach((al) => {
+        if (focusedAppId && al.appId && al.appId !== focusedAppId) return;
+        if (al.timestamp < startTs - tolerance || al.timestamp > endTs + tolerance) return;
+
+        // Find nearest bucket
+        let bestIdx = 0;
+        let bestDiff = Infinity;
+        for (let i = 0; i < cloned.length; i++) {
+          const diff = Math.abs(cloned[i].timestamp - al.timestamp);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestIdx = i;
+          }
+        }
+
+        // Avoid duplicate marker on the same or adjacent bucket if already represented
+        const alreadyPresent = cloned.some(
+          (pt, idx) =>
+            Math.abs(idx - bestIdx) <= 2 &&
+            pt.markers.some(
+              (m) =>
+                m.id === `al-mk-${al.id}` ||
+                (al.appId && m.appId === al.appId && m.severity === al.severity)
+            )
+        );
+        if (alreadyPresent) return;
+
+        cloned[bestIdx].markers.push({
+          id: `al-mk-${al.id}`,
+          timestamp: al.timestamp,
+          title: `${al.type}: ${al.title}`,
+          severity: al.severity,
+          alertId: al.id,
+          appId: al.appId,
+          appName: al.appName,
+        });
+      });
+
+      return cloned;
+    };
+
+    if (timeRange === '5m') {
+      const slice = history.slice(-120);
+      const mapped = slice.map((p) => {
+        const inBps = focusedAppId ? (p.perAppIn[focusedAppId] ?? 0) : p.totalInBps;
+        const outBps = focusedAppId ? (p.perAppOut[focusedAppId] ?? 0) : p.totalOutBps;
+
+        const perAppTotal: Record<string, number> = {};
+        const topApps = Object.keys(p.perAppIn)
+          .map((id, idx) => {
+            const app = appMap.get(id);
+            const appIn = p.perAppIn[id] ?? 0;
+            const appOut = p.perAppOut[id] ?? 0;
+            const bps =
+              channel === 'inbound'
+                ? appIn
+                : channel === 'outbound'
+                  ? appOut
+                  : appIn + appOut;
+            perAppTotal[id] = bps;
+            return {
+              id,
+              name: app?.name ?? id,
+              bps,
+              suspicious: app?.riskLevel === 'suspicious' || app?.riskLevel === 'elevated',
+              color: colorForApp(id, idx),
+            };
+          })
+          .filter((item) => item.bps > 0)
+          .sort((a, b) => b.bps - a.bps)
+          .slice(0, 4);
+
+        return {
+          timestamp: p.timestamp,
+          inBps,
+          outBps,
+          totalInBps: p.totalInBps,
+          totalOutBps: p.totalOutBps,
+          perAppTotal,
+          topApps,
+          markers: p.markers,
+        };
+      });
+      return attachAlertsToPoints(mapped);
+    }
+
+    // Longer time ranges
+    const totalSpanMs = RANGE_SECONDS[timeRange] * 1000;
+    const buckets = 96;
+    const latest = history[history.length - 1];
+    const endTs = latest.timestamp;
+    const stepMs = totalSpanMs / buckets;
+    const liveTailCount = 12;
+
+    const avgLiveIn =
+      history
+        .slice(-20)
+        .reduce((s, p) => s + (focusedAppId ? (p.perAppIn[focusedAppId] ?? 0) : p.totalInBps), 0) /
+      Math.max(1, Math.min(20, history.length));
+    const avgLiveOut =
+      history
+        .slice(-20)
+        .reduce((s, p) => s + (focusedAppId ? (p.perAppOut[focusedAppId] ?? 0) : p.totalOutBps), 0) /
+      Math.max(1, Math.min(20, history.length));
+
+    const result: DisplayPoint[] = [];
+    for (let i = 0; i < buckets; i++) {
+      const ts = endTs - (buckets - 1 - i) * stepMs;
+      const fromLive = i >= buckets - liveTailCount;
+
+      if (fromLive) {
+        const histIdx = Math.max(
+          0,
+          history.length -
+            1 -
+            (buckets - 1 - i) * Math.max(1, Math.floor(history.length / (liveTailCount * 2)))
+        );
+        const p = history[histIdx] ?? latest;
+        const inBps = focusedAppId ? (p.perAppIn[focusedAppId] ?? 0) : p.totalInBps;
+        const outBps = focusedAppId ? (p.perAppOut[focusedAppId] ?? 0) : p.totalOutBps;
+        const perAppTotal: Record<string, number> = {};
+        const topApps = Object.keys(p.perAppIn)
+          .map((id, idx) => {
+            const app = appMap.get(id);
+            const val =
+              channel === 'inbound'
+                ? (p.perAppIn[id] ?? 0)
+                : channel === 'outbound'
+                  ? (p.perAppOut[id] ?? 0)
+                  : (p.perAppIn[id] ?? 0) + (p.perAppOut[id] ?? 0);
+            perAppTotal[id] = val;
+            return {
+              id,
+              name: app?.name ?? id,
+              bps: val,
+              suspicious: app?.riskLevel === 'suspicious' || app?.riskLevel === 'elevated',
+              color: colorForApp(id, idx),
+            };
+          })
+          .filter((item) => item.bps > 0)
+          .sort((a, b) => b.bps - a.bps)
+          .slice(0, 4);
+
+        result.push({
+          timestamp: p.timestamp,
+          inBps,
+          outBps,
+          totalInBps: p.totalInBps,
+          totalOutBps: p.totalOutBps,
+          perAppTotal,
+          topApps,
+          markers: p.markers,
+        });
+      } else {
+        const seed = (i + 1) * (timeRange === '15m' ? 0.31 : timeRange === '1h' ? 0.53 : 0.77);
+        const waveIn = 0.55 + 0.42 * Math.sin(seed) + 0.22 * Math.cos(seed * 2.1);
+        const waveOut = 0.52 + 0.35 * Math.cos(seed * 0.85) + 0.18 * Math.sin(seed * 1.9);
+        const burst = i % 19 === 0 ? 1.55 : 1;
+        const inVal = Math.max(0, Math.round(Math.max(45_000, avgLiveIn) * waveIn * burst));
+        const outVal = Math.max(0, Math.round(Math.max(18_000, avgLiveOut) * waveOut));
+        const totalCombined =
+          channel === 'inbound' ? inVal : channel === 'outbound' ? outVal : inVal + outVal;
+        const perAppTotal: Record<string, number> = {};
+        const weights = [0.36, 0.24, 0.18, 0.12, 0.1];
+        stackedAppSeries.forEach((s, idx) => {
+          perAppTotal[s.id] = Math.round(
+            totalCombined * (weights[idx] ?? 0.08) * (0.85 + 0.3 * Math.sin(seed + idx))
+          );
+        });
+        result.push({
+          timestamp: ts,
+          inBps: inVal,
+          outBps: outVal,
+          totalInBps: inVal,
+          totalOutBps: outVal,
+          perAppTotal,
+          topApps: stackedAppSeries.slice(0, 3).map((s) => ({
+            id: s.id,
+            name: s.name,
+            bps: perAppTotal[s.id] ?? 0,
+            suspicious: s.color === '#EF4444',
+            color: s.color,
+          })),
+          markers: [],
+        });
+      }
+    }
+    return attachAlertsToPoints(result);
+  }, [history, alerts, timeRange, focusedAppId, appMap, channel, stackedAppSeries, tokens.graphColors.appPalette]);
+
+  useEffect(() => {
+    const el = fillHeight ? canvasBoxRef.current : containerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = Math.max(320, Math.floor(el.clientWidth) || 960);
+      const h = fillHeight
+        ? Math.max(180, Math.floor(el.clientHeight) || height)
+        : height;
+      setSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    };
+    measure();
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = Math.max(320, Math.floor(entry.contentRect.width));
+        const h = fillHeight
+          ? Math.max(180, Math.floor(entry.contentRect.height))
+          : height;
+        setSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [height, fillHeight]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = size.width * dpr;
+    canvas.height = size.height * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const padTop = 42;
+    const padRight = 80;
+    const padBottom = 30;
+    const padLeft = 14;
+    const plotW = size.width - padLeft - padRight;
+    const plotH = size.height - padTop - padBottom;
+
+    ctx.clearRect(0, 0, size.width, size.height);
+
+    const gc = tokens.graphColors;
+
+    if (displayPoints.length < 2) {
+      ctx.fillStyle = gc.label;
+      ctx.font = '500 13px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Collecting live traffic telemetry...', padLeft + plotW / 2, padTop + plotH / 2);
+      return;
+    }
+
+    const useStacked = displayMode === 'stacked' && !focusedAppId && stackedAppSeries.length > 0;
+
+    // Determine Y-axis max
+    let maxVal = 64_000;
+    if (useStacked) {
+      for (const p of displayPoints) {
+        const sum = stackedAppSeries.reduce((acc, s) => acc + (p.perAppTotal[s.id] ?? 0), 0);
+        if (sum > maxVal) maxVal = sum;
+      }
+    } else {
+      for (const p of displayPoints) {
+        if (channel === 'all' || channel === 'inbound') {
+          if (p.inBps > maxVal) maxVal = p.inBps;
+        }
+        if (channel === 'all' || channel === 'outbound') {
+          if (p.outBps > maxVal) maxVal = p.outBps;
+        }
+      }
+    }
+    const yMax = maxVal * 1.18;
+
+    const xAt = (i: number) =>
+      padLeft + (i / Math.max(1, displayPoints.length - 1)) * plotW;
+    const yAt = (val: number) =>
+      padTop + plotH - Math.min(1, Math.max(0, val / yMax)) * plotH;
+
+    // Horizontal grid lines + right labels
+    const yTicks = 4;
+    ctx.font = '500 11px "IBM Plex Mono", monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+
+    for (let i = 0; i <= yTicks; i++) {
+      const ratio = i / yTicks;
+      const y = Math.round(padTop + plotH * (1 - ratio)) + 0.5;
+      const val = yMax * ratio;
+
+      ctx.strokeStyle = gc.grid;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padLeft, y);
+      ctx.lineTo(padLeft + plotW, y);
+      ctx.stroke();
+
+      ctx.fillStyle = gc.label;
+      ctx.fillText(formatSpeed(val), padLeft + plotW + 10, y);
+    }
+
+    // Vertical time ticks
+    const xTicks = Math.min(6, Math.max(3, Math.floor(plotW / 145)));
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    for (let i = 0; i <= xTicks; i++) {
+      const idx = Math.round((i / xTicks) * (displayPoints.length - 1));
+      const p = displayPoints[idx];
+      if (!p) continue;
+      const x = Math.round(xAt(idx)) + 0.5;
+
+      ctx.strokeStyle = gc.grid;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, padTop);
+      ctx.lineTo(x, padTop + plotH);
+      ctx.stroke();
+
+      ctx.fillStyle = gc.label;
+      ctx.fillText(formatTime(p.timestamp, timeRange === '5m'), x, padTop + plotH + 9);
+    }
+
+    if (useStacked) {
+      // Iconic GlassWire stacked multi-app translucent ribbons
+      const cumulative = displayPoints.map(() => 0);
+      const layers = stackedAppSeries.map((series) => {
+        const lower = [...cumulative];
+        const upper = displayPoints.map((p, idx) => {
+          cumulative[idx] += p.perAppTotal[series.id] ?? 0;
+          return cumulative[idx];
+        });
+        return { series, lower, upper };
+      });
+
+      // Draw from top down or bottom up cleanly
+      layers.forEach(({ series, lower, upper }) => {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(xAt(0), yAt(upper[0]));
+        for (let i = 1; i < upper.length; i++) {
+          const px = xAt(i - 1);
+          const py = yAt(upper[i - 1]);
+          const cx = xAt(i);
+          const cy = yAt(upper[i]);
+          const mx = (px + cx) / 2;
+          ctx.bezierCurveTo(mx, py, mx, cy, cx, cy);
+        }
+        ctx.lineTo(xAt(lower.length - 1), yAt(lower[lower.length - 1]));
+        for (let i = lower.length - 1; i >= 1; i--) {
+          const px = xAt(i);
+          const py = yAt(lower[i]);
+          const cx = xAt(i - 1);
+          const cy = yAt(lower[i - 1]);
+          const mx = (px + cx) / 2;
+          ctx.bezierCurveTo(mx, py, mx, cy, cx, cy);
+        }
+        ctx.closePath();
+
+        const grad = ctx.createLinearGradient(0, padTop, 0, padTop + plotH);
+        grad.addColorStop(0, hexToRgba(series.color, tokens.isDark ? 0.34 : 0.28));
+        grad.addColorStop(1, hexToRgba(series.color, tokens.isDark ? 0.08 : 0.06));
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        // Crisp luminous top edge
+        ctx.beginPath();
+        ctx.moveTo(xAt(0), yAt(upper[0]));
+        for (let i = 1; i < upper.length; i++) {
+          const px = xAt(i - 1);
+          const py = yAt(upper[i - 1]);
+          const cx = xAt(i);
+          const cy = yAt(upper[i]);
+          const mx = (px + cx) / 2;
+          ctx.bezierCurveTo(mx, py, mx, cy, cx, cy);
+        }
+        ctx.strokeStyle = series.color;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.restore();
+      });
+    } else {
+      // Dual-channel Inbound / Outbound mode
+      const drawSeries = (
+        values: number[],
+        stroke: string,
+        fillTop: string,
+        fillBottom: string,
+        dashed = false
+      ) => {
+        if (values.length < 2) return;
+        ctx.save();
+        if (!dashed) {
+          ctx.beginPath();
+          ctx.moveTo(xAt(0), padTop + plotH);
+          ctx.lineTo(xAt(0), yAt(values[0]));
+          for (let i = 1; i < values.length; i++) {
+            const px = xAt(i - 1);
+            const py = yAt(values[i - 1]);
+            const cx = xAt(i);
+            const cy = yAt(values[i]);
+            const mx = (px + cx) / 2;
+            ctx.bezierCurveTo(mx, py, mx, cy, cx, cy);
+          }
+          ctx.lineTo(xAt(values.length - 1), padTop + plotH);
+          ctx.closePath();
+
+          const grad = ctx.createLinearGradient(0, padTop, 0, padTop + plotH);
+          grad.addColorStop(0, fillTop);
+          grad.addColorStop(1, fillBottom);
+          ctx.fillStyle = grad;
+          ctx.fill();
+        }
+
+        ctx.beginPath();
+        ctx.moveTo(xAt(0), yAt(values[0]));
+        for (let i = 1; i < values.length; i++) {
+          const px = xAt(i - 1);
+          const py = yAt(values[i - 1]);
+          const cx = xAt(i);
+          const cy = yAt(values[i]);
+          const mx = (px + cx) / 2;
+          ctx.bezierCurveTo(mx, py, mx, cy, cx, cy);
+        }
+        if (dashed) ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = dashed ? 1.2 : 2;
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      if (focusedAppId) {
+        drawSeries(
+          displayPoints.map((p) => (channel === 'outbound' ? p.totalOutBps : p.totalInBps)),
+          gc.ghost,
+          'transparent',
+          'transparent',
+          true
+        );
+      }
+
+      if (channel === 'all' || channel === 'inbound') {
+        drawSeries(
+          displayPoints.map((p) => p.inBps),
+          gc.inbound,
+          gc.inboundTop,
+          gc.inboundBottom
+        );
+      }
+      if (channel === 'all' || channel === 'outbound') {
+        drawSeries(
+          displayPoints.map((p) => p.outBps),
+          gc.outbound,
+          gc.outboundTop,
+          gc.outboundBottom
+        );
+      }
+    }
+
+    // Prominent Security Alert Timeline Markers (visible in both In/Out and Apps Ribbon modes)
+    const hitTargets: {
+      marker: TrafficEventMarker;
+      x: number;
+      hitLeft: number;
+      hitRight: number;
+      hitTop: number;
+      hitBottom: number;
+    }[] = [];
+    let lastTagRightX = -Infinity;
+    displayPoints.forEach((p, idx) => {
+      if (p.markers.length === 0) return;
+      const x = Math.round(xAt(idx)) + 0.5;
+      // Prioritize highest-severity marker at this timestamp
+      const sortedMarkers = [...p.markers].sort((a, b) => {
+        const rank = { critical: 3, warning: 2, info: 1 };
+        return rank[b.severity] - rank[a.severity];
+      });
+      const topMarker = sortedMarkers[0];
+      const isCrit = topMarker.severity === 'critical';
+      const isWarn = topMarker.severity === 'warning';
+      const pinColor = isCrit ? '#EF4444' : isWarn ? '#F59E0B' : gc.inbound;
+      const isHighlighted =
+        hoveredMarkerId === topMarker.id ||
+        selectedMarkerId === topMarker.id ||
+        (selectedMarkerId !== null && topMarker.alertId === selectedMarkerId);
+
+      ctx.save();
+
+      // Subtle vertical highlight column for critical/warning or hovered/selected alerts
+      if (isCrit || isWarn || isHighlighted) {
+        ctx.fillStyle = hexToRgba(pinColor, isHighlighted ? 0.16 : isCrit ? 0.09 : 0.06);
+        ctx.fillRect(x - (isHighlighted ? 6 : 4), padTop, isHighlighted ? 12 : 8, plotH);
+      }
+
+      // Vertical dashed alert guide line from badge down to baseline
+      ctx.strokeStyle = hexToRgba(pinColor, isHighlighted ? 1 : isCrit ? 0.85 : isWarn ? 0.72 : 0.5);
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = isHighlighted ? 2 : isCrit ? 1.6 : 1.25;
+      ctx.beginPath();
+      ctx.moveTo(x, padTop - 11);
+      ctx.lineTo(x, padTop + plotH);
+      ctx.stroke();
+
+      // Anchor dot on X-axis baseline
+      ctx.setLineDash([]);
+      ctx.fillStyle = pinColor;
+      ctx.beginPath();
+      ctx.arc(x, padTop + plotH, isHighlighted ? 4 : 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Top Alert Pin Badge with halo & crisp glyph
+      const badgeY = padTop - 20;
+      const badgeR = isHighlighted ? 10 : isCrit ? 8.5 : 7.5;
+
+      ctx.fillStyle = hexToRgba(pinColor, isHighlighted ? 0.34 : 0.22);
+      ctx.beginPath();
+      ctx.arc(x, badgeY, badgeR + (isHighlighted ? 5 : 3.5), 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = pinColor;
+      ctx.beginPath();
+      ctx.arc(x, badgeY, badgeR, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 10.5px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(isCrit || isWarn ? '!' : 'i', x, badgeY + 0.5);
+
+      // Compact non-overlapping alert tag beside pin
+      const tagText = compactMarkerLabel(topMarker);
+      ctx.font = '600 10px "Plus Jakarta Sans", system-ui, sans-serif';
+      const textW = ctx.measureText(tagText).width;
+      const tagW = textW + 10;
+      const tagH = 16;
+      const preferRight = x + badgeR + 6 + tagW <= padLeft + plotW;
+      const tagX = preferRight ? x + badgeR + 5 : x - badgeR - 5 - tagW;
+      const tagY = badgeY - tagH / 2;
+
+      let hitLeft = x - badgeR - 6;
+      let hitRight = x + badgeR + 6;
+
+      if (tagX > lastTagRightX + 6) {
+        ctx.fillStyle = isHighlighted
+          ? pinColor
+          : tokens.isDark
+            ? 'rgba(15, 23, 42, 0.92)'
+            : 'rgba(255, 255, 255, 0.94)';
+        ctx.strokeStyle = hexToRgba(pinColor, isHighlighted ? 1 : 0.65);
+        ctx.lineWidth = isHighlighted ? 1.5 : 1;
+        ctx.beginPath();
+        ctx.roundRect(tagX, tagY, tagW, tagH, 4);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = isHighlighted
+          ? '#FFFFFF'
+          : isCrit
+            ? tokens.isDark
+              ? '#FCA5A5'
+              : '#DC2626'
+            : isWarn
+              ? tokens.isDark
+                ? '#FCD34D'
+                : '#D97706'
+              : tokens.isDark
+                ? '#7DD3FC'
+                : '#0284C7';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tagText, tagX + 5, badgeY + 0.5);
+        lastTagRightX = tagX + tagW;
+        hitLeft = Math.min(hitLeft, tagX - 2);
+        hitRight = Math.max(hitRight, tagX + tagW + 2);
+      }
+
+      hitTargets.push({
+        marker: topMarker,
+        x,
+        hitLeft,
+        hitRight,
+        hitTop: badgeY - badgeR - 6,
+        hitBottom: padTop + plotH + 6,
+      });
+
+      ctx.restore();
+    });
+    markerHitTargetsRef.current = hitTargets;
+
+    // Hover crosshair
+    if (hoverIdx !== null && displayPoints[hoverIdx]) {
+      const p = displayPoints[hoverIdx];
+      const x = Math.round(xAt(hoverIdx)) + 0.5;
+
+      ctx.save();
+      ctx.strokeStyle = gc.crosshair;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, padTop);
+      ctx.lineTo(x, padTop + plotH);
+      ctx.stroke();
+
+      if (!useStacked) {
+        if (channel === 'all' || channel === 'inbound') {
+          ctx.fillStyle = gc.inbound;
+          ctx.beginPath();
+          ctx.arc(x, yAt(p.inBps), 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = gc.nodeRing;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+        if (channel === 'all' || channel === 'outbound') {
+          ctx.fillStyle = gc.outbound;
+          ctx.beginPath();
+          ctx.arc(x, yAt(p.outBps), 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = gc.nodeRing;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      } else {
+        const totalStack = stackedAppSeries.reduce(
+          (acc, s) => acc + (p.perAppTotal[s.id] ?? 0),
+          0
+        );
+        ctx.fillStyle = gc.inbound;
+        ctx.beginPath();
+        ctx.arc(x, yAt(totalStack), 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = gc.nodeRing;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }, [
+    displayPoints,
+    size,
+    channel,
+    displayMode,
+    focusedAppId,
+    tokens,
+    hoverIdx,
+    hoveredMarkerId,
+    selectedMarkerId,
+    timeRange,
+    stackedAppSeries,
+  ]);
+
+  const findHitMarker = (x: number, y: number): TrafficEventMarker | null => {
+    const targets = markerHitTargetsRef.current;
+    // First check exact badge/tag box at top of chart
+    for (const t of targets) {
+      if (y <= 46 && x >= t.hitLeft && x <= t.hitRight && y >= t.hitTop) {
+        return t.marker;
+      }
+    }
+    // Also check clicking directly along the vertical dashed alert line (±10px)
+    let best: TrafficEventMarker | null = null;
+    let bestDist = 11;
+    for (const t of targets) {
+      if (y >= t.hitTop && y <= t.hitBottom) {
+        const dist = Math.abs(x - t.x);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = t.marker;
+        }
+      }
+    }
+    return best;
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (displayPoints.length < 2) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const hit = findHitMarker(x, y);
+    setHoveredMarkerId(hit ? hit.id : null);
+
+    const padLeft = 14;
+    const padRight = 80;
+    const plotW = size.width - padLeft - padRight;
+    const ratio = Math.min(1, Math.max(0, (x - padLeft) / Math.max(1, plotW)));
+    setHoverIdx(Math.round(ratio * (displayPoints.length - 1)));
+  };
+
+  const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const hit = findHitMarker(x, y);
+    if (hit && onSelectAlertMarker) {
+      onSelectAlertMarker(hit);
+      return;
+    }
+
+    if (hoverIdx === null) return;
+    if (hoveredMarkers.length > 0 && onSelectAlertMarker) {
+      onSelectAlertMarker(hoveredMarkers[0]);
+      return;
+    }
+    const point = displayPoints[hoverIdx];
+    if (point?.topApps[0]) {
+      onSelectApp(point.topApps[0].id);
+    }
+  };
+
+  const hoveredPoint = hoverIdx !== null ? displayPoints[hoverIdx] : null;
+  // Also gather markers within ±1 adjacent bucket so hovering near a pin easily reveals alert details
+  const hoveredMarkers = useMemo(() => {
+    if (hoverIdx === null) return [];
+    const seen = new Set<string>();
+    const list: TrafficEventMarker[] = [];
+    for (let offset = -1; offset <= 1; offset++) {
+      const pt = displayPoints[hoverIdx + offset];
+      if (!pt) continue;
+      pt.markers.forEach((m) => {
+        if (!seen.has(m.id)) {
+          seen.add(m.id);
+          list.push(m);
+        }
+      });
+    }
+    return list;
+  }, [displayPoints, hoverIdx]);
+
+  const visibleAlertCount = useMemo(
+    () => displayPoints.reduce((sum, p) => sum + p.markers.length, 0),
+    [displayPoints]
+  );
+
+  const hoverRatio =
+    hoverIdx !== null && displayPoints.length > 1
+      ? hoverIdx / (displayPoints.length - 1)
+      : 0;
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative w-full select-none ${fillHeight ? 'flex flex-col flex-1 min-h-0 h-full' : ''}`}
+    >
+      <div
+        ref={canvasBoxRef}
+        className={fillHeight ? 'flex-1 min-h-[180px] w-full overflow-hidden' : 'w-full'}
+      >
+        <canvas
+          ref={canvasRef}
+          style={{ width: size.width, height: size.height }}
+          className={`block w-full ${hoveredMarkerId || hoveredMarkers.length > 0 ? 'cursor-pointer' : 'cursor-crosshair'}`}
+          onMouseMove={handleMouseMove}
+          onMouseLeave={() => {
+            setHoverIdx(null);
+            setHoveredMarkerId(null);
+          }}
+          onClick={handleClick}
+        />
+      </div>
+
+      {/* Clean inline legend strip for stacked apps and/or alert markers */}
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-x-5 gap-y-1 px-4 pb-2 pt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+          {displayMode === 'stacked' && !focusedAppId && stackedAppSeries.length > 0 ? (
+            stackedAppSeries.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => onSelectApp(s.id)}
+                className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+              >
+                <span
+                  className="h-2 w-2 rounded-xs inline-block"
+                  style={{ backgroundColor: s.color }}
+                />
+                <span>{s.name}</span>
+              </button>
+            ))
+          ) : (
+            <>
+              {(channel === 'all' || channel === 'inbound') && (
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className="h-2 w-2 rounded-xs inline-block"
+                    style={{ backgroundColor: tokens.graphColors.inbound }}
+                  />
+                  Inbound
+                </span>
+              )}
+              {(channel === 'all' || channel === 'outbound') && (
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className="h-2 w-2 rounded-xs inline-block"
+                    style={{ backgroundColor: tokens.graphColors.outbound }}
+                  />
+                  Outbound
+                </span>
+              )}
+            </>
+          )}
+        </div>
+
+        {visibleAlertCount > 0 && (
+          <div className="flex items-center gap-3 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 text-red-600 dark:text-red-400">
+              <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-red-500 text-[9px] font-bold text-white">
+                !
+              </span>
+              Critical Alert
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
+              <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-amber-500 text-[9px] font-bold text-white">
+                !
+              </span>
+              Warning
+            </span>
+          </div>
+        )}
+      </div>
+
+      {hoveredPoint && (
+        <div
+          className={`pointer-events-none absolute top-3 z-20 w-72 rounded-lg border p-3 shadow-xl backdrop-blur-md ${tokens.surface}`}
+          style={{
+            left:
+              hoverRatio > 0.62
+                ? Math.max(16, hoverRatio * (size.width - 94) - 296)
+                : Math.min(size.width - 304, hoverRatio * (size.width - 94) + 28),
+          }}
+        >
+          <div className={`mb-2 flex items-center justify-between border-b ${tokens.border} pb-1.5 text-xs`}>
+            <span className="font-mono font-medium tabular-nums">
+              {formatTime(hoveredPoint.timestamp, true)}
+            </span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[130px]">
+              {focusedAppId ? appMap.get(focusedAppId)?.name : 'All Interfaces'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            {(channel === 'all' || channel === 'inbound') && (
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Inbound</div>
+                <div className="font-mono font-semibold text-sky-600 tabular-nums dark:text-sky-400">
+                  {formatSpeed(hoveredPoint.inBps)}
+                </div>
+              </div>
+            )}
+            {(channel === 'all' || channel === 'outbound') && (
+              <div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Outbound</div>
+                <div className="font-mono font-semibold text-amber-600 tabular-nums dark:text-amber-400">
+                  {formatSpeed(hoveredPoint.outBps)}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {hoveredMarkers.length > 0 && (
+            <div className={`mt-2 space-y-1.5 border-t ${tokens.border} pt-2`}>
+              {hoveredMarkers.map((m) => (
+                <div
+                  key={m.id}
+                  className={`rounded-md px-2 py-1.5 text-xs ${
+                    m.severity === 'critical'
+                      ? 'bg-red-500/10 text-red-600 dark:text-red-400'
+                      : m.severity === 'warning'
+                        ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                        : 'bg-sky-500/10 text-sky-600 dark:text-sky-400'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 font-semibold">
+                    <span>
+                      {m.severity === 'critical'
+                        ? 'Critical Alert'
+                        : m.severity === 'warning'
+                          ? 'Warning Alert'
+                          : 'Security Event'}
+                    </span>
+                    <span className="text-[10px] font-medium opacity-80">Click to expand</span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] leading-snug">{m.title}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {!focusedAppId && hoveredPoint.topApps.length > 0 && (
+            <div className={`mt-2 border-t ${tokens.border} pt-2`}>
+              <div className="mb-1 text-[11px] text-slate-500 dark:text-slate-400">
+                Active Processes
+              </div>
+              <div className="space-y-1">
+                {hoveredPoint.topApps.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 text-xs"
+                  >
+                    <span
+                      className={`truncate ${
+                        item.suspicious ? 'font-medium text-red-600 dark:text-red-400' : ''
+                      }`}
+                    >
+                      {item.name}
+                    </span>
+                    <span className="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                      {formatSpeed(item.bps)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,36 @@
+appId: com.glassshark.monitor
+productName: GlassShark
+copyright: Copyright © GlassShark
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - electron/**/*
+  - build/icon.png
+  - build/tray-icon.png
+  - build/icon.ico
+  - package.json
+asar: true
+win:
+  icon: build/icon.ico
+  requestedExecutionLevel: highestAvailable
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: GlassShark
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  uninstallDisplayName: GlassShark Network Monitor
+  deleteAppDataOnUninstall: false
+portable:
+  artifactName: GlassShark-${version}-Portable.exe

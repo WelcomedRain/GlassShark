@@ -1,0 +1,8 @@
+{
+  "name": "GlassShark",
+  "description": "Real-time network traffic monitor, per-application bandwidth visualizer, threat detector, and firewall.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
