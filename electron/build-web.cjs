@@ -2,6 +2,9 @@
 
 const { spawnSync } = require('child_process');
 const path = require('path');
+const { ensureIcons } = require('./ensure-icons.cjs');
+
+ensureIcons(path.join(__dirname, '..'));
 
 const viteBin = path.join(
   __dirname,
