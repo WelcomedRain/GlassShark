@@ -153,6 +153,13 @@ export default function App() {
     };
   }, []);
 
+  // Sync Expanded / Focus view mode with native Electron window size & placement memory
+  useEffect(() => {
+    const api = window.glasssharkDesktop;
+    if (!api || typeof api.windowSetViewMode !== 'function') return;
+    api.windowSetViewMode(viewDensity).catch(() => {});
+  }, [viewDensity]);
+
   // Handle Windows 11 system tray menu commands
   useEffect(() => {
     const api = window.glasssharkDesktop;
@@ -367,6 +374,7 @@ export default function App() {
               }}
               onSimulateThreat={() => monitor.simulateThreat()}
               onToggleAppBlock={monitor.toggleAppBlock}
+              onTrustApp={monitor.trustApp}
               onToggleHostBlock={monitor.toggleHostBlock}
               onBlockAllSuspicious={monitor.blockAllSuspicious}
               onInspectApp={(id) => setInspectedAppId(id)}
@@ -406,6 +414,8 @@ export default function App() {
           isFocusedOnGraph={focusedAppId !== null && focusedAppId === inspectedApp?.id}
           onClose={() => setInspectedAppId(null)}
           onToggleBlock={monitor.toggleAppBlock}
+          onTrustApp={monitor.trustApp}
+          onUntrustApp={monitor.untrustApp}
           onToggleHostBlock={monitor.toggleHostBlock}
           onFocusOnGraph={(id) => {
             setFocusedAppId(id);
@@ -722,6 +732,7 @@ export default function App() {
           }}
           onSimulateThreat={() => monitor.simulateThreat()}
           onToggleAppBlock={monitor.toggleAppBlock}
+          onTrustApp={monitor.trustApp}
           onToggleHostBlock={monitor.toggleHostBlock}
           onBlockAllSuspicious={monitor.blockAllSuspicious}
           onInspectApp={(id) => setInspectedAppId(id)}
@@ -757,6 +768,8 @@ export default function App() {
           onSetFirewallMode={monitor.setFirewallMode}
           onSetAppState={monitor.setAppFirewallState}
           onToggleAppBlock={monitor.toggleAppBlock}
+          onTrustApp={monitor.trustApp}
+          onUntrustApp={monitor.untrustApp}
           onBlockAllSuspicious={monitor.blockAllSuspicious}
           onAddCustomRule={monitor.addCustomRule}
           onRemoveCustomRule={monitor.removeCustomRule}
@@ -1180,6 +1193,8 @@ export default function App() {
         isFocusedOnGraph={focusedAppId !== null && focusedAppId === inspectedApp?.id}
         onClose={() => setInspectedAppId(null)}
         onToggleBlock={monitor.toggleAppBlock}
+        onTrustApp={monitor.trustApp}
+        onUntrustApp={monitor.untrustApp}
         onToggleHostBlock={monitor.toggleHostBlock}
         onFocusOnGraph={(id) => {
           setFocusedAppId(id);

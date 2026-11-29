@@ -59,6 +59,7 @@ interface GraphViewProps {
   onTogglePause: () => void;
   onSimulateThreat: () => void;
   onToggleAppBlock: (appId: string) => void;
+  onTrustApp?: (appId: string) => void;
   onToggleHostBlock: (appId: string, hostId: string) => void;
   onBlockAllSuspicious: () => void;
   onInspectApp: (appId: string) => void;
@@ -93,6 +94,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
   onTogglePause,
   onSimulateThreat,
   onToggleAppBlock,
+  onTrustApp,
   onToggleHostBlock,
   onBlockAllSuspicious,
   onInspectApp,
@@ -700,6 +702,17 @@ export const GraphView: React.FC<GraphViewProps> = ({
                   >
                     Inspect
                   </button>
+                  {onTrustApp && (
+                    <button
+                      type="button"
+                      onClick={() => onTrustApp(app.id)}
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                      title="Trust this executable path and clear its flag (high-risk ports remain protected)"
+                    >
+                      <ShieldCheck className="h-3 w-3" />
+                      Trust
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onToggleAppBlock(app.id)}

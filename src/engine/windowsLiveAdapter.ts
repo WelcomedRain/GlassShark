@@ -188,6 +188,14 @@ export function getWindowsAppKey(exePath: string | undefined, binaryName: string
   return cleanBin.endsWith('.exe') || cleanBin === 'system' ? cleanBin : `${cleanBin}.exe`;
 }
 
+// Normalizes versioned Squirrel/Electron install subfolders (e.g. ...\Perplexity\app-1.2.3\Perplexity.exe -> ...\perplexity\app-*\perplexity.exe)
+// while keeping Temp/Downloads paths strictly exact for security.
+export function getTrustedAppKey(exePath: string | undefined, binaryName: string): string {
+  const key = getWindowsAppKey(exePath, binaryName);
+  if (isRiskyExecutablePath(key)) return key;
+  return key.replace(/\\app-\d+\.\d+(?:\.\d+)*\\/gi, '\\app-*\\');
+}
+
 export function buildWindowsRuleId(app: Pick<NetworkApp, 'binaryName' | 'path'>): string {
   const base = (app.binaryName || 'app').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 28);
   const canonical = getWindowsAppKey(app.path, app.binaryName);
@@ -212,7 +220,8 @@ export function mergeWindowsNetworkSnapshot(
   prevApps: NetworkApp[],
   prevDevices: NetworkDevice[],
   prevDns: DnsQueryRecord[],
-  frameCounterStart: number
+  frameCounterStart: number,
+  trustedKeys?: ReadonlySet<string>
 ): LiveMergeResult {
   const now = snapshot.timestamp || Date.now();
   const connections = snapshot.connections || [];
@@ -364,14 +373,24 @@ export function mergeWindowsNetworkSnapshot(
 
     const hosts = Array.from(hostMap.values()).slice(0, 24);
     const riskyPath = proc.path ? isRiskyExecutablePath(proc.path) : false;
+    const trustKey = getTrustedAppKey(proc.path, binaryName);
+    const isUserTrusted = Boolean(
+      trustedKeys && (trustedKeys.has(trustKey) || trustedKeys.has(key))
+    );
 
     let riskLevel: RiskLevel = 'safe';
     let riskReason: string | undefined;
-    if ((!effectiveSigned && riskyPath) || hasSuspiciousPort) {
+    if (hasSuspiciousPort) {
       riskLevel = 'suspicious';
-      riskReason = hasSuspiciousPort
-        ? 'Connected to a high-risk remote port commonly associated with C2 or mining relays.'
-        : 'Unsigned executable running from a temporary or Downloads folder opened an active socket.';
+      riskReason =
+        'Connected to a high-risk remote port commonly associated with C2 or mining relays.';
+    } else if (isUserTrusted) {
+      riskLevel = 'safe';
+      riskReason = undefined;
+    } else if (!effectiveSigned && riskyPath) {
+      riskLevel = 'suspicious';
+      riskReason =
+        'Unsigned executable running from a temporary or Downloads folder opened an active socket.';
     } else if (!effectiveSigned && proc.path && !isCoreSystem && !isSelfApp) {
       riskLevel = 'elevated';
       riskReason = 'Executable is not Authenticode-signed by a verified publisher.';
@@ -386,8 +405,13 @@ export function mergeWindowsNetworkSnapshot(
       publisher:
         proc.publisher ||
         proc.company ||
-        (isCoreSystem ? 'Microsoft Windows' : isSelfApp ? 'GlassShark Local Build' : 'Unknown Publisher'),
+        (isCoreSystem
+          ? 'Microsoft Windows'
+          : isSelfApp
+            ? 'GlassShark Local Build'
+            : 'Unknown Publisher'),
       signed: effectiveSigned,
+      userTrusted: isUserTrusted,
       sha256: prev?.sha256 || `win-pid-${proc.pid}`,
       category: classifyAppCategory(displayName, proc.path),
       pid: proc.pid,

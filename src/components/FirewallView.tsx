@@ -36,6 +36,8 @@ interface FirewallViewProps {
   onSetFirewallMode: (mode: FirewallMode) => void;
   onSetAppState: (appId: string, state: 'allowed' | 'blocked') => void;
   onToggleAppBlock: (appId: string) => void;
+  onTrustApp?: (appId: string) => void;
+  onUntrustApp?: (appId: string) => void;
   onBlockAllSuspicious: () => void;
   onAddCustomRule: (rule: Omit<CustomFirewallRule, 'id' | 'createdAt' | 'hits'>) => void;
   onRemoveCustomRule: (ruleId: string) => void;
@@ -81,6 +83,8 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
   onSetFirewallMode,
   onSetAppState,
   onToggleAppBlock,
+  onTrustApp,
+  onUntrustApp,
   onBlockAllSuspicious,
   onAddCustomRule,
   onRemoveCustomRule,
@@ -562,6 +566,11 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
                                 <AlertTriangle className="h-3.5 w-3.5" />
                                 Elevated · Unverified
                               </span>
+                            ) : app.userTrusted ? (
+                              <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
+                                <ShieldCheck className="h-3.5 w-3.5" />
+                                Trusted by you
+                              </span>
                             ) : (
                               <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
                                 <ShieldCheck className="h-3.5 w-3.5" />
@@ -570,15 +579,37 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
                             )}
 
                             {isFlagged && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExplainedRuleAppId(isExplaining ? null : app.id)
+                                  }
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-600 hover:text-sky-500 dark:text-sky-400"
+                                >
+                                  <HelpCircle className="h-3 w-3" />
+                                  {isExplaining ? 'Hide' : 'Assess risk'}
+                                </button>
+                                {onTrustApp && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onTrustApp(app.id)}
+                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 hover:text-emerald-500 dark:text-emerald-400"
+                                  >
+                                    <ShieldCheck className="h-3 w-3" />
+                                    Trust
+                                  </button>
+                                )}
+                              </>
+                            )}
+
+                            {app.userTrusted && onUntrustApp && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setExplainedRuleAppId(isExplaining ? null : app.id)
-                                }
-                                className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-600 hover:text-sky-500 dark:text-sky-400"
+                                onClick={() => onUntrustApp(app.id)}
+                                className="text-[11px] font-medium text-slate-500 underline underline-offset-2 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
                               >
-                                <HelpCircle className="h-3 w-3" />
-                                {isExplaining ? 'Hide' : 'Assess risk'}
+                                Revoke
                               </button>
                             )}
                           </div>

@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage } = require('electron');
+const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, screen } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const bridge = require('./windowsBridge.cjs');
@@ -12,11 +12,22 @@ const ICON_ICO_PATH = path.join(__dirname, '..', 'build', 'icon.ico');
 const ICON_PNG_PATH = path.join(__dirname, '..', 'build', 'icon.png');
 const TRAY_ICON_PATH = path.join(__dirname, '..', 'build', 'tray-icon.png');
 
+const MIN_WIN_WIDTH = 500;
+const MIN_WIN_HEIGHT = 360;
+const TASKBAR_SNAP_PX = 14;
+const DEFAULT_MODE_BOUNDS = {
+  expanded: { width: 1360, height: 860 },
+  focus: { width: 840, height: 520 },
+};
+
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
 let shownTrayBalloon = false;
 let updater = null;
+let currentViewMode = 'expanded';
+let isApplyingBounds = false;
+let modeBoundsStore = null;
 
 function loadNativeImageFromCandidates(candidates, resizeSize) {
   for (const filePath of candidates) {
@@ -42,33 +53,275 @@ function getBoundsStorePath() {
   return path.join(app.getPath('userData'), 'window-bounds.json');
 }
 
-function loadSavedBounds() {
+function isValidBoundsObj(b) {
+  return Boolean(
+    b &&
+      typeof b === 'object' &&
+      typeof b.width === 'number' &&
+      typeof b.height === 'number' &&
+      Number.isFinite(b.width) &&
+      Number.isFinite(b.height) &&
+      b.width >= MIN_WIN_WIDTH &&
+      b.height >= MIN_WIN_HEIGHT
+  );
+}
+
+function normalizeBoundsEntry(b, fallback) {
+  if (!isValidBoundsObj(b)) return { ...fallback };
+  const out = {
+    width: Math.round(b.width),
+    height: Math.round(b.height),
+  };
+  if (typeof b.x === 'number' && Number.isFinite(b.x)) out.x = Math.round(b.x);
+  if (typeof b.y === 'number' && Number.isFinite(b.y)) out.y = Math.round(b.y);
+  return out;
+}
+
+function loadModeBoundsStore() {
+  if (modeBoundsStore) return modeBoundsStore;
+  const fallback = {
+    activeMode: 'expanded',
+    expanded: { ...DEFAULT_MODE_BOUNDS.expanded },
+    focus: { ...DEFAULT_MODE_BOUNDS.focus },
+  };
   try {
     const raw = fs.readFileSync(getBoundsStorePath(), 'utf8');
     const parsed = JSON.parse(raw);
-    if (
-      parsed &&
-      typeof parsed.width === 'number' &&
-      typeof parsed.height === 'number' &&
-      parsed.width >= 480 &&
-      parsed.height >= 340
-    ) {
-      return parsed;
+    if (parsed && typeof parsed === 'object') {
+      // Migrate legacy single-bounds format cleanly into expanded mode
+      if (isValidBoundsObj(parsed) && !parsed.expanded && !parsed.focus) {
+        modeBoundsStore = {
+          activeMode: 'expanded',
+          expanded: normalizeBoundsEntry(parsed, DEFAULT_MODE_BOUNDS.expanded),
+          focus: { ...DEFAULT_MODE_BOUNDS.focus },
+        };
+        return modeBoundsStore;
+      }
+      modeBoundsStore = {
+        activeMode: parsed.activeMode === 'focus' ? 'focus' : 'expanded',
+        expanded: normalizeBoundsEntry(parsed.expanded, DEFAULT_MODE_BOUNDS.expanded),
+        focus: normalizeBoundsEntry(parsed.focus, DEFAULT_MODE_BOUNDS.focus),
+      };
+      return modeBoundsStore;
     }
   } catch {
     // Use defaults on first launch
   }
-  return { width: 1360, height: 860 };
+  modeBoundsStore = fallback;
+  return modeBoundsStore;
 }
 
-function saveWindowBounds(win) {
-  if (!win || win.isDestroyed() || win.isMinimized() || win.isMaximized()) return;
-  try {
-    const bounds = win.getBounds();
-    fs.writeFileSync(getBoundsStorePath(), JSON.stringify(bounds), 'utf8');
-  } catch {
-    // Ignore write failures
+let boundsWriteTimer = null;
+
+function writeModeBoundsStore(immediate = false) {
+  if (!modeBoundsStore) return;
+  const flush = () => {
+    boundsWriteTimer = null;
+    try {
+      fs.writeFileSync(getBoundsStorePath(), JSON.stringify(modeBoundsStore, null, 2), 'utf8');
+    } catch {
+      // Ignore write failures
+    }
+  };
+  if (immediate) {
+    if (boundsWriteTimer) {
+      clearTimeout(boundsWriteTimer);
+      boundsWriteTimer = null;
+    }
+    flush();
+    return;
   }
+  if (boundsWriteTimer) clearTimeout(boundsWriteTimer);
+  boundsWriteTimer = setTimeout(flush, 250);
+}
+
+function clampBoundsToWorkArea(rawBounds, { snapToTaskbar = false, constrainX = false } = {}) {
+  const probe = {
+    x: typeof rawBounds.x === 'number' ? Math.round(rawBounds.x) : 0,
+    y: typeof rawBounds.y === 'number' ? Math.round(rawBounds.y) : 0,
+    width: Math.round(rawBounds.width || DEFAULT_MODE_BOUNDS.expanded.width),
+    height: Math.round(rawBounds.height || DEFAULT_MODE_BOUNDS.expanded.height),
+  };
+
+  const display =
+    typeof rawBounds.x === 'number' && typeof rawBounds.y === 'number'
+      ? screen.getDisplayMatching(probe)
+      : screen.getPrimaryDisplay();
+  const wa = display.workArea;
+
+  const width = Math.min(Math.max(probe.width, MIN_WIN_WIDTH), wa.width);
+  const height = Math.min(Math.max(probe.height, MIN_WIN_HEIGHT), wa.height);
+
+  let x =
+    typeof rawBounds.x === 'number'
+      ? Math.round(rawBounds.x)
+      : Math.round(wa.x + (wa.width - width) / 2);
+  let y =
+    typeof rawBounds.y === 'number'
+      ? Math.round(rawBounds.y)
+      : Math.round(wa.y + (wa.height - height) / 2);
+
+  const maxY = wa.y + wa.height - height;
+  if (y > maxY || (snapToTaskbar && y >= maxY - TASKBAR_SNAP_PX)) {
+    y = maxY;
+  }
+  if (y < wa.y) {
+    y = wa.y;
+  }
+
+  if (constrainX) {
+    const minX = wa.x - width + 140;
+    const maxX = wa.x + wa.width - 140;
+    if (x < minX) x = wa.x;
+    if (x > maxX) x = Math.max(wa.x, wa.x + wa.width - width);
+  }
+
+  return { x, y, width, height };
+}
+
+function enforceTaskbarBoundary(win, { isResize = false, snapToTaskbar = false } = {}) {
+  if (
+    !win ||
+    win.isDestroyed() ||
+    isApplyingBounds ||
+    win.isMinimized() ||
+    win.isMaximized() ||
+    win.isFullScreen()
+  ) {
+    return;
+  }
+  const bounds = win.getBounds();
+  const wa = screen.getDisplayMatching(bounds).workArea;
+  const bottomLimit = wa.y + wa.height;
+
+  if (isResize) {
+    let nextHeight = bounds.height;
+    let nextY = bounds.y;
+    if (nextY < wa.y) {
+      nextY = wa.y;
+    }
+    if (nextY + nextHeight > bottomLimit) {
+      const available = bottomLimit - nextY;
+      if (available >= MIN_WIN_HEIGHT) {
+        nextHeight = available;
+      } else {
+        nextHeight = Math.min(nextHeight, wa.height);
+        nextY = Math.max(wa.y, bottomLimit - nextHeight);
+      }
+    }
+    if (nextHeight !== bounds.height || nextY !== bounds.y) {
+      isApplyingBounds = true;
+      try {
+        win.setBounds({ ...bounds, y: nextY, height: nextHeight }, false);
+      } finally {
+        isApplyingBounds = false;
+      }
+    }
+    return;
+  }
+
+  // Move clamping: use setPosition (never setBounds) so Windows fractional DPI never drifts window size
+  if (bounds.height > wa.height) {
+    isApplyingBounds = true;
+    try {
+      win.setBounds({ ...bounds, y: wa.y, height: wa.height }, false);
+    } finally {
+      isApplyingBounds = false;
+    }
+    return;
+  }
+
+  const maxY = bottomLimit - bounds.height;
+  let targetY = bounds.y;
+  if (bounds.y > maxY || (snapToTaskbar && bounds.y >= maxY - TASKBAR_SNAP_PX)) {
+    targetY = maxY;
+  } else if (bounds.y < wa.y) {
+    targetY = wa.y;
+  }
+
+  if (targetY !== bounds.y) {
+    isApplyingBounds = true;
+    try {
+      win.setPosition(bounds.x, targetY, false);
+    } finally {
+      isApplyingBounds = false;
+    }
+  }
+}
+
+function saveWindowBounds(win, explicitMode) {
+  if (
+    !win ||
+    win.isDestroyed() ||
+    isApplyingBounds ||
+    win.isMinimized() ||
+    win.isMaximized() ||
+    win.isFullScreen()
+  ) {
+    return;
+  }
+  const mode = explicitMode || currentViewMode;
+  if (mode !== 'expanded' && mode !== 'focus') return;
+
+  const store = loadModeBoundsStore();
+  const bounds = win.getBounds();
+  if (!isValidBoundsObj(bounds)) return;
+  store[mode] = {
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+  };
+  store.activeMode = mode;
+  writeModeBoundsStore();
+}
+
+function applyViewModeBounds(nextMode) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (nextMode !== 'expanded' && nextMode !== 'focus' && nextMode !== 'compact') {
+    return false;
+  }
+
+  const prevMode = currentViewMode;
+  // Save the outgoing mode's exact manual size & placement before switching away
+  if ((prevMode === 'expanded' || prevMode === 'focus') && prevMode !== nextMode) {
+    saveWindowBounds(mainWindow, prevMode);
+  }
+
+  currentViewMode = nextMode;
+
+  // Compact mode leaves native bounds unchanged per user preference
+  if (nextMode === 'compact') {
+    return true;
+  }
+
+  const store = loadModeBoundsStore();
+  store.activeMode = nextMode;
+  writeModeBoundsStore();
+
+  const savedEntry = store[nextMode] || DEFAULT_MODE_BOUNDS[nextMode];
+  const target = clampBoundsToWorkArea(savedEntry, {
+    snapToTaskbar: false,
+    constrainX: true,
+  });
+
+  isApplyingBounds = true;
+  try {
+    if (mainWindow.isFullScreen()) {
+      mainWindow.setFullScreen(false);
+    }
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize();
+    }
+    mainWindow.setBounds(target, false);
+  } finally {
+    // Release lock on next tick so Windows' synchronous resize/move notifications don't overwrite saved bounds
+    setTimeout(() => {
+      isApplyingBounds = false;
+    }, 60);
+  }
+
+  return true;
 }
 
 function isTrustedSender(event) {
@@ -183,16 +436,21 @@ function createTray() {
 }
 
 function createMainWindow() {
-  const saved = loadSavedBounds();
+  const store = loadModeBoundsStore();
+  currentViewMode = store.activeMode === 'focus' ? 'focus' : 'expanded';
+  const initialBounds = clampBoundsToWorkArea(
+    store[currentViewMode] || DEFAULT_MODE_BOUNDS[currentViewMode],
+    { snapToTaskbar: false, constrainX: true }
+  );
   const windowIcon = loadNativeImageFromCandidates([ICON_PNG_PATH, ICON_ICO_PATH]);
 
   mainWindow = new BrowserWindow({
-    width: saved.width,
-    height: saved.height,
-    x: typeof saved.x === 'number' ? saved.x : undefined,
-    y: typeof saved.y === 'number' ? saved.y : undefined,
-    minWidth: 500,
-    minHeight: 360,
+    width: initialBounds.width,
+    height: initialBounds.height,
+    x: initialBounds.x,
+    y: initialBounds.y,
+    minWidth: MIN_WIN_WIDTH,
+    minHeight: MIN_WIN_HEIGHT,
     title: 'GlassShark — Network Monitor & Firewall',
     icon: windowIcon && !windowIcon.isEmpty() ? windowIcon : undefined,
     backgroundColor: '#0B1120',
@@ -222,8 +480,23 @@ function createMainWindow() {
     }
   });
 
-  mainWindow.on('resize', () => saveWindowBounds(mainWindow));
-  mainWindow.on('move', () => saveWindowBounds(mainWindow));
+  // Keep window above Windows 11 taskbar and persist per-mode manual sizing & placement
+  mainWindow.on('move', () => {
+    enforceTaskbarBoundary(mainWindow, { isResize: false, snapToTaskbar: false });
+    saveWindowBounds(mainWindow);
+  });
+  mainWindow.on('moved', () => {
+    enforceTaskbarBoundary(mainWindow, { isResize: false, snapToTaskbar: true });
+    saveWindowBounds(mainWindow);
+  });
+  mainWindow.on('resize', () => {
+    enforceTaskbarBoundary(mainWindow, { isResize: true });
+    saveWindowBounds(mainWindow);
+  });
+  mainWindow.on('resized', () => {
+    enforceTaskbarBoundary(mainWindow, { isResize: true });
+    saveWindowBounds(mainWindow);
+  });
 
   // Clicking the window X button hides GlassShark to the right-side system tray instead of exiting
   mainWindow.on('close', (event) => {
@@ -336,6 +609,12 @@ function registerIpcHandlers() {
     return true;
   });
 
+  ipcMain.handle('glassshark:win-set-view-mode', (event, payload) => {
+    if (!isTrustedSender(event)) return false;
+    const mode = payload && typeof payload.mode === 'string' ? payload.mode : '';
+    return applyViewModeBounds(mode);
+  });
+
   ipcMain.handle('glassshark:tray-badge', (event, payload) => {
     if (!isTrustedSender(event)) return false;
     const count = Math.max(0, Math.floor(Number(payload && payload.unreadAlertsCount) || 0));
@@ -431,6 +710,8 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    saveWindowBounds(mainWindow);
+    writeModeBoundsStore(true);
   });
 
   app.on('window-all-closed', () => {

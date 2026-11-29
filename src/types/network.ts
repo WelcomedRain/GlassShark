@@ -46,6 +46,7 @@ export interface NetworkApp {
   path: string;
   publisher: string;
   signed: boolean;
+  userTrusted?: boolean;
   sha256: string;
   category: 'Browser' | 'Development' | 'Communication' | 'System' | 'Cloud Sync' | 'Media' | 'Unknown';
   pid: number;

@@ -20,6 +20,8 @@ interface AppInspectorDrawerProps {
   isFocusedOnGraph: boolean;
   onClose: () => void;
   onToggleBlock: (appId: string) => void;
+  onTrustApp?: (appId: string) => void;
+  onUntrustApp?: (appId: string) => void;
   onToggleHostBlock: (appId: string, hostId: string) => void;
   onFocusOnGraph: (appId: string | null) => void;
   onAddIpRule: (ip: string, appName: string) => void;
@@ -31,6 +33,8 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
   isFocusedOnGraph,
   onClose,
   onToggleBlock,
+  onTrustApp,
+  onUntrustApp,
   onToggleHostBlock,
   onFocusOnGraph,
   onAddIpRule,
@@ -94,6 +98,13 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
                     Elevated — Unsigned Publisher
                   </span>
                 </>
+              ) : app.userTrusted ? (
+                <>
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span className="font-medium text-emerald-600 dark:text-emerald-400">
+                    Trusted by You
+                  </span>
+                </>
               ) : (
                 <>
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -104,7 +115,29 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {app.riskLevel !== 'safe' && onTrustApp && (
+                <button
+                  type="button"
+                  onClick={() => onTrustApp(app.id)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/45 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-700 whitespace-nowrap shrink-0 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300"
+                  title="Trust this executable path, clear its flag, and silence routine alerts"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  Trust Process
+                </button>
+              )}
+
+              {app.userTrusted && onUntrustApp && (
+                <button
+                  type="button"
+                  onClick={() => onUntrustApp(app.id)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-600 whitespace-nowrap shrink-0 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  Revoke Trust
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => onFocusOnGraph(isFocusedOnGraph ? null : app.id)}

@@ -22,6 +22,7 @@ import {
 } from '../types/network';
 import {
   buildWindowsRuleId,
+  getTrustedAppKey,
   getWindowsAppKey,
   isWindowsCoreSystemBinary,
   mergeWindowsLanNeighbors,
@@ -34,6 +35,7 @@ const ALERT_RETENTION_KEY = 'glassshark_alert_retention_days';
 const SNOOZE_STORAGE_KEY = 'glassshark_snooze_until_v1';
 const THREAT_POLICY_KEY = 'glassshark_threat_policy_v1';
 const SEEN_WIN_APPS_KEY = 'glassshark_seen_win_apps_v1';
+const TRUSTED_APPS_KEY = 'glassshark_trusted_apps_v1';
 const MAX_HISTORY_POINTS = 300; // 5 minutes of 1-second ticks
 const MAX_CAPTURED_FRAMES = 140;
 const MAX_DNS_RECORDS = 80;
@@ -122,6 +124,29 @@ function persistSeenWindowsApps(set: Set<string>): void {
   try {
     const capped = Array.from(set).slice(-600);
     localStorage.setItem(SEEN_WIN_APPS_KEY, JSON.stringify(capped));
+  } catch {
+    // ignore
+  }
+}
+
+function loadTrustedApps(): Set<string> {
+  try {
+    const raw = localStorage.getItem(TRUSTED_APPS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return new Set(parsed.filter((item): item is string => typeof item === 'string'));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return new Set<string>();
+}
+
+function persistTrustedApps(set: Set<string>): void {
+  try {
+    localStorage.setItem(TRUSTED_APPS_KEY, JSON.stringify(Array.from(set).slice(-500)));
   } catch {
     // ignore
   }
@@ -617,15 +642,31 @@ export function useNetworkMonitor() {
     isSnoozedRef.current = isSnoozed;
   }, [isSnoozed]);
 
+  const trustedAppsRef = useRef<Set<string>>(loadTrustedApps());
+
   const [apps, setApps] = useState<NetworkApp[]>(() => {
     if (isWindowsDesktop) return [];
     const initial = createInitialApps();
     const blockedSet = new Set(persisted.current?.blockedAppIds ?? []);
-    return initial.map((app) =>
-      blockedSet.has(app.id)
-        ? { ...app, firewallState: 'blocked', inBps: 0, outBps: 0, activeConnections: 0 }
-        : app
-    );
+    const trustedSet = trustedAppsRef.current;
+    return initial.map((app) => {
+      const isTrusted =
+        trustedSet.has(app.id) ||
+        trustedSet.has(getTrustedAppKey(app.path, app.binaryName));
+      let next = app;
+      if (isTrusted) {
+        next = {
+          ...next,
+          userTrusted: true,
+          riskLevel: 'safe',
+          riskReason: undefined,
+        };
+      }
+      if (blockedSet.has(app.id)) {
+        next = { ...next, firewallState: 'blocked', inBps: 0, outBps: 0, activeConnections: 0 };
+      }
+      return next;
+    });
   });
 
   const [alerts, setAlerts] = useState<SecurityAlert[]>(() =>
@@ -801,7 +842,8 @@ export function useNetworkMonitor() {
           appsRef.current,
           devicesRef.current,
           dnsRef.current,
-          frameCounterRef.current
+          frameCounterRef.current,
+          trustedAppsRef.current
         );
         frameCounterRef.current += merged.frames.length;
 
@@ -816,6 +858,7 @@ export function useNetworkMonitor() {
         if (!winFirstPollDoneRef.current) {
           for (const app of merged.apps) {
             seenWinAppsRef.current.add(getWindowsAppKey(app.path, app.binaryName));
+            seenWinAppsRef.current.add(getTrustedAppKey(app.path, app.binaryName));
           }
           persistSeenWindowsApps(seenWinAppsRef.current);
           winFirstPollDoneRef.current = true;
@@ -824,16 +867,22 @@ export function useNetworkMonitor() {
           let seenSetChanged = false;
           const genuinelyNewApps = merged.newApps.filter((app) => {
             const key = getWindowsAppKey(app.path, app.binaryName);
-            const alreadySeen = seenWinAppsRef.current.has(key);
+            const trustKey = getTrustedAppKey(app.path, app.binaryName);
+            const alreadySeen =
+              seenWinAppsRef.current.has(key) || seenWinAppsRef.current.has(trustKey);
             if (!alreadySeen) {
               seenWinAppsRef.current.add(key);
+              seenWinAppsRef.current.add(trustKey);
               seenSetChanged = true;
             }
             if (alreadySeen) return false;
-            // Suppress routine "first network activity" alerts for built-in Windows core services unless suspicious
+            // Suppress routine "first network activity" alerts for user-trusted or built-in Windows core apps unless suspicious
             if (
               app.riskLevel !== 'suspicious' &&
-              isWindowsCoreSystemBinary(app.binaryName, app.path)
+              (app.userTrusted ||
+                trustedAppsRef.current.has(trustKey) ||
+                trustedAppsRef.current.has(key) ||
+                isWindowsCoreSystemBinary(app.binaryName, app.path))
             ) {
               return false;
             }
@@ -2093,6 +2142,81 @@ export function useNetworkMonitor() {
     );
   }, []);
 
+  const trustApp = useCallback(
+    (appId: string) => {
+      const target = appsRef.current.find((a) => a.id === appId);
+      if (!target) return;
+
+      const canonicalKey = getWindowsAppKey(target.path, target.binaryName);
+      const trustKey = getTrustedAppKey(target.path, target.binaryName);
+
+      trustedAppsRef.current.add(trustKey);
+      trustedAppsRef.current.add(canonicalKey);
+      if (!isWindowsDesktop) {
+        trustedAppsRef.current.add(target.id);
+      }
+      persistTrustedApps(trustedAppsRef.current);
+
+      seenWinAppsRef.current.add(canonicalKey);
+      seenWinAppsRef.current.add(trustKey);
+      persistSeenWindowsApps(seenWinAppsRef.current);
+
+      if (desktopApi && target.firewallState === 'blocked') {
+        const ruleId = buildWindowsRuleId(target);
+        desktopApi.unblockApp(ruleId).catch(() => {});
+      }
+
+      setApps((prev) =>
+        prev.map((a) =>
+          a.id === appId ||
+          getTrustedAppKey(a.path, a.binaryName) === trustKey
+            ? {
+                ...a,
+                userTrusted: true,
+                riskLevel: 'safe',
+                riskReason: undefined,
+                firewallState: a.firewallState === 'pending' ? 'allowed' : a.firewallState,
+              }
+            : a
+        )
+      );
+
+      setAlerts((prev) =>
+        prev.map((al) => (al.appId === appId ? { ...al, acknowledged: true } : al))
+      );
+      setThreatPopups((prev) => prev.filter((p) => p.appId !== appId));
+    },
+    [desktopApi, isWindowsDesktop]
+  );
+
+  const untrustApp = useCallback((appId: string) => {
+    const target = appsRef.current.find((a) => a.id === appId);
+    if (!target) return;
+
+    const canonicalKey = getWindowsAppKey(target.path, target.binaryName);
+    const trustKey = getTrustedAppKey(target.path, target.binaryName);
+    trustedAppsRef.current.delete(trustKey);
+    trustedAppsRef.current.delete(canonicalKey);
+    trustedAppsRef.current.delete(target.id);
+    persistTrustedApps(trustedAppsRef.current);
+
+    setApps((prev) =>
+      prev.map((a) => {
+        if (a.id !== appId) return a;
+        const restoredRisk = !a.signed ? 'elevated' : 'safe';
+        return {
+          ...a,
+          userTrusted: false,
+          riskLevel: restoredRisk,
+          riskReason:
+            restoredRisk === 'elevated'
+              ? 'Executable is not Authenticode-signed by a verified publisher.'
+              : undefined,
+        };
+      })
+    );
+  }, []);
+
   const clearHistory = useCallback(() => {
     setHistory([]);
   }, []);
@@ -2166,6 +2290,8 @@ export function useNetworkMonitor() {
     overrideAutoBlock,
     setAppFirewallState,
     toggleAppBlock,
+    trustApp,
+    untrustApp,
     toggleHostBlock,
     toggleLanDestinationBlock,
     blockAllSuspicious,

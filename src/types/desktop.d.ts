@@ -162,6 +162,7 @@ export interface GlassSharkDesktopApi {
   windowHideToTray: () => Promise<boolean>;
   windowToggleFullscreen: () => Promise<boolean>;
   windowRestore: () => Promise<boolean>;
+  windowSetViewMode: (mode: 'expanded' | 'focus' | 'compact') => Promise<boolean>;
   updateTrayBadge: (unreadAlertsCount: number, isSnoozed: boolean) => Promise<boolean>;
   getUpdaterConfig: () => Promise<UpdaterConfig>;
   saveUpdaterConfig: (
