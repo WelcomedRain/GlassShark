@@ -12,12 +12,14 @@ import {
   Monitor,
   Radar,
   Router,
+  Search,
   ShieldAlert,
   ShieldBan,
   ShieldCheck,
   Smartphone,
   Tv,
   Wifi,
+  X,
 } from 'lucide-react';
 import { usePersistentState } from '../hooks/usePersistentState';
 import { NetworkDevice } from '../types/network';
@@ -33,8 +35,20 @@ interface LanActivityMapViewProps {
   onToggleBlock: (deviceId: string) => void;
   onToggleDestinationBlock: (deviceId: string, destinationId: string) => void;
   onRenameDevice: (deviceId: string, name: string) => void;
+  onSetDeviceType?: (deviceId: string, type: NetworkDevice['type']) => void;
   onBlockIpInFirewall: (ip: string, note: string) => void;
 }
+
+const DEVICE_TYPES: NetworkDevice['type'][] = [
+  'Router',
+  'Workstation',
+  'Laptop',
+  'Phone',
+  'Media',
+  'NAS',
+  'IoT',
+  'Unknown',
+];
 
 type DeviceSortKey = 'bandwidth' | 'download' | 'upload' | 'name' | 'trust';
 
@@ -69,6 +83,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
   onToggleBlock,
   onToggleDestinationBlock,
   onRenameDevice,
+  onSetDeviceType,
   onBlockIpInFirewall,
 }) => {
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('dev-7');
@@ -80,6 +95,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
     'prismwire_lan_trustFilter',
     'all'
   );
+  const [deviceSearch, setDeviceSearch] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
 
@@ -116,12 +132,23 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
   }, [devices, selectedDeviceId, topBandwidthHog]);
 
   const sortedDevices = useMemo(() => {
+    const q = deviceSearch.trim().toLowerCase();
     const filtered = devices.filter((d) => {
-      if (trustFilter === 'trusted') return d.trusted;
-      if (trustFilter === 'flagged') {
-        return !d.trusted || d.activeDestinations.some((dst) => dst.suspicious);
+      if (trustFilter === 'trusted' && !d.trusted) return false;
+      if (
+        trustFilter === 'flagged' &&
+        !(!d.trusted || d.activeDestinations.some((dst) => dst.suspicious))
+      ) {
+        return false;
       }
-      return true;
+      if (!q) return true;
+      return (
+        d.name.toLowerCase().includes(q) ||
+        d.ip.toLowerCase().includes(q) ||
+        d.mac.toLowerCase().includes(q) ||
+        d.vendor.toLowerCase().includes(q) ||
+        d.type.toLowerCase().includes(q)
+      );
     });
 
     return [...filtered].sort((a, b) => {
@@ -131,7 +158,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
       if (sortBy === 'trust') return Number(a.trusted) - Number(b.trusted);
       return b.inBps + b.outBps - (a.inBps + a.outBps);
     });
-  }, [devices, sortBy, trustFilter]);
+  }, [devices, sortBy, trustFilter, deviceSearch]);
 
   const maxClientBps = Math.max(
     100_000,
@@ -167,8 +194,15 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
     setDraftName(dev.name);
   };
 
+  const cancelEdit = () => {
+    setEditingId(null);
+    setDraftName('');
+  };
+
   const commitEdit = (devId: string) => {
-    onRenameDevice(devId, draftName);
+    if (draftName.trim()) {
+      onRenameDevice(devId, draftName);
+    }
     setEditingId(null);
   };
 
@@ -594,9 +628,11 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                             type="text"
                             value={draftName}
                             onChange={(e) => setDraftName(e.target.value)}
-                            onKeyDown={(e) =>
-                              e.key === 'Enter' && commitEdit(selectedDevice.id)
-                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') commitEdit(selectedDevice.id);
+                              if (e.key === 'Escape') cancelEdit();
+                            }}
+                            placeholder="Enter custom label..."
                             className={`w-48 rounded border border-sky-500 px-2 py-0.5 text-xs focus:outline-none ${tokens.inputBg}`}
                             autoFocus
                           />
@@ -604,27 +640,38 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                             type="button"
                             onClick={() => commitEdit(selectedDevice.id)}
                             className="rounded p-1 text-emerald-600 hover:bg-emerald-500/10"
-                            aria-label="Save name"
+                            aria-label="Save label"
+                            title="Save label (Enter)"
                           >
                             <Check className="h-3.5 w-3.5" />
                           </button>
+                          <button
+                            type="button"
+                            onClick={cancelEdit}
+                            className="rounded p-1 text-slate-400 hover:bg-slate-500/10 hover:text-slate-600 dark:hover:text-slate-200"
+                            aria-label="Cancel rename"
+                            title="Cancel (Esc)"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       ) : (
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-2">
                           <h3 className="text-sm font-semibold truncate">
                             {selectedDevice.name}
                           </h3>
                           <button
                             type="button"
                             onClick={() => startEdit(selectedDevice)}
-                            className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                            title="Rename device"
+                            className={`inline-flex items-center gap-1 rounded border ${tokens.border} px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:border-sky-500/50 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 shrink-0`}
+                            title="Rename this device label"
                           >
-                            <Edit3 className="h-3 w-3" />
+                            <Edit3 className="h-2.5 w-2.5" />
+                            Rename
                           </button>
                         </div>
                       )}
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
                         <span className="font-mono tabular-nums">{selectedDevice.ip}</span>
                         <span>·</span>
                         <span>{selectedDevice.vendor}</span>
@@ -638,6 +685,31 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                           {selectedDevice.connectionType}
                           {selectedDevice.signalDbm ? ` (${selectedDevice.signalDbm} dBm)` : ''}
                         </span>
+                        {onSetDeviceType && (
+                          <>
+                            <span>·</span>
+                            <label className="inline-flex items-center gap-1">
+                              <span className="sr-only">Device type</span>
+                              <select
+                                value={selectedDevice.type}
+                                onChange={(e) =>
+                                  onSetDeviceType(
+                                    selectedDevice.id,
+                                    e.target.value as NetworkDevice['type']
+                                  )
+                                }
+                                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium focus:border-sky-500 focus:outline-none ${tokens.inputBg}`}
+                                title="Change device category icon"
+                              >
+                                {DEVICE_TYPES.map((t) => (
+                                  <option key={t} value={t}>
+                                    {t}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -825,13 +897,18 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
         </section>
       </div>
 
-      {/* Bottom Leaderboard: Bandwidth Hogs & All LAN Devices */}
+      {/* Bottom Leaderboard: All Connected Router / LAN Devices with Inline Custom Labeling */}
       <section className={`rounded-xl border ${tokens.surface} overflow-hidden`}>
         <div
           className={`flex flex-wrap items-center justify-between gap-3 border-b ${tokens.border} px-4 py-3`}
         >
           <div className="flex flex-wrap items-center gap-3">
-            <h2 className="text-sm font-semibold">Bandwidth Hog Ranking &amp; Device Activity</h2>
+            <div>
+              <h2 className="text-sm font-semibold">Connected Network Devices</h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Click Rename on any device to assign a friendly label — saved permanently by MAC address
+              </p>
+            </div>
             <div className={`inline-flex items-center rounded-md p-0.5 ${tokens.segmentedBg}`}>
               {(
                 [
@@ -856,7 +933,17 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={deviceSearch}
+                onChange={(e) => setDeviceSearch(e.target.value)}
+                placeholder="Filter label, IP, MAC, vendor..."
+                className={`w-48 rounded-md border py-1 pl-8 pr-2.5 text-xs focus:border-sky-500 focus:outline-none ${tokens.inputBg}`}
+              />
+            </div>
             <span className="text-slate-500 dark:text-slate-400">Sort by:</span>
             <select
               value={sortBy}
@@ -876,7 +963,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
           <table className="w-full text-left text-xs">
             <thead>
               <tr className={`border-b ${tokens.border} text-slate-500 dark:text-slate-400`}>
-                <th className="py-2.5 pl-4 pr-3 font-medium">Device &amp; Link</th>
+                <th className="py-2.5 pl-4 pr-3 font-medium">Device Label &amp; Hardware</th>
                 <th className="px-3 py-2.5 font-medium">Top Destination</th>
                 <th className="px-3 py-2.5 font-medium w-48">Live Bandwidth Share</th>
                 <th className="px-3 py-2.5 font-medium text-right">Down / Up</th>
@@ -917,9 +1004,74 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                           <DeviceTypeGlyph type={dev.type} />
                         </div>
                         <div className="min-w-0">
-                          <div className="font-medium truncate">{dev.name}</div>
+                          {editingId === dev.id ? (
+                            <div
+                              className="flex items-center gap-1"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <input
+                                type="text"
+                                value={draftName}
+                                onChange={(e) => setDraftName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') commitEdit(dev.id);
+                                  if (e.key === 'Escape') cancelEdit();
+                                }}
+                                placeholder="Custom device label..."
+                                className={`w-48 rounded border border-sky-500 px-2 py-0.5 text-xs focus:outline-none ${tokens.inputBg}`}
+                                autoFocus
+                              />
+                              <button
+                                type="button"
+                                onClick={() => commitEdit(dev.id)}
+                                className="rounded p-1 text-emerald-600 hover:bg-emerald-500/10"
+                                title="Save label (Enter)"
+                                aria-label="Save label"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={cancelEdit}
+                                className="rounded p-1 text-slate-400 hover:bg-slate-500/10 hover:text-slate-600 dark:hover:text-slate-200"
+                                title="Cancel (Esc)"
+                                aria-label="Cancel rename"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <span
+                                className="font-medium truncate"
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  startEdit(dev);
+                                }}
+                                title="Double-click to rename"
+                              >
+                                {dev.name}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  startEdit(dev);
+                                }}
+                                className={`inline-flex items-center gap-1 rounded border ${tokens.border} px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:border-sky-500/50 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 shrink-0`}
+                                title="Rename device label"
+                              >
+                                <Edit3 className="h-2.5 w-2.5" />
+                                Rename
+                              </button>
+                            </div>
+                          )}
                           <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                             <span className="font-mono">{dev.ip}</span>
+                            {' · '}
+                            <span className="font-mono">{dev.mac}</span>
+                            {' · '}
+                            <span>{dev.vendor}</span>
                             {' · '}
                             {dev.connectionType}
                             {' · '}

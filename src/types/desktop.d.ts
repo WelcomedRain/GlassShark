@@ -34,6 +34,8 @@ export interface WindowsBridgeNeighbor {
   state: string;
   iface: string;
   hostname?: string;
+  isGateway?: boolean;
+  localIp?: string;
 }
 
 export interface WindowsBridgeFirewallRule {

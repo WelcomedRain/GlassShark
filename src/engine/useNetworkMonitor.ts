@@ -22,11 +22,13 @@ import {
 } from '../types/network';
 import {
   buildWindowsRuleId,
+  getDeviceMetaKey,
   getTrustedAppKey,
   getWindowsAppKey,
   isWindowsCoreSystemBinary,
   mergeWindowsLanNeighbors,
   mergeWindowsNetworkSnapshot,
+  PersistedDeviceMeta,
 } from './windowsLiveAdapter';
 
 const STORAGE_KEY = 'prismwire_firewall_state_v1';
@@ -36,6 +38,7 @@ const SNOOZE_STORAGE_KEY = 'glassshark_snooze_until_v1';
 const THREAT_POLICY_KEY = 'glassshark_threat_policy_v1';
 const SEEN_WIN_APPS_KEY = 'glassshark_seen_win_apps_v1';
 const TRUSTED_APPS_KEY = 'glassshark_trusted_apps_v1';
+const DEVICE_META_KEY = 'glassshark_device_meta_v1';
 const MAX_HISTORY_POINTS = 300; // 5 minutes of 1-second ticks
 const MAX_CAPTURED_FRAMES = 140;
 const MAX_DNS_RECORDS = 80;
@@ -147,6 +150,29 @@ function loadTrustedApps(): Set<string> {
 function persistTrustedApps(set: Set<string>): void {
   try {
     localStorage.setItem(TRUSTED_APPS_KEY, JSON.stringify(Array.from(set).slice(-500)));
+  } catch {
+    // ignore
+  }
+}
+
+function loadDeviceMeta(): Record<string, PersistedDeviceMeta> {
+  try {
+    const raw = localStorage.getItem(DEVICE_META_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, PersistedDeviceMeta>;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function persistDeviceMeta(meta: Record<string, PersistedDeviceMeta>): void {
+  try {
+    localStorage.setItem(DEVICE_META_KEY, JSON.stringify(meta));
   } catch {
     // ignore
   }
@@ -643,6 +669,7 @@ export function useNetworkMonitor() {
   }, [isSnoozed]);
 
   const trustedAppsRef = useRef<Set<string>>(loadTrustedApps());
+  const deviceMetaRef = useRef<Record<string, PersistedDeviceMeta>>(loadDeviceMeta());
 
   const [apps, setApps] = useState<NetworkApp[]>(() => {
     if (isWindowsDesktop) return [];
@@ -672,9 +699,20 @@ export function useNetworkMonitor() {
   const [alerts, setAlerts] = useState<SecurityAlert[]>(() =>
     isWindowsDesktop ? [] : loadPersistedAlerts(alertRetentionDays)
   );
-  const [devices, setDevices] = useState<NetworkDevice[]>(() =>
-    isWindowsDesktop ? [] : createInitialDevices()
-  );
+  const [devices, setDevices] = useState<NetworkDevice[]>(() => {
+    if (isWindowsDesktop) return [];
+    const saved = deviceMetaRef.current;
+    return createInitialDevices().map((dev) => {
+      const meta = saved[getDeviceMetaKey(dev.mac, dev.ip, dev.id)];
+      if (!meta) return dev;
+      return {
+        ...dev,
+        name: meta.name || dev.name,
+        type: meta.type || dev.type,
+        trusted: typeof meta.trusted === 'boolean' ? meta.trusted : dev.trusted,
+      };
+    });
+  });
   const [customRules, setCustomRules] = useState<CustomFirewallRule[]>(() =>
     isWindowsDesktop
       ? persisted.current?.customRules ?? []
@@ -843,7 +881,8 @@ export function useNetworkMonitor() {
           devicesRef.current,
           dnsRef.current,
           frameCounterRef.current,
-          trustedAppsRef.current
+          trustedAppsRef.current,
+          deviceMetaRef.current
         );
         frameCounterRef.current += merged.frames.length;
 
@@ -1998,7 +2037,8 @@ export function useNetworkMonitor() {
             'This Windows PC',
             appsRef.current.reduce((s, a) => s + a.inBps, 0),
             appsRef.current.reduce((s, a) => s + a.outBps, 0),
-            now
+            now,
+            deviceMetaRef.current
           );
           setDevices(mergedDevices);
           setDesktopError(null);
@@ -2115,7 +2155,17 @@ export function useNetworkMonitor() {
 
   const toggleDeviceTrust = useCallback((deviceId: string) => {
     setDevices((prev) =>
-      prev.map((d) => (d.id === deviceId ? { ...d, trusted: !d.trusted } : d))
+      prev.map((d) => {
+        if (d.id !== deviceId) return d;
+        const nextTrusted = !d.trusted;
+        const key = getDeviceMetaKey(d.mac, d.ip, d.id);
+        deviceMetaRef.current = {
+          ...deviceMetaRef.current,
+          [key]: { ...deviceMetaRef.current[key], trusted: nextTrusted },
+        };
+        persistDeviceMeta(deviceMetaRef.current);
+        return { ...d, trusted: nextTrusted };
+      })
     );
   }, []);
 
@@ -2138,7 +2188,31 @@ export function useNetworkMonitor() {
     const trimmed = name.trim();
     if (!trimmed) return;
     setDevices((prev) =>
-      prev.map((d) => (d.id === deviceId ? { ...d, name: trimmed } : d))
+      prev.map((d) => {
+        if (d.id !== deviceId) return d;
+        const key = getDeviceMetaKey(d.mac, d.ip, d.id);
+        deviceMetaRef.current = {
+          ...deviceMetaRef.current,
+          [key]: { ...deviceMetaRef.current[key], name: trimmed },
+        };
+        persistDeviceMeta(deviceMetaRef.current);
+        return { ...d, name: trimmed };
+      })
+    );
+  }, []);
+
+  const setDeviceType = useCallback((deviceId: string, nextType: NetworkDevice['type']) => {
+    setDevices((prev) =>
+      prev.map((d) => {
+        if (d.id !== deviceId) return d;
+        const key = getDeviceMetaKey(d.mac, d.ip, d.id);
+        deviceMetaRef.current = {
+          ...deviceMetaRef.current,
+          [key]: { ...deviceMetaRef.current[key], type: nextType },
+        };
+        persistDeviceMeta(deviceMetaRef.current);
+        return { ...d, type: nextType };
+      })
     );
   }, []);
 
@@ -2305,6 +2379,7 @@ export function useNetworkMonitor() {
     toggleDeviceTrust,
     toggleDeviceBlock,
     renameDevice,
+    setDeviceType,
     clearHistory,
     clearCapturedFrames,
     isWindowsDesktop,

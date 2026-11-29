@@ -19,39 +19,137 @@ const BRANCH_RE = /^[A-Za-z0-9._/-]{1,64}$/;
 const SAFE_ASSET_RE = /^[A-Za-z0-9._ -]{1,128}\.(exe|zip)$/i;
 
 const APPLY_ZIP_UPDATE_PS = `
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 $zipPath = $env:GLASSSHARK_UPDATE_ZIP
 $appDir = $env:GLASSSHARK_APP_DIR
 $appExe = $env:GLASSSHARK_APP_EXE
-$parentPid = [int]$env:GLASSSHARK_PARENT_PID
+$parentPid = 0
+[void][int]::TryParse($env:GLASSSHARK_PARENT_PID, [ref]$parentPid)
 
-if (-not $zipPath -or -not (Test-Path -LiteralPath $zipPath)) { exit 1 }
-if (-not $appDir -or -not (Test-Path -LiteralPath $appDir)) { exit 1 }
-if (-not (Test-Path -LiteralPath (Join-Path $appDir 'GlassShark.exe'))) { exit 1 }
+$logDir = Join-Path ([System.IO.Path]::GetTempPath()) 'GlassShark-Updates'
+New-Item -ItemType Directory -Path $logDir -Force -ErrorAction SilentlyContinue | Out-Null
+$logFile = Join-Path $logDir 'last-update.log'
 
-# Wait up to 20 seconds for GlassShark to exit cleanly so files unlock
-for ($i = 0; $i -lt 40; $i++) {
-  if (-not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }
+function Write-UpdateLog([string]$msg) {
+  try {
+    $ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+    Add-Content -LiteralPath $logFile -Value "[$ts] $msg" -ErrorAction SilentlyContinue
+  } catch {}
+}
+
+Write-UpdateLog "Starting update helper. appDir=$appDir parentPid=$parentPid"
+
+if (-not $zipPath -or -not (Test-Path -LiteralPath $zipPath)) {
+  Write-UpdateLog "Missing update archive: $zipPath"
+  exit 1
+}
+if (-not $appDir -or -not (Test-Path -LiteralPath $appDir)) {
+  Write-UpdateLog "Missing app directory: $appDir"
+  exit 1
+}
+if (-not (Test-Path -LiteralPath (Join-Path $appDir 'GlassShark.exe'))) {
+  Write-UpdateLog "GlassShark.exe not found in $appDir"
+  exit 1
+}
+
+$appDirNorm = ([System.IO.Path]::GetFullPath($appDir)).TrimEnd('\\')
+
+function Get-RemainingAppProcesses {
+  $list = @()
+  try {
+    $all = Get-Process -Name 'GlassShark' -ErrorAction SilentlyContinue
+    foreach ($p in $all) {
+      $pPath = $null
+      try { $pPath = $p.Path } catch {}
+      if ($p.Id -eq $parentPid -or (-not $pPath) -or $pPath.StartsWith($appDirNorm, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $list += $p
+      }
+    }
+  } catch {}
+  return $list
+}
+
+# Wait up to 15 seconds for main process and all Electron child processes (GPU/renderer/network) to exit
+for ($i = 0; $i -lt 30; $i++) {
+  $remaining = @(Get-RemainingAppProcesses)
+  $parentAlive = ($parentPid -gt 0) -and (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)
+  if ($remaining.Count -eq 0 -and -not $parentAlive) {
+    break
+  }
+  # After 4 seconds, terminate any lingering Electron helper processes holding file locks
+  if ($i -ge 8 -and $remaining.Count -gt 0) {
+    foreach ($p in $remaining) {
+      try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {}
+    }
+  }
   Start-Sleep -Milliseconds 500
 }
 
+# Brief grace pause so Windows kernel releases handles on app.asar and native DLLs
+Start-Sleep -Milliseconds 700
+
 $stageDir = Join-Path ([System.IO.Path]::GetTempPath()) ('GlassShark-Stage-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
-New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+$copySucceeded = $false
+
 try {
-  Expand-Archive -LiteralPath $zipPath -DestinationPath $stageDir -Force
+  New-Item -ItemType Directory -Path $stageDir -Force -ErrorAction Stop | Out-Null
+  Write-UpdateLog "Extracting archive to $stageDir"
+  Expand-Archive -LiteralPath $zipPath -DestinationPath $stageDir -Force -ErrorAction Stop
+
   $sourceRoot = $stageDir
-  $foundExe = Get-ChildItem -Path $stageDir -Filter 'GlassShark.exe' -Recurse -File | Select-Object -First 1
+  $foundExe = Get-ChildItem -Path $stageDir -Filter 'GlassShark.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($foundExe) {
     $sourceRoot = $foundExe.DirectoryName
   }
-  Copy-Item -Path (Join-Path $sourceRoot '*') -Destination $appDir -Recurse -Force
+  Write-UpdateLog "Staging root: $sourceRoot"
+
+  # Use robocopy with automatic retry on locked files (exit codes 0..7 indicate success)
+  $robocopyExe = Join-Path ($env:SystemRoot) 'System32\\robocopy.exe'
+  if (Test-Path -LiteralPath $robocopyExe) {
+    & $robocopyExe $sourceRoot $appDir /E /IS /IT /R:15 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+    $rc = $LASTEXITCODE
+    Write-UpdateLog "Robocopy exit code: $rc"
+    if ($rc -lt 8) {
+      $copySucceeded = $true
+    }
+  }
+
+  # Fallback Copy-Item retry loop if robocopy was unavailable or reported an error
+  if (-not $copySucceeded) {
+    for ($attempt = 1; $attempt -le 6; $attempt++) {
+      try {
+        Copy-Item -Path (Join-Path $sourceRoot '*') -Destination $appDir -Recurse -Force -ErrorAction Stop
+        $copySucceeded = $true
+        Write-UpdateLog "Copy-Item fallback succeeded on attempt $attempt"
+        break
+      } catch {
+        Write-UpdateLog "Copy-Item attempt $attempt failed: $($_.Exception.Message)"
+        Start-Sleep -Seconds 1
+      }
+    }
+  }
+} catch {
+  Write-UpdateLog "Update error: $($_.Exception.Message)"
 } finally {
-  Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+  try { Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+  try { Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue } catch {}
 }
 
-if ($appExe -and (Test-Path -LiteralPath $appExe)) {
-  Start-Process -FilePath $appExe
+# Always relaunch GlassShark automatically after file replacement completes
+$targetExe = if ($appExe -and (Test-Path -LiteralPath $appExe)) { $appExe } else { Join-Path $appDir 'GlassShark.exe' }
+if (Test-Path -LiteralPath $targetExe) {
+  Write-UpdateLog "Relaunching $targetExe (copySucceeded=$copySucceeded)"
+  Start-Sleep -Milliseconds 400
+  try {
+    Start-Process -FilePath $targetExe -WorkingDirectory $appDir
+  } catch {
+    Write-UpdateLog "Start-Process failed, falling back to cmd start: $($_.Exception.Message)"
+    try {
+      Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'start', '""', $targetExe -WorkingDirectory $appDir -WindowStyle Hidden
+    } catch {}
+  }
+} else {
+  Write-UpdateLog "Target executable not found for relaunch: $targetExe"
 }
 `;
 

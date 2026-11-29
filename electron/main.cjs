@@ -682,7 +682,18 @@ function registerIpcHandlers() {
     );
     if (res.ok) {
       isQuitting = true;
-      setTimeout(() => app.quit(), 600);
+      saveWindowBounds(mainWindow);
+      writeModeBoundsStore(true);
+      setTimeout(() => {
+        try {
+          if (tray && !tray.isDestroyed()) {
+            tray.destroy();
+          }
+        } catch {
+          // ignore tray cleanup failure
+        }
+        app.exit(0);
+      }, 350);
     }
     return res;
   });

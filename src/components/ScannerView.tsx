@@ -34,6 +34,7 @@ interface ScannerViewProps {
   onToggleDeviceBlock: (deviceId: string) => void;
   onToggleDestinationBlock: (deviceId: string, destinationId: string) => void;
   onRenameDevice: (deviceId: string, name: string) => void;
+  onSetDeviceType: (deviceId: string, type: NetworkDevice['type']) => void;
   onBlockIpInFirewall: (ip: string, note: string) => void;
 }
 
@@ -50,6 +51,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   onToggleDeviceBlock,
   onToggleDestinationBlock,
   onRenameDevice,
+  onSetDeviceType,
   onBlockIpInFirewall,
 }) => {
   const [subTab, setSubTab] = usePersistentState<ScannerSubTab>(
@@ -186,7 +188,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
             }`}
           >
-            LAN Activity &amp; Map ({devices.length})
+            Connected Devices ({devices.length})
           </button>
           <button
             type="button"
@@ -224,6 +226,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           onToggleBlock={onToggleDeviceBlock}
           onToggleDestinationBlock={onToggleDestinationBlock}
           onRenameDevice={onRenameDevice}
+          onSetDeviceType={onSetDeviceType}
           onBlockIpInFirewall={onBlockIpInFirewall}
         />
       ) : (

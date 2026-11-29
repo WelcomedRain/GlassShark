@@ -215,13 +215,178 @@ export interface LiveMergeResult {
   suspiciousNewApps: NetworkApp[];
 }
 
+export interface PersistedDeviceMeta {
+  name?: string;
+  trusted?: boolean;
+  type?: NetworkDevice['type'];
+}
+
+export function normalizeMacAddress(mac: string): string {
+  return String(mac || '')
+    .trim()
+    .replace(/-/g, ':')
+    .toUpperCase();
+}
+
+export function getDeviceMetaKey(mac?: string, ip?: string, id?: string): string {
+  const normMac = normalizeMacAddress(mac || '');
+  if (
+    /^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/.test(normMac) &&
+    normMac !== '00:00:00:00:00:00' &&
+    normMac !== 'FF:FF:FF:FF:FF:FF'
+  ) {
+    return `mac:${normMac}`;
+  }
+  if (id) return `id:${id}`;
+  return `ip:${ip || 'unknown'}`;
+}
+
+const OUI_VENDOR_MAP: Record<string, string> = {
+  '00:03:93': 'Apple',
+  '00:1C:B3': 'Apple',
+  '00:25:00': 'Apple',
+  '28:CF:DA': 'Apple',
+  '3C:07:54': 'Apple',
+  '60:03:08': 'Apple',
+  '7C:D1:C3': 'Apple',
+  '88:66:A5': 'Apple',
+  'A4:83:E7': 'Apple',
+  'AC:BC:32': 'Apple',
+  'D0:81:7A': 'Apple',
+  'F0:18:98': 'Apple',
+  'F4:5C:89': 'Apple',
+  '00:16:32': 'Samsung',
+  '10:1D:C0': 'Samsung',
+  '34:23:BA': 'Samsung',
+  '50:CC:F8': 'Samsung',
+  '78:47:1D': 'Samsung',
+  '94:35:0A': 'Samsung',
+  'A0:82:1F': 'Samsung',
+  'CC:07:AB': 'Samsung',
+  '00:1A:11': 'Google',
+  '1C:F2:9A': 'Google Nest',
+  '30:FD:38': 'Google',
+  '54:60:09': 'Google',
+  'F4:F5:D8': 'Google',
+  'F4:F5:E8': 'Google',
+  '00:FC:8B': 'Amazon',
+  '18:74:2E': 'Amazon',
+  '34:D2:70': 'Amazon',
+  '44:65:0D': 'Amazon',
+  '68:54:FD': 'Amazon',
+  '74:C2:46': 'Amazon',
+  'A0:02:DC': 'Amazon',
+  'FC:65:DE': 'Amazon',
+  '00:1B:21': 'Intel',
+  '3C:97:0E': 'Intel / Lenovo',
+  '5C:E0:C5': 'Intel',
+  '80:86:F2': 'Intel',
+  'A4:4C:C8': 'Dell',
+  'D4:BE:D9': 'Dell',
+  'F8:B1:56': 'Dell',
+  '00:17:A4': 'HP',
+  '3C:D9:2B': 'HP',
+  'B4:B5:2F': 'HP',
+  '00:0D:3A': 'Microsoft',
+  '28:18:78': 'Microsoft',
+  '7C:1E:52': 'Microsoft',
+  '04:D4:C4': 'ASUS',
+  '1C:87:2C': 'ASUS',
+  '2C:FD:A1': 'ASUS',
+  '50:46:5D': 'ASUS',
+  '14:CC:20': 'TP-Link',
+  '50:C7:BF': 'TP-Link',
+  '98:DA:C4': 'TP-Link',
+  'B0:BE:76': 'TP-Link',
+  'C0:25:E9': 'TP-Link',
+  '00:14:6C': 'NETGEAR',
+  '20:E5:2A': 'NETGEAR',
+  'A4:2B:8C': 'NETGEAR',
+  'C0:3F:0E': 'NETGEAR',
+  '00:15:6D': 'Ubiquiti',
+  '24:5A:4C': 'Ubiquiti',
+  '44:D9:E7': 'Ubiquiti',
+  '74:83:C2': 'Ubiquiti',
+  '80:2A:A8': 'Ubiquiti',
+  'F0:9F:C2': 'Ubiquiti',
+  '4C:01:43': 'eero',
+  '70:B3:D5': 'eero',
+  '00:0E:58': 'Sonos',
+  '5C:AA:FD': 'Sonos',
+  '78:28:CA': 'Sonos',
+  'B8:E9:37': 'Sonos',
+  '08:05:81': 'Roku',
+  'AC:3A:7A': 'Roku',
+  'B0:A7:37': 'Roku',
+  'D8:31:34': 'Roku',
+  '00:1E:75': 'LG Electronics',
+  '34:4D:F7': 'LG Electronics',
+  'A8:23:FE': 'LG Electronics',
+  '00:04:1F': 'Sony',
+  'AC:9B:0A': 'Sony',
+  'FC:0F:E6': 'Sony',
+  '00:1F:32': 'Nintendo',
+  '98:B6:E9': 'Nintendo',
+  'B8:27:EB': 'Raspberry Pi',
+  'DC:A6:32': 'Raspberry Pi',
+  'E4:5F:01': 'Raspberry Pi',
+  '24:0A:C4': 'Espressif IoT',
+  '30:AE:A4': 'Espressif IoT',
+  '7C:9E:BD': 'Espressif IoT',
+  '84:CC:A8': 'Espressif IoT',
+  '00:17:88': 'Philips Hue',
+  'EC:B5:FA': 'Philips Hue',
+  '00:11:32': 'Synology',
+  '24:5E:BE': 'QNAP',
+  '00:1B:A9': 'Brother',
+  '00:26:AB': 'Epson',
+  '18:0C:AC': 'Canon',
+  '2C:AA:8E': 'Wyze',
+  '34:3E:A4': 'Ring',
+  '48:B0:2D': 'NVIDIA',
+};
+
+export function lookupMacVendor(mac: string, fallback = 'Local Network Device'): string {
+  const norm = normalizeMacAddress(mac);
+  if (!/^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/.test(norm)) return fallback;
+  const prefix = norm.slice(0, 8);
+  if (OUI_VENDOR_MAP[prefix]) return OUI_VENDOR_MAP[prefix];
+  const firstOctet = parseInt(norm.slice(0, 2), 16);
+  if (!Number.isNaN(firstOctet) && (firstOctet & 0x02) !== 0) {
+    return 'Private / Randomized MAC (Mobile)';
+  }
+  return fallback;
+}
+
+function inferDeviceType(
+  isGateway: boolean,
+  hostname: string,
+  vendor: string
+): NetworkDevice['type'] {
+  if (isGateway) return 'Router';
+  const hay = `${hostname} ${vendor}`.toLowerCase();
+  if (/(router|gateway|eero|ubiquiti|netgear|tp-link|linksys|orbi)/.test(hay)) return 'Router';
+  if (/(synology|qnap|nas|truenas|plex-server)/.test(hay)) return 'NAS';
+  if (/(roku|sonos|apple-?tv|chromecast|firetv|shield|lg |samsung-?tv|sony|nintendo|xbox|playstation)/.test(hay)) {
+    return 'Media';
+  }
+  if (/(iphone|ipad|pixel|galaxy|android|mobile|randomized mac|phone)/.test(hay)) return 'Phone';
+  if (/(macbook|thinkpad|surface|laptop|xps|zenbook)/.test(hay)) return 'Laptop';
+  if (/(espressif|hue|wyze|ring|nest|echo|tuya|cam|thermostat|plug|iot|raspberry|printer|brother|epson|canon)/.test(hay)) {
+    return 'IoT';
+  }
+  if (/(desktop|workstation|pc|dell|hp|lenovo|asus|intel|microsoft)/.test(hay)) return 'Workstation';
+  return 'Unknown';
+}
+
 export function mergeWindowsNetworkSnapshot(
   snapshot: WindowsNetworkSnapshot,
   prevApps: NetworkApp[],
   prevDevices: NetworkDevice[],
   prevDns: DnsQueryRecord[],
   frameCounterStart: number,
-  trustedKeys?: ReadonlySet<string>
+  trustedKeys?: ReadonlySet<string>,
+  savedDeviceMeta?: Record<string, PersistedDeviceMeta>
 ): LiveMergeResult {
   const now = snapshot.timestamp || Date.now();
   const connections = snapshot.connections || [];
@@ -521,7 +686,8 @@ export function mergeWindowsNetworkSnapshot(
     snapshot.hostname || 'This Windows PC',
     totalInBps,
     totalOutBps,
-    now
+    now,
+    savedDeviceMeta
   );
 
   return {
@@ -543,26 +709,41 @@ export function mergeWindowsLanNeighbors(
   localHostname: string,
   localInBps: number,
   localOutBps: number,
-  now: number
+  now: number,
+  savedDeviceMeta?: Record<string, PersistedDeviceMeta>
 ): { devices: NetworkDevice[]; newDevices: NetworkDevice[] } {
   const prevByIp = new Map<string, NetworkDevice>();
+  const prevByMac = new Map<string, NetworkDevice>();
   for (const d of prevDevices) {
     prevByIp.set(d.ip, d);
+    const normMac = normalizeMacAddress(d.mac);
+    if (normMac && normMac !== '00:00:00:00:00:00' && normMac !== 'LOCAL-HOST') {
+      prevByMac.set(normMac, d);
+    }
   }
 
   const nextDevices: NetworkDevice[] = [];
   const newDevices: NetworkDevice[] = [];
   const seenIps = new Set<string>();
+  const seenIds = new Set<string>(['win-local-host']);
+
+  // Detect local PC LAN IP if reported by the LAN sweep
+  const detectedLocalIp = neighbors.find((n) => n.localIp)?.localIp;
 
   // Always represent this Windows 11 host cleanly
   const selfPrev = prevDevices.find((d) => d.id === 'win-local-host');
+  const selfMeta =
+    savedDeviceMeta?.[getDeviceMetaKey(selfPrev?.mac, detectedLocalIp || selfPrev?.ip, 'win-local-host')];
+  const selfIp = detectedLocalIp || selfPrev?.ip || '127.0.0.1';
+  seenIps.add(selfIp);
+
   nextDevices.push({
     id: 'win-local-host',
-    name: selfPrev?.name || `${localHostname} (This PC)`,
-    ip: selfPrev?.ip || '127.0.0.1',
+    name: selfMeta?.name || selfPrev?.name || `${localHostname} (This PC)`,
+    ip: selfIp,
     mac: selfPrev?.mac || 'LOCAL-HOST',
     vendor: 'Microsoft Windows 11',
-    type: 'Workstation',
+    type: selfMeta?.type || selfPrev?.type || 'Workstation',
     connectionType: 'Ethernet',
     online: true,
     trusted: true,
@@ -586,24 +767,47 @@ export function mergeWindowsLanNeighbors(
   for (const n of neighbors) {
     if (!n.ip || seenIps.has(n.ip)) continue;
     seenIps.add(n.ip);
-    const prev = prevByIp.get(n.ip);
-    const mac = String(n.mac || '00-00-00-00-00-00').replace(/-/g, ':').toUpperCase();
-    const isLikelyGateway = n.ip.endsWith('.1') || n.ip.endsWith('.254');
+    const mac = normalizeMacAddress(n.mac || '00-00-00-00-00-00');
+    const prev = prevByMac.get(mac) || prevByIp.get(n.ip);
+    const isLikelyGateway = Boolean(n.isGateway) || n.ip.endsWith('.1') || n.ip.endsWith('.254');
     const isWifi = (n.iface || '').toLowerCase().includes('wi-fi');
+    const id = prev?.id || `lan-${n.ip.replace(/[^0-9a-z]/gi, '-')}`;
+    const metaKey = getDeviceMetaKey(mac, n.ip, id);
+    const savedMeta = savedDeviceMeta?.[metaKey] || savedDeviceMeta?.[`ip:${n.ip}`];
+
+    const resolvedVendor = lookupMacVendor(
+      mac,
+      isLikelyGateway ? 'Local Router / Gateway' : `LAN Host (${n.state || 'ARP'})`
+    );
+    const cleanHostname = (n.hostname || '').trim();
+    const defaultName =
+      cleanHostname ||
+      (isLikelyGateway
+        ? `Router / Gateway (${n.ip})`
+        : resolvedVendor !== 'Local Network Device' && !resolvedVendor.startsWith('LAN Host')
+          ? `${resolvedVendor} (${n.ip.split('.').pop()})`
+          : `Network Device (${n.ip})`);
+
+    const inferredType = inferDeviceType(isLikelyGateway, cleanHostname, resolvedVendor);
 
     const device: NetworkDevice = {
-      id: prev?.id || `lan-${n.ip.replace(/[^0-9a-z]/gi, '-')}`,
-      name:
-        prev?.name ||
-        n.hostname ||
-        (isLikelyGateway ? `Local Gateway (${n.ip})` : `LAN Device (${n.ip})`),
+      id,
+      name: savedMeta?.name || prev?.name || defaultName,
       ip: n.ip,
       mac,
-      vendor: prev?.vendor || (isLikelyGateway ? 'Local Router / Gateway' : `ARP ${n.state}`),
-      type: prev?.type || (isLikelyGateway ? 'Router' : 'Unknown'),
+      vendor:
+        resolvedVendor !== 'Local Network Device' && !resolvedVendor.startsWith('LAN Host')
+          ? resolvedVendor
+          : prev?.vendor || resolvedVendor,
+      type: savedMeta?.type || prev?.type || inferredType,
       connectionType: isWifi ? 'Wi-Fi 6' : 'Ethernet',
       online: n.state === 'Reachable' || n.state === 'Permanent' || n.state === 'Delay',
-      trusted: prev ? prev.trusted : isLikelyGateway,
+      trusted:
+        typeof savedMeta?.trusted === 'boolean'
+          ? savedMeta.trusted
+          : prev
+            ? prev.trusted
+            : isLikelyGateway,
       blocked: prev?.blocked || false,
       firstSeen: prev?.firstSeen || now,
       lastSeen: now,
@@ -617,9 +821,28 @@ export function mergeWindowsLanNeighbors(
       historyBps: prev?.historyBps || Array(30).fill(0),
       activeDestinations: prev?.activeDestinations || [],
     };
+    seenIds.add(device.id);
     nextDevices.push(device);
     if (!prev && !isLikelyGateway) {
       newDevices.push(device);
+    }
+  }
+
+  // Keep recently discovered devices from a full LAN scan visible for up to 30 minutes
+  for (const prev of prevDevices) {
+    if (seenIds.has(prev.id) || seenIps.has(prev.ip)) continue;
+    if (now - prev.lastSeen < 30 * 60_000) {
+      const metaKey = getDeviceMetaKey(prev.mac, prev.ip, prev.id);
+      const savedMeta = savedDeviceMeta?.[metaKey];
+      nextDevices.push({
+        ...prev,
+        name: savedMeta?.name || prev.name,
+        type: savedMeta?.type || prev.type,
+        trusted: typeof savedMeta?.trusted === 'boolean' ? savedMeta.trusted : prev.trusted,
+        online: false,
+        inBps: 0,
+        outBps: 0,
+      });
     }
   }
 

@@ -306,27 +306,79 @@ $result | ConvertTo-Json -Depth 4 -Compress
 
 const LAN_NEIGHBOR_SCAN_PS = `
 $ErrorActionPreference = 'SilentlyContinue'
-$neighbors = @(Get-NetNeighbor -AddressFamily IPv4 | Where-Object {
+
+$gwIp = ''
+$localIp = ''
+$route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1
+if ($route) {
+  $gwIp = $route.NextHop
+  $ipObj = Get-NetIPAddress -InterfaceIndex $route.InterfaceIndex -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' } | Select-Object -First 1
+  if ($ipObj) { $localIp = $ipObj.IPAddress }
+}
+
+# Fast parallel /24 subnet ping sweep (~0.5-1.5s) to populate Windows ARP table with all active router devices
+$seedIp = if ($localIp) { $localIp } else { $gwIp }
+if ($seedIp -and $seedIp -match '^(\\d+\\.\\d+\\.\\d+)\\.\\d+$') {
+  $prefix = $Matches[1]
+  $pings = New-Object System.Collections.Generic.List[object]
+  $tasks = New-Object System.Collections.Generic.List[System.Threading.Tasks.Task]
+  for ($octet = 1; $octet -le 254; $octet++) {
+    $target = "$prefix.$octet"
+    if ($target -eq $localIp) { continue }
+    try {
+      $p = New-Object System.Net.NetworkInformation.Ping
+      $t = $p.SendPingAsync($target, 220)
+      [void]$pings.Add($p)
+      [void]$tasks.Add($t)
+    } catch {}
+  }
+  if ($tasks.Count -gt 0) {
+    try { [void][System.Threading.Tasks.Task]::WaitAll($tasks.ToArray(), 2500) } catch {}
+  }
+  foreach ($p in $pings) {
+    try { $p.Dispose() } catch {}
+  }
+}
+
+$rawNeighbors = @(Get-NetNeighbor -AddressFamily IPv4 | Where-Object {
   $_.State -in @('Reachable', 'Stale', 'Delay', 'Probe', 'Permanent') -and
   $_.IPAddress -notlike '224.*' -and
   $_.IPAddress -notlike '239.*' -and
   $_.IPAddress -notlike '255.*' -and
+  $_.IPAddress -notlike '169.254.*' -and
   $_.IPAddress -ne '127.0.0.1' -and
   $_.LinkLayerAddress -and
   $_.LinkLayerAddress -ne '00-00-00-00-00-00' -and
   $_.LinkLayerAddress -ne 'FF-FF-FF-FF-FF-FF'
-} | Select-Object -First 64 | ForEach-Object {
+} | Select-Object -First 128)
+
+# Resolve local reverse-DNS names concurrently with a 1.5s cap so unresponsive hosts never stall the scan
+$dnsTasks = @{}
+foreach ($n in $rawNeighbors) {
+  if (-not $dnsTasks.ContainsKey($n.IPAddress)) {
+    try { $dnsTasks[$n.IPAddress] = [System.Net.Dns]::GetHostEntryAsync($n.IPAddress) } catch {}
+  }
+}
+if ($dnsTasks.Count -gt 0) {
+  try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$dnsTasks.Values, 1500) } catch {}
+}
+
+$neighbors = @($rawNeighbors | ForEach-Object {
   $hostName = ''
-  try {
-    $resolved = [System.Net.Dns]::GetHostEntry($_.IPAddress)
-    if ($resolved -and $resolved.HostName) { $hostName = $resolved.HostName }
-  } catch {}
+  $t = $dnsTasks[$_.IPAddress]
+  if ($t -and $t.IsCompleted -and -not $t.IsFaulted -and $t.Result -and $t.Result.HostName) {
+    if ($t.Result.HostName -ne $_.IPAddress) {
+      $hostName = $t.Result.HostName
+    }
+  }
   [PSCustomObject]@{
     ip = $_.IPAddress
     mac = $_.LinkLayerAddress
     state = $_.State.ToString()
     iface = $_.InterfaceAlias
     hostname = $hostName
+    isGateway = ($gwIp -ne '' -and $_.IPAddress -eq $gwIp)
+    localIp = $localIp
   }
 })
 $neighbors | ConvertTo-Json -Depth 3 -Compress
@@ -597,7 +649,7 @@ async function scanLanNeighbors() {
   const { stdout } = await execFileSafe(
     POWERSHELL_EXE,
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', LAN_NEIGHBOR_SCAN_B64],
-    { timeout: 14000 }
+    { timeout: 20000 }
   );
   const parsed = JSON.parse(stdout.trim() || '[]');
   return asArray(parsed);

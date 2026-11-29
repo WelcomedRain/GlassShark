@@ -55,7 +55,7 @@ const NAV_ITEMS: {
 }[] = [
   { id: 'graph', label: 'Graph', breadcrumb: 'Real-Time Graph', icon: Activity },
   { id: 'map', label: 'Map', breadcrumb: 'World Connection Map', icon: Globe },
-  { id: 'scanner', label: 'LAN & Scan', breadcrumb: 'LAN Activity Map & Scanner', icon: Radar },
+  { id: 'scanner', label: 'Devices', breadcrumb: 'Connected Devices & LAN Scanner', icon: Radar },
   { id: 'inspect', label: 'Inspect', breadcrumb: 'Live Stream & DNS Inspector', icon: Layers },
   { id: 'firewall', label: 'Firewall', breadcrumb: 'Host Firewall', icon: Shield },
   { id: 'usage', label: 'Usage', breadcrumb: 'Bandwidth Usage', icon: BarChart3 },
@@ -800,6 +800,7 @@ export default function App() {
           onToggleDeviceBlock={monitor.toggleDeviceBlock}
           onToggleDestinationBlock={monitor.toggleLanDestinationBlock}
           onRenameDevice={monitor.renameDevice}
+          onSetDeviceType={monitor.setDeviceType}
           onBlockIpInFirewall={handleAddIpRuleFromAction}
         />
       )}
