@@ -5,6 +5,7 @@ const dns = require('dns').promises;
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const lanDiscovery = require('./lanDiscovery.cjs');
 
 const IS_WINDOWS = process.platform === 'win32';
 const POWERSHELL_EXE = IS_WINDOWS
@@ -646,13 +647,17 @@ async function pollHardwareSnapshot() {
 
 async function scanLanNeighbors() {
   if (!IS_WINDOWS) return [];
-  const { stdout } = await execFileSafe(
-    POWERSHELL_EXE,
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', LAN_NEIGHBOR_SCAN_B64],
-    { timeout: 20000 }
-  );
-  const parsed = JSON.parse(stdout.trim() || '[]');
-  return asArray(parsed);
+  try {
+    return await lanDiscovery.runDeepLanDiscovery();
+  } catch {
+    const { stdout } = await execFileSafe(
+      POWERSHELL_EXE,
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', LAN_NEIGHBOR_SCAN_B64],
+      { timeout: 20000 }
+    );
+    const parsed = JSON.parse(stdout.trim() || '[]');
+    return asArray(parsed);
+  }
 }
 
 // ---------------------------------------------------------------------------

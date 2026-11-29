@@ -9,8 +9,8 @@ import {
   Pause,
   Play,
   ShieldAlert,
-  ShieldBan,
-  ShieldCheck,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import { FirewallMode, TrafficPoint } from '../types/network';
 import { ThemeTokens, ViewDensityMode } from '../types/theme';
@@ -216,19 +216,24 @@ export const CompactTrafficBar: React.FC<CompactTrafficBarProps> = ({
                 onClick={onToggleLockdown}
                 className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
                   isLockdown
-                    ? 'border-emerald-500/40 text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400'
-                    : 'border-slate-300 text-slate-700 hover:border-red-500/50 hover:text-red-600 dark:border-white/15 dark:text-slate-300 dark:hover:text-red-400'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300'
+                    : 'border-slate-300 text-slate-700 hover:border-amber-500/50 hover:text-amber-700 dark:border-white/15 dark:text-slate-300 dark:hover:text-amber-300'
                 }`}
+                title={
+                  isLockdown
+                    ? 'Resume normal outbound Internet traffic on this PC'
+                    : 'Temporarily pause all outbound PC network traffic without changing app rules'
+                }
               >
                 {isLockdown ? (
                   <>
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    Restore
+                    <Wifi className="h-3.5 w-3.5" />
+                    Resume Internet
                   </>
                 ) : (
                   <>
-                    <ShieldBan className="h-3.5 w-3.5" />
-                    Lockdown
+                    <WifiOff className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                    Pause Internet
                   </>
                 )}
               </button>

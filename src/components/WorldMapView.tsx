@@ -23,7 +23,6 @@ import {
   ShieldAlert,
   ShieldBan,
   ShieldCheck,
-  Zap,
 } from 'lucide-react';
 import { feature, mesh } from 'topojson-client';
 import type { GeometryCollection, Topology } from 'topojson-specification';
@@ -48,7 +47,6 @@ interface WorldMapViewProps {
   onToggleHostBlock: (appId: string, hostId: string) => void;
   onAddIpRule: (ip: string, note: string) => void;
   onInspectApp: (appId: string) => void;
-  onSimulateThreat: () => void;
 }
 
 type MapFilterMode = 'active' | 'flagged' | 'all';
@@ -111,7 +109,6 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   onToggleHostBlock,
   onAddIpRule,
   onInspectApp,
-  onSimulateThreat,
 }) => {
   const [filterMode, setFilterMode] = usePersistentState<MapFilterMode>(
     'prismwire_map_filter',
@@ -942,15 +939,6 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
         >
           {isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
           {isPaused ? 'Resume' : 'Pause'}
-        </button>
-
-        <button
-          type="button"
-          onClick={onSimulateThreat}
-          className="inline-flex items-center gap-1 rounded-md border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 whitespace-nowrap hover:bg-red-100 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
-        >
-          <Zap className="h-3.5 w-3.5" />
-          Simulate Threat
         </button>
 
         {isFullScreen && (

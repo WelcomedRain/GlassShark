@@ -4,6 +4,7 @@ export type ActiveTab =
   | 'firewall'
   | 'usage'
   | 'scanner'
+  | 'speed'
   | 'inspect'
   | 'hardware'
   | 'alerts';
@@ -135,8 +136,9 @@ export interface NetworkDevice {
   ip: string;
   mac: string;
   vendor: string;
-  type: 'Router' | 'Workstation' | 'Laptop' | 'Phone' | 'NAS' | 'Media' | 'IoT' | 'Unknown';
-  connectionType: 'Ethernet' | 'Wi-Fi 6E' | 'Wi-Fi 6' | 'Wi-Fi 5';
+  type: 'Router' | 'Workstation' | 'Laptop' | 'Phone' | 'NAS' | 'Media' | 'IoT' | 'Printer' | 'Unknown';
+  connectionType: 'Ethernet' | 'Wi-Fi 6E' | 'Wi-Fi 6' | 'Wi-Fi 5' | 'Wi-Fi';
+  connectionConfidence?: 'confirmed' | 'estimated' | 'manual';
   signalDbm?: number;
   online: boolean;
   trusted: boolean;
@@ -152,6 +154,11 @@ export interface NetworkDevice {
   totalOutBytes: number;
   historyBps: number[];
   activeDestinations: LanDeviceDestination[];
+  discoveredName?: string;
+  modelName?: string;
+  openServices?: string[];
+  discoverySources?: string[];
+  isCustomNamed?: boolean;
 }
 
 export interface CustomFirewallRule {

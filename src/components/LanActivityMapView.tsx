@@ -1,15 +1,20 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
   Cable,
   Check,
+  CheckCheck,
+  Cpu,
   Edit3,
   Globe,
   HardDrive,
   Laptop,
+  LayoutGrid,
   Monitor,
+  Network,
+  Printer,
   Radar,
   Router,
   Search,
@@ -30,12 +35,18 @@ interface LanActivityMapViewProps {
   devices: NetworkDevice[];
   isScanning: boolean;
   tokens: ThemeTokens;
+  isWindowsDesktop?: boolean;
   onScanNetwork: () => void;
   onToggleTrust: (deviceId: string) => void;
   onToggleBlock: (deviceId: string) => void;
   onToggleDestinationBlock: (deviceId: string, destinationId: string) => void;
   onRenameDevice: (deviceId: string, name: string) => void;
   onSetDeviceType?: (deviceId: string, type: NetworkDevice['type']) => void;
+  onSetDeviceConnectionType?: (
+    deviceId: string,
+    conn: NetworkDevice['connectionType']
+  ) => void;
+  onTrustAllDevices?: () => void;
   onBlockIpInFirewall: (ip: string, note: string) => void;
 }
 
@@ -47,15 +58,26 @@ const DEVICE_TYPES: NetworkDevice['type'][] = [
   'Media',
   'NAS',
   'IoT',
+  'Printer',
   'Unknown',
 ];
 
-type DeviceSortKey = 'bandwidth' | 'download' | 'upload' | 'name' | 'trust';
+const CONNECTION_TYPES: NetworkDevice['connectionType'][] = [
+  'Ethernet',
+  'Wi-Fi',
+  'Wi-Fi 6E',
+  'Wi-Fi 6',
+  'Wi-Fi 5',
+];
 
-const DeviceTypeGlyph: React.FC<{ type: NetworkDevice['type']; className?: string }> = ({
-  type,
-  className = 'h-4 w-4',
-}) => {
+type DeviceSortKey = 'bandwidth' | 'ip' | 'latency' | 'name' | 'trust';
+type DeviceFilterKey = 'all' | 'wired' | 'wifi' | 'unlabeled' | 'flagged';
+type TopologyDisplayMode = 'radial' | 'matrix';
+
+const DeviceTypeGlyph: React.FC<{
+  type: NetworkDevice['type'];
+  className?: string;
+}> = ({ type, className = 'h-4 w-4' }) => {
   switch (type) {
     case 'Router':
       return <Router className={className} />;
@@ -69,75 +91,225 @@ const DeviceTypeGlyph: React.FC<{ type: NetworkDevice['type']; className?: strin
       return <HardDrive className={className} />;
     case 'Media':
       return <Tv className={className} />;
+    case 'Printer':
+      return <Printer className={className} />;
+    case 'IoT':
+      return <Cpu className={className} />;
     default:
       return <Wifi className={className} />;
   }
 };
 
+// Lightweight crisp inline SVG paths rendered inside radial topology nodes (no DOM foreignObject quirks)
+const NodeGlyphSvg: React.FC<{
+  type: NetworkDevice['type'];
+  color: string;
+}> = ({ type, color }) => {
+  const strokeProps = {
+    fill: 'none',
+    stroke: color,
+    strokeWidth: 1.65,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+  };
+
+  switch (type) {
+    case 'Workstation':
+      return (
+        <g {...strokeProps}>
+          <rect x="-7" y="-6" width="14" height="9.5" rx="1.5" />
+          <line x1="-3.5" y1="6.5" x2="3.5" y2="6.5" />
+          <line x1="0" y1="3.5" x2="0" y2="6.5" />
+        </g>
+      );
+    case 'Laptop':
+      return (
+        <g {...strokeProps}>
+          <rect x="-6.5" y="-5.5" width="13" height="8.5" rx="1.2" />
+          <line x1="-8.5" y1="5.5" x2="8.5" y2="5.5" />
+        </g>
+      );
+    case 'Phone':
+      return (
+        <g {...strokeProps}>
+          <rect x="-4.5" y="-7" width="9" height="14" rx="1.8" />
+          <line x1="-1.2" y1="4.5" x2="1.2" y2="4.5" />
+        </g>
+      );
+    case 'Media':
+      return (
+        <g {...strokeProps}>
+          <rect x="-7.5" y="-5.5" width="15" height="10" rx="1.5" />
+          <polygon points="-1.5,-2.5 3,0 -1.5,2.5" fill={color} stroke="none" />
+        </g>
+      );
+    case 'NAS':
+      return (
+        <g {...strokeProps}>
+          <rect x="-6.5" y="-6.5" width="13" height="5.5" rx="1.2" />
+          <rect x="-6.5" y="1" width="13" height="5.5" rx="1.2" />
+          <circle cx="-3.5" cy="-3.8" r="0.8" fill={color} stroke="none" />
+          <circle cx="-3.5" cy="3.8" r="0.8" fill={color} stroke="none" />
+        </g>
+      );
+    case 'Printer':
+      return (
+        <g {...strokeProps}>
+          <rect x="-7" y="-2.5" width="14" height="6.5" rx="1.2" />
+          <path d="M-4,-2.5 V-6 H4 V-2.5" />
+          <rect x="-4" y="1.5" width="8" height="4.5" rx="0.5" />
+        </g>
+      );
+    case 'IoT':
+      return (
+        <g {...strokeProps}>
+          <rect x="-4.5" y="-4.5" width="9" height="9" rx="1.5" />
+          <line x1="-2" y1="-7.2" x2="-2" y2="-4.5" />
+          <line x1="2" y1="-7.2" x2="2" y2="-4.5" />
+          <line x1="-2" y1="4.5" x2="-2" y2="7.2" />
+          <line x1="2" y1="4.5" x2="2" y2="7.2" />
+          <line x1="-7.2" y1="-2" x2="-4.5" y2="-2" />
+          <line x1="4.5" y1="2" x2="7.2" y2="2" />
+        </g>
+      );
+    default:
+      return (
+        <g {...strokeProps}>
+          <path d="M-6.5,-1.5 A9,9 0 0 1 6.5,-1.5" />
+          <path d="M-4,1.5 A5.5,5.5 0 0 1 4,1.5" />
+          <circle cx="0" cy="4.5" r="1.1" fill={color} stroke="none" />
+        </g>
+      );
+  }
+};
+
+function ipToNumber(ip: string): number {
+  const parts = ip.split('.').map((n) => parseInt(n, 10) || 0);
+  if (parts.length !== 4) return 0;
+  return ((parts[0] << 24) >>> 0) + (parts[1] << 16) + (parts[2] << 8) + parts[3];
+}
+
+function isWirelessLink(conn: NetworkDevice['connectionType']): boolean {
+  return conn !== 'Ethernet';
+}
+
+function isGenericDeviceName(dev: NetworkDevice): boolean {
+  if (dev.isCustomNamed) return false;
+  return /^(Host \.|Network Device|LAN Device|Mobile Device ·|Unidentified)/i.test(dev.name);
+}
+
+function formatLinkLabel(dev: NetworkDevice): string {
+  const base = dev.connectionType === 'Ethernet' ? 'Ethernet' : dev.connectionType;
+  if (dev.connectionConfidence === 'estimated') return `${base} (Est.)`;
+  return base;
+}
+
 export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
   devices,
   isScanning,
   tokens,
+  isWindowsDesktop = false,
   onScanNetwork,
   onToggleTrust,
   onToggleBlock,
   onToggleDestinationBlock,
   onRenameDevice,
   onSetDeviceType,
+  onSetDeviceConnectionType,
+  onTrustAllDevices,
   onBlockIpInFirewall,
 }) => {
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('dev-7');
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+  const [hoveredDeviceId, setHoveredDeviceId] = useState<string | null>(null);
+  const [displayMode, setDisplayMode] = usePersistentState<TopologyDisplayMode>(
+    'glassshark_lan_displayMode_v1',
+    'radial'
+  );
   const [sortBy, setSortBy] = usePersistentState<DeviceSortKey>(
-    'prismwire_lan_sortBy',
+    'glassshark_lan_sortBy_v2',
     'bandwidth'
   );
-  const [trustFilter, setTrustFilter] = usePersistentState<'all' | 'trusted' | 'flagged'>(
-    'prismwire_lan_trustFilter',
+  const [deviceFilter, setDeviceFilter] = usePersistentState<DeviceFilterKey>(
+    'glassshark_lan_filter_v2',
     'all'
   );
   const [deviceSearch, setDeviceSearch] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
+  const autoScanTriggeredRef = useRef(false);
+
+  // Automatically trigger one deep multi-protocol discovery sweep on Windows when opening Devices if only basic ARP exists
+  useEffect(() => {
+    if (!isWindowsDesktop || autoScanTriggeredRef.current || isScanning) return;
+    const hasDeepData = devices.some(
+      (d) => (d.discoverySources && d.discoverySources.length > 1) || Boolean(d.openServices?.length)
+    );
+    if (!hasDeepData) {
+      autoScanTriggeredRef.current = true;
+      onScanNetwork();
+    }
+  }, [isWindowsDesktop, devices, isScanning, onScanNetwork]);
 
   const routerDevice = useMemo(
-    () => devices.find((d) => d.type === 'Router') ?? devices[0],
+    () =>
+      devices.find((d) => d.type === 'Router') ??
+      devices.find((d) => d.ip.endsWith('.1') || d.ip.endsWith('.254')) ??
+      devices[0],
     [devices]
   );
 
-  const clientDevices = useMemo(
-    () => devices.filter((d) => d.id !== routerDevice?.id),
-    [devices, routerDevice]
-  );
+  const clientDevices = useMemo(() => {
+    const list = devices.filter((d) => d.id !== routerDevice?.id);
+    // Keep This PC first, then Ethernet/trusted/named devices, then sorted by IP for a calm deterministic map
+    return [...list].sort((a, b) => {
+      const aLocal = a.id === 'win-local-host' || a.latencyMs === 0 ? 1 : 0;
+      const bLocal = b.id === 'win-local-host' || b.latencyMs === 0 ? 1 : 0;
+      if (aLocal !== bLocal) return bLocal - aLocal;
+      const aWired = a.connectionType === 'Ethernet' ? 1 : 0;
+      const bWired = b.connectionType === 'Ethernet' ? 1 : 0;
+      if (aWired !== bWired) return bWired - aWired;
+      return ipToNumber(a.ip) - ipToNumber(b.ip);
+    });
+  }, [devices, routerDevice]);
 
   const totalLanIn = devices.reduce((s, d) => s + d.inBps, 0);
   const totalLanOut = devices.reduce((s, d) => s + d.outBps, 0);
   const totalLanBps = totalLanIn + totalLanOut;
 
-  const topBandwidthHog = useMemo(() => {
-    const activeClients = clientDevices
-      .filter((d) => !d.blocked && d.online)
-      .sort((a, b) => b.inBps + b.outBps - (a.inBps + a.outBps));
-    return activeClients[0] ?? null;
-  }, [clientDevices]);
-
-  const flaggedDevicesCount = devices.filter(
+  const wiredCount = devices.filter((d) => d.connectionType === 'Ethernet').length;
+  const wifiCount = devices.length - wiredCount;
+  const identifiedCount = devices.filter((d) => !isGenericDeviceName(d)).length;
+  const untrustedCount = devices.filter((d) => !d.trusted && !d.blocked).length;
+  const suspiciousOrBlockedCount = devices.filter(
     (d) =>
-      !d.trusted ||
-      d.activeDestinations.some((dst) => dst.suspicious && !dst.blocked)
+      d.blocked || d.activeDestinations.some((dst) => dst.suspicious && !dst.blocked)
   ).length;
 
   const selectedDevice = useMemo(() => {
     const found = devices.find((d) => d.id === selectedDeviceId);
-    return found ?? topBandwidthHog ?? devices[0] ?? null;
-  }, [devices, selectedDeviceId, topBandwidthHog]);
+    if (found) return found;
+    return (
+      devices.find((d) => d.id === 'win-local-host') ??
+      clientDevices[0] ??
+      routerDevice ??
+      null
+    );
+  }, [devices, selectedDeviceId, clientDevices, routerDevice]);
+
+  const hoveredDevice = useMemo(
+    () => (hoveredDeviceId ? devices.find((d) => d.id === hoveredDeviceId) ?? null : null),
+    [devices, hoveredDeviceId]
+  );
 
   const sortedDevices = useMemo(() => {
     const q = deviceSearch.trim().toLowerCase();
     const filtered = devices.filter((d) => {
-      if (trustFilter === 'trusted' && !d.trusted) return false;
+      if (deviceFilter === 'wired' && d.connectionType !== 'Ethernet') return false;
+      if (deviceFilter === 'wifi' && d.connectionType === 'Ethernet') return false;
+      if (deviceFilter === 'unlabeled' && !isGenericDeviceName(d)) return false;
       if (
-        trustFilter === 'flagged' &&
-        !(!d.trusted || d.activeDestinations.some((dst) => dst.suspicious))
+        deviceFilter === 'flagged' &&
+        !(d.blocked || !d.trusted || d.activeDestinations.some((dst) => dst.suspicious))
       ) {
         return false;
       }
@@ -147,47 +319,112 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
         d.ip.toLowerCase().includes(q) ||
         d.mac.toLowerCase().includes(q) ||
         d.vendor.toLowerCase().includes(q) ||
-        d.type.toLowerCase().includes(q)
+        d.type.toLowerCase().includes(q) ||
+        (d.discoveredName || '').toLowerCase().includes(q) ||
+        (d.openServices || []).some((s) => s.toLowerCase().includes(q))
       );
     });
 
     return [...filtered].sort((a, b) => {
-      if (sortBy === 'download') return b.inBps - a.inBps;
-      if (sortBy === 'upload') return b.outBps - a.outBps;
+      if (sortBy === 'ip') return ipToNumber(a.ip) - ipToNumber(b.ip);
+      if (sortBy === 'latency') return a.latencyMs - b.latencyMs;
       if (sortBy === 'name') return a.name.localeCompare(b.name);
       if (sortBy === 'trust') return Number(a.trusted) - Number(b.trusted);
-      return b.inBps + b.outBps - (a.inBps + a.outBps);
+      const bpsDiff = b.inBps + b.outBps - (a.inBps + a.outBps);
+      if (bpsDiff !== 0) return bpsDiff;
+      return ipToNumber(a.ip) - ipToNumber(b.ip);
     });
-  }, [devices, sortBy, trustFilter, deviceSearch]);
+  }, [devices, sortBy, deviceFilter, deviceSearch]);
 
   const maxClientBps = Math.max(
     100_000,
     ...clientDevices.map((d) => d.inBps + d.outBps)
   );
 
-  // Radial Hub-and-Spoke geometry (680x420 viewBox)
-  const mapNodes = useMemo(() => {
-    const cx = 340;
-    const cy = 228;
-    const rx = 248;
-    const ry = 148;
-    const count = Math.max(1, clientDevices.length);
+  // Zero-overlap Dual-Arc Radial Geometry:
+  // Splits devices evenly across Left and Right arcs with outward horizontal labels in wide side margins.
+  // ViewBox height automatically scales if the network has >14 devices so vertical row gap stays >= 52px.
+  const topologyGeometry = useMemo(() => {
+    const width = 960;
+    const rightDevs: NetworkDevice[] = [];
+    const leftDevs: NetworkDevice[] = [];
 
-    return clientDevices.map((dev, index) => {
-      // Spread evenly around the router, keeping top 12-o'clock clear for Internet WAN uplink
-      const startAngle = -Math.PI / 2 + 0.48;
-      const sweep = Math.PI * 2 - 0.96;
-      const angle =
-        count === 1
-          ? Math.PI / 2
-          : startAngle + (index / (count - 1)) * sweep;
-      return {
-        dev,
-        x: cx + Math.cos(angle) * rx,
-        y: cy + Math.sin(angle) * ry,
-      };
+    clientDevices.forEach((dev, idx) => {
+      if (idx % 2 === 0) rightDevs.push(dev);
+      else leftDevs.push(dev);
     });
+
+    const maxSide = Math.max(1, rightDevs.length, leftDevs.length);
+    const rowSpacing = Math.max(52, Math.min(82, 410 / Math.max(1, maxSide - 1)));
+    const arcSpanY = maxSide === 1 ? 0 : (maxSide - 1) * rowSpacing;
+    const topMargin = 128;
+    const bottomMargin = 62;
+    const height = Math.max(520, Math.round(topMargin + arcSpanY + bottomMargin));
+    const cx = width / 2;
+    const cy = Math.round(topMargin + arcSpanY / 2);
+    const nodeRadius = maxSide > 9 ? 16 : 19;
+
+    const placeSide = (list: NetworkDevice[], side: 'left' | 'right') => {
+      const n = list.length;
+      return list.map((dev, i) => {
+        // Normalized vertical slot t in [-1, 1]
+        const t = n === 1 ? 0 : -1 + (2 * i) / (n - 1);
+        const y = cy + t * (arcSpanY / 2);
+        // Gentle graceful arc curving outward around the router hub (x offset 165..222px from center)
+        const curveOut = Math.sqrt(Math.max(0.18, 1 - t * t * 0.72));
+        const dx = 158 + curveOut * 66;
+        const x = side === 'right' ? cx + dx : cx - dx;
+
+        // Smooth quadratic Bézier control point
+        const ctrlX = side === 'right' ? cx + dx * 0.48 : cx - dx * 0.48;
+        const ctrlY = cy + (y - cy) * 0.25;
+
+        return { dev, x, y, ctrlX, ctrlY, side };
+      });
+    };
+
+    const nodes = [...placeSide(rightDevs, 'right'), ...placeSide(leftDevs, 'left')];
+
+    return { width, height, cx, cy, nodeRadius, nodes };
   }, [clientDevices]);
+
+  // Grouped lanes for Matrix View
+  const groupedLanes = useMemo(() => {
+    const groups: {
+      id: string;
+      title: string;
+      subtitle: string;
+      items: NetworkDevice[];
+    }[] = [
+      {
+        id: 'core',
+        title: 'Gateway & Computers',
+        subtitle: 'Router, workstations, laptops, and local storage',
+        items: devices.filter((d) =>
+          ['Router', 'Workstation', 'Laptop', 'NAS', 'Printer'].includes(d.type)
+        ),
+      },
+      {
+        id: 'mobile-media',
+        title: 'Phones, TVs & Media',
+        subtitle: 'Mobile devices, streaming boxes, and speakers',
+        items: devices.filter((d) => ['Phone', 'Media'].includes(d.type)),
+      },
+      {
+        id: 'iot',
+        title: 'Smart Home & IoT',
+        subtitle: 'Cameras, thermostats, hubs, and sensors',
+        items: devices.filter((d) => d.type === 'IoT'),
+      },
+      {
+        id: 'other',
+        title: 'Unclassified Devices',
+        subtitle: 'Rename and assign a category to organize these hosts',
+        items: devices.filter((d) => d.type === 'Unknown'),
+      },
+    ];
+    return groups.filter((g) => g.items.length > 0);
+  }, [devices]);
 
   const startEdit = (dev: NetworkDevice) => {
     setEditingId(dev.id);
@@ -206,7 +443,6 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
     setEditingId(null);
   };
 
-  // Sparkline polyline for selected device
   const sparklinePath = useMemo(() => {
     if (!selectedDevice || selectedDevice.historyBps.length < 2) return '';
     const pts = selectedDevice.historyBps;
@@ -220,15 +456,34 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
       .join(' ');
   }, [selectedDevice]);
 
-  const wiredCount = devices.filter((d) => d.connectionType === 'Ethernet').length;
-  const wifiCount = devices.length - wiredCount;
-
   return (
     <div className="space-y-5">
-      {/* Top 4-KPI LAN Activity Summary */}
+      {/* Top 4-KPI Connected Network Summary */}
       <div className={`grid grid-cols-2 gap-4 lg:grid-cols-4 border-b ${tokens.border} pb-4`}>
         <div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">Total LAN Throughput</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">Connected Devices</div>
+          <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
+            {devices.length}
+          </div>
+          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            {wiredCount} Ethernet · {wifiCount} Wi-Fi
+          </div>
+        </div>
+
+        <div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">Identified &amp; Labeled</div>
+          <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-sky-600 dark:text-sky-400">
+            {identifiedCount} / {devices.length}
+          </div>
+          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            {devices.length - identifiedCount === 0
+              ? 'All devices named or fingerprinted'
+              : `${devices.length - identifiedCount} awaiting friendly name`}
+          </div>
+        </div>
+
+        <div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">Host Throughput</div>
           <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
             {formatSpeed(totalLanBps)}
           </div>
@@ -240,368 +495,606 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
         </div>
 
         <div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">Top Bandwidth Hog</div>
-          <div className="mt-1 text-xl font-semibold truncate">
-            {topBandwidthHog ? topBandwidthHog.name : 'Idle'}
-          </div>
-          <div className="mt-0.5 font-mono text-xs tabular-nums text-sky-600 dark:text-sky-400">
-            {topBandwidthHog
-              ? `${formatSpeed(topBandwidthHog.inBps + topBandwidthHog.outBps)} (${Math.round(
-                  ((topBandwidthHog.inBps + topBandwidthHog.outBps) / Math.max(1, totalLanBps)) *
-                    100
-                )}% of LAN)`
-              : '0% utilization'}
-          </div>
-        </div>
-
-        <div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">Connected Devices</div>
-          <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
-            {devices.length}
-          </div>
-          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            {wiredCount} Ethernet · {wifiCount} Wi-Fi · {devices.filter((d) => d.blocked).length}{' '}
-            isolated
-          </div>
-        </div>
-
-        <div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">Unrecognized / Flagged</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">Network Trust Posture</div>
           <div
             className={`mt-1 font-mono text-xl font-semibold tabular-nums ${
-              flaggedDevicesCount > 0
-                ? 'text-amber-600 dark:text-amber-400'
-                : 'text-emerald-600 dark:text-emerald-400'
+              suspiciousOrBlockedCount > 0
+                ? 'text-red-600 dark:text-red-400'
+                : untrustedCount > 0
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-emerald-600 dark:text-emerald-400'
             }`}
           >
-            {flaggedDevicesCount}
+            {suspiciousOrBlockedCount > 0
+              ? `${suspiciousOrBlockedCount} Flagged`
+              : untrustedCount > 0
+                ? `${untrustedCount} Unverified`
+                : 'All Verified'}
           </div>
           <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            {flaggedDevicesCount > 0
-              ? 'Review untrusted LAN hosts'
-              : 'All LAN devices verified'}
+            {untrustedCount > 0 && onTrustAllDevices ? (
+              <button
+                type="button"
+                onClick={onTrustAllDevices}
+                className="text-sky-600 hover:underline dark:text-sky-400 font-medium"
+              >
+                Mark all {devices.length} devices trusted
+              </button>
+            ) : (
+              'MAC-verified home inventory'
+            )}
           </div>
         </div>
       </div>
 
-      {/* Hero Split: Live Hub-and-Spoke Map + Selected Device Live Activity & Destinations */}
+      {/* Hero Split: Interactive Topology Map / Matrix + Selected Device Deep Inspector */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12 items-stretch">
-        {/* Left: Interactive Hub-and-Spoke Bandwidth Topology */}
+        {/* Left: Visual Topology / Grouped Matrix */}
         <section
           className={`xl:col-span-7 flex flex-col rounded-xl border ${tokens.surface} overflow-hidden`}
         >
           <div
-            className={`flex flex-wrap items-center justify-between gap-2 border-b ${tokens.border} px-4 py-3`}
+            className={`flex flex-wrap items-center justify-between gap-2.5 border-b ${tokens.border} px-4 py-3`}
           >
             <div>
-              <h2 className="text-sm font-semibold">Live LAN Hub-and-Spoke Map</h2>
+              <h2 className="text-sm font-semibold">
+                {displayMode === 'radial'
+                  ? 'Local Network Topology'
+                  : 'Grouped Device Matrix'}
+              </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Line thickness reflects real-time device bandwidth · Click any device to see its connections
+                {isScanning
+                  ? 'Sweeping subnet via ARP, Router DNS, mDNS, UPnP/SSDP & NetBIOS...'
+                  : 'Solid line = Ethernet · Dashed line = Wi-Fi · Click any node to inspect or rename'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onScanNetwork}
-              disabled={isScanning}
-              className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white whitespace-nowrap hover:bg-slate-800 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
-            >
-              <Radar className={`h-3.5 w-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-              {isScanning ? 'Scanning LAN...' : 'Scan for Devices'}
-            </button>
+
+            <div className="flex items-center gap-2">
+              <div className={`inline-flex items-center rounded-md p-0.5 ${tokens.segmentedBg}`}>
+                <button
+                  type="button"
+                  onClick={() => setDisplayMode('radial')}
+                  className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                    displayMode === 'radial'
+                      ? tokens.segmentedActive
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Network className="h-3.5 w-3.5" />
+                  Topology
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDisplayMode('matrix')}
+                  className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                    displayMode === 'matrix'
+                      ? tokens.segmentedActive
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                  Matrix
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={onScanNetwork}
+                disabled={isScanning}
+                className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white whitespace-nowrap hover:bg-slate-800 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
+              >
+                <Radar className={`h-3.5 w-3.5 ${isScanning ? 'animate-spin' : ''}`} />
+                {isScanning ? 'Deep Scanning...' : 'Deep Scan'}
+              </button>
+            </div>
           </div>
 
-          <div className="relative flex-1 flex items-center justify-center p-3 min-h-[300px]">
-            <svg
-              viewBox="0 0 680 420"
-              className="w-full h-full max-h-[clamp(260px,48vh,720px)] select-none"
-              role="img"
-              aria-label="Live LAN hub and spoke network topology map"
-            >
-              <defs>
-                <radialGradient id="hubGlow" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.22" />
-                  <stop offset="100%" stopColor="#38BDF8" stopOpacity="0" />
-                </radialGradient>
-              </defs>
+          {displayMode === 'radial' ? (
+            <div className="relative flex-1 flex flex-col justify-between p-3 min-h-[380px]">
+              {/* Hover Telemetry Bar */}
+              <div className="flex items-center justify-between px-2 pb-1 text-[11px] text-slate-500 dark:text-slate-400 min-h-[20px]">
+                {hoveredDevice ? (
+                  <div className="flex flex-wrap items-center gap-x-2 text-slate-700 dark:text-slate-200">
+                    <span className="font-semibold">{hoveredDevice.name}</span>
+                    <span>·</span>
+                    <span className="font-mono tabular-nums">{hoveredDevice.ip}</span>
+                    <span>·</span>
+                    <span>{hoveredDevice.vendor}</span>
+                    <span>·</span>
+                    <span>{formatLinkLabel(hoveredDevice)}</span>
+                    <span>·</span>
+                    <span className="font-mono tabular-nums">
+                      {hoveredDevice.latencyMs === 0 ? '<1' : hoveredDevice.latencyMs} ms
+                    </span>
+                  </div>
+                ) : (
+                  <span>
+                    Gateway {routerDevice?.ip || 'Local Subnet'} · Hover or click any device to highlight its link
+                  </span>
+                )}
+              </div>
 
-              {/* Subtle orbital reference ring */}
-              <ellipse
-                cx="340"
-                cy="228"
-                rx="248"
-                ry="148"
-                fill="none"
-                stroke={tokens.isDark ? 'rgba(148,163,184,0.1)' : 'rgba(15,23,42,0.08)'}
-                strokeDasharray="3 5"
-              />
-
-              {/* WAN / Internet Uplink Node at Top */}
-              <line
-                x1="340"
-                y1="56"
-                x2="340"
-                y2="196"
-                stroke={tokens.graphColors.inbound}
-                strokeWidth="3"
-                strokeOpacity="0.55"
-              />
-              <g transform="translate(340, 36)">
-                <rect
-                  x="-76"
-                  y="-18"
-                  width="152"
-                  height="36"
-                  rx="18"
-                  fill={tokens.isDark ? '#0F172A' : '#FFFFFF'}
-                  stroke={tokens.isDark ? 'rgba(56,189,248,0.4)' : 'rgba(2,132,199,0.35)'}
-                  strokeWidth="1.2"
-                />
-                <text
-                  x="0"
-                  y="-2"
-                  textAnchor="middle"
-                  className="fill-slate-900 dark:fill-slate-100 text-[10px] font-semibold"
+              <div className="flex-1 flex items-center justify-center overflow-y-auto">
+                <svg
+                  viewBox={`0 0 ${topologyGeometry.width} ${topologyGeometry.height}`}
+                  className="w-full h-auto max-h-[clamp(360px,58vh,740px)] select-none"
+                  role="img"
+                  aria-label="Local network topology showing router gateway and connected wired and wireless devices"
                 >
-                  Internet / WAN Uplink
-                </text>
-                <text
-                  x="0"
-                  y="11"
-                  textAnchor="middle"
-                  className="fill-sky-600 dark:fill-sky-400 font-mono text-[10px]"
-                >
-                  {formatSpeed(totalLanBps)}
-                </text>
-              </g>
+                  <defs>
+                    <radialGradient id="routerHalo" cx="50%" cy="50%" r="50%">
+                      <stop offset="0%" stopColor="#0EA5E9" stopOpacity="0.22" />
+                      <stop offset="100%" stopColor="#0EA5E9" stopOpacity="0" />
+                    </radialGradient>
+                    <linearGradient id="wanTrunkGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#0EA5E9" stopOpacity="0.9" />
+                      <stop offset="100%" stopColor="#38BDF8" stopOpacity="0.35" />
+                    </linearGradient>
+                  </defs>
 
-              {/* Spokes from Center Router to Each Client Device */}
-              {mapNodes.map(({ dev, x, y }) => {
-                const devBps = dev.inBps + dev.outBps;
-                const shareRatio = Math.min(1, devBps / maxClientBps);
-                const isSelected = selectedDevice?.id === dev.id;
-                const hasSuspicious =
-                  !dev.trusted ||
-                  dev.activeDestinations.some((dst) => dst.suspicious && !dst.blocked);
-                const isHog = topBandwidthHog?.id === dev.id && devBps > 500_000;
-                const uploadHeavy = dev.outBps > dev.inBps * 1.4 && dev.outBps > 80_000;
+                  {/* Subtle Background Radar Rings around Router */}
+                  <circle
+                    cx={topologyGeometry.cx}
+                    cy={topologyGeometry.cy}
+                    r="118"
+                    fill="none"
+                    stroke={tokens.isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.06)'}
+                    strokeDasharray="3 5"
+                  />
+                  <circle
+                    cx={topologyGeometry.cx}
+                    cy={topologyGeometry.cy}
+                    r="210"
+                    fill="none"
+                    stroke={tokens.isDark ? 'rgba(148,163,184,0.07)' : 'rgba(15,23,42,0.05)'}
+                    strokeDasharray="3 6"
+                  />
 
-                const strokeColor = dev.blocked
-                  ? '#94A3B8'
-                  : hasSuspicious
-                    ? '#EF4444'
-                    : uploadHeavy
-                      ? '#F59E0B'
-                      : isHog
-                        ? '#22D3EE'
-                        : '#38BDF8';
+                  {/* WAN / Internet Uplink Trunk */}
+                  <line
+                    x1={topologyGeometry.cx}
+                    y1={64}
+                    x2={topologyGeometry.cx}
+                    y2={topologyGeometry.cy - 36}
+                    stroke="url(#wanTrunkGrad)"
+                    strokeWidth="2.8"
+                  />
+                  {totalLanBps > 1000 && (
+                    <circle r="3" fill="#38BDF8">
+                      <animate
+                        attributeName="cy"
+                        values={`${topologyGeometry.cy - 38};68;${topologyGeometry.cy - 38}`}
+                        dur="2.8s"
+                        repeatCount="indefinite"
+                      />
+                      <animate
+                        attributeName="cx"
+                        values={`${topologyGeometry.cx};${topologyGeometry.cx}`}
+                        dur="2.8s"
+                        repeatCount="indefinite"
+                      />
+                    </circle>
+                  )}
 
-                const strokeWidth = dev.blocked
-                  ? 1.25
-                  : Math.max(1.5, 1.5 + shareRatio * 6.5);
-
-                const midX = (340 + x) / 2;
-                const midY = (228 + y) / 2;
-
-                return (
-                  <g key={`spoke-${dev.id}`}>
-                    <line
-                      x1="340"
-                      y1="228"
-                      x2={x}
-                      y2={y}
-                      stroke={strokeColor}
-                      strokeWidth={strokeWidth}
-                      strokeOpacity={dev.blocked ? 0.35 : isSelected ? 0.95 : 0.62}
-                      strokeDasharray={
-                        dev.blocked
-                          ? '5 5'
-                          : dev.connectionType !== 'Ethernet'
-                            ? undefined
-                            : undefined
-                      }
-                      strokeLinecap="round"
+                  {/* Internet / WAN Pill Header */}
+                  <g transform={`translate(${topologyGeometry.cx}, 40)`}>
+                    <rect
+                      x="-96"
+                      y="-21"
+                      width="192"
+                      height="42"
+                      rx="21"
+                      fill={tokens.isDark ? '#0F172A' : '#FFFFFF'}
+                      stroke={tokens.isDark ? 'rgba(56,189,248,0.45)' : 'rgba(2,132,199,0.38)'}
+                      strokeWidth="1.4"
                     />
-                    {/* Live speed tag on active spoke */}
-                    {!dev.blocked && devBps > 40_000 && (
-                      <g transform={`translate(${midX}, ${midY})`}>
-                        <rect
-                          x="-30"
-                          y="-9"
-                          width="60"
-                          height="18"
-                          rx="4"
-                          fill={tokens.isDark ? '#0B111E' : '#FFFFFF'}
-                          fillOpacity="0.92"
-                          stroke={strokeColor}
-                          strokeOpacity="0.35"
-                          strokeWidth="0.9"
-                        />
-                        <text
-                          x="0"
-                          y="3"
-                          textAnchor="middle"
-                          className="font-mono text-[9.5px] font-medium"
-                          fill={
-                            hasSuspicious
-                              ? '#EF4444'
+                    <text
+                      x="0"
+                      y="-3"
+                      textAnchor="middle"
+                      className="text-[11px] font-semibold"
+                      fill={tokens.isDark ? '#F1F5F9' : '#0F172A'}
+                    >
+                      Internet / WAN Uplink
+                    </text>
+                    <text
+                      x="0"
+                      y="12"
+                      textAnchor="middle"
+                      className="font-mono text-[10.5px] font-medium"
+                      fill={tokens.isDark ? '#38BDF8' : '#0284C7'}
+                    >
+                      {formatSpeed(totalLanBps)}
+                    </text>
+                  </g>
+
+                  {/* Curved Hub-to-Device Links */}
+                  {topologyGeometry.nodes.map(({ dev, x, y, ctrlX, ctrlY }) => {
+                    const isSelected = selectedDevice?.id === dev.id;
+                    const isHovered = hoveredDeviceId === dev.id;
+                    const isDimmed =
+                      Boolean(hoveredDeviceId) && !isHovered && !isSelected;
+                    const isLocalPc = dev.id === 'win-local-host' || dev.latencyMs === 0;
+                    const hasSuspicious = dev.activeDestinations.some(
+                      (dst) => dst.suspicious && !dst.blocked
+                    );
+                    const wireless = isWirelessLink(dev.connectionType);
+                    const totalBps = dev.inBps + dev.outBps;
+
+                    const strokeColor = dev.blocked
+                      ? '#94A3B8'
+                      : hasSuspicious
+                        ? '#EF4444'
+                        : isLocalPc
+                          ? '#0EA5E9'
+                          : dev.trusted
+                            ? wireless
+                              ? '#818CF8'
+                              : '#10B981'
+                            : wireless
+                              ? tokens.isDark
+                                ? '#6366F1'
+                                : '#6366F1'
                               : tokens.isDark
-                                ? '#E2E8F0'
+                                ? '#64748B'
+                                : '#64748B';
+
+                    const strokeWidth = isSelected || isHovered
+                      ? 2.6
+                      : totalBps > 50_000
+                        ? 2.2
+                        : 1.45;
+
+                    const pathD = `M ${topologyGeometry.cx} ${topologyGeometry.cy} Q ${ctrlX} ${ctrlY} ${x} ${y}`;
+
+                    return (
+                      <g
+                        key={`edge-${dev.id}`}
+                        style={{
+                          opacity: isDimmed ? 0.18 : isSelected || isHovered ? 0.95 : 0.62,
+                          transition: 'opacity 160ms ease',
+                        }}
+                      >
+                        <path
+                          d={pathD}
+                          fill="none"
+                          stroke={strokeColor}
+                          strokeWidth={strokeWidth}
+                          strokeDasharray={
+                            dev.blocked ? '3 4' : wireless ? '5 4' : undefined
+                          }
+                        />
+                        {totalBps > 10_000 && !dev.blocked && (
+                          <circle r="2.8" fill={strokeColor}>
+                            <animateMotion
+                              dur={`${Math.max(1.4, 3.2 - Math.min(1.6, totalBps / 2_000_000))}s`}
+                              repeatCount="indefinite"
+                              path={pathD}
+                            />
+                          </circle>
+                        )}
+                      </g>
+                    );
+                  })}
+
+                  {/* Center Hub: Router Node */}
+                  {routerDevice && (
+                    <g
+                      transform={`translate(${topologyGeometry.cx}, ${topologyGeometry.cy})`}
+                      onClick={() => setSelectedDeviceId(routerDevice.id)}
+                      onMouseEnter={() => setHoveredDeviceId(routerDevice.id)}
+                      onMouseLeave={() => setHoveredDeviceId(null)}
+                      className="cursor-pointer"
+                    >
+                      <circle r="54" fill="url(#routerHalo)" />
+                      <circle
+                        r="36"
+                        fill={tokens.isDark ? '#0F172A' : '#FFFFFF'}
+                        stroke={
+                          selectedDevice?.id === routerDevice.id
+                            ? '#0EA5E9'
+                            : tokens.isDark
+                              ? 'rgba(56,189,248,0.55)'
+                              : 'rgba(2,132,199,0.4)'
+                        }
+                        strokeWidth={selectedDevice?.id === routerDevice.id ? 2.6 : 1.8}
+                      />
+                      <text
+                        x="0"
+                        y="-7"
+                        textAnchor="middle"
+                        className="text-[11px] font-bold"
+                        fill={tokens.isDark ? '#F8FAFC' : '#0F172A'}
+                      >
+                        {routerDevice.name.length > 12
+                          ? 'Router'
+                          : routerDevice.name}
+                      </text>
+                      <text
+                        x="0"
+                        y="7"
+                        textAnchor="middle"
+                        className="font-mono text-[9.5px]"
+                        fill={tokens.isDark ? '#94A3B8' : '#475569'}
+                      >
+                        {routerDevice.ip}
+                      </text>
+                      <text
+                        x="0"
+                        y="20"
+                        textAnchor="middle"
+                        className="text-[8.5px] font-medium"
+                        fill={tokens.isDark ? '#38BDF8' : '#0284C7'}
+                      >
+                        {clientDevices.length} clients
+                      </text>
+                    </g>
+                  )}
+
+                  {/* Client Device Nodes with Outward Side-Aligned Labels (Zero Overlap!) */}
+                  {topologyGeometry.nodes.map(({ dev, x, y, side }) => {
+                    const isSelected = selectedDevice?.id === dev.id;
+                    const isHovered = hoveredDeviceId === dev.id;
+                    const isDimmed =
+                      Boolean(hoveredDeviceId) && !isHovered && !isSelected;
+                    const isLocalPc = dev.id === 'win-local-host' || dev.latencyMs === 0;
+                    const hasSuspicious = dev.activeDestinations.some(
+                      (dst) => dst.suspicious && !dst.blocked
+                    );
+                    const wireless = isWirelessLink(dev.connectionType);
+                    const r = topologyGeometry.nodeRadius;
+
+                    const ringColor = dev.blocked
+                      ? '#EF4444'
+                      : hasSuspicious
+                        ? '#EF4444'
+                        : isSelected || isLocalPc
+                          ? '#0EA5E9'
+                          : dev.trusted
+                            ? '#10B981'
+                            : wireless
+                              ? '#6366F1'
+                              : tokens.isDark
+                                ? '#94A3B8'
+                                : '#475569';
+
+                    const iconColor = dev.blocked
+                      ? '#94A3B8'
+                      : hasSuspicious
+                        ? '#EF4444'
+                        : isLocalPc
+                          ? '#0EA5E9'
+                          : dev.trusted
+                            ? tokens.isDark
+                              ? '#34D399'
+                              : '#059669'
+                            : tokens.isDark
+                              ? '#CBD5E1'
+                              : '#334155';
+
+                    const labelX = side === 'right' ? r + 12 : -(r + 12);
+                    const anchor = side === 'right' ? 'start' : 'end';
+                    const lastOctet = dev.ip.split('.').pop() || '';
+                    const cleanTitle =
+                      dev.name.length > 24 ? `${dev.name.slice(0, 22)}…` : dev.name;
+
+                    const secondaryMeta = dev.blocked
+                      ? `Isolated · .${lastOctet}`
+                      : hasSuspicious
+                        ? `Flagged · .${lastOctet}`
+                        : `${wireless ? 'Wi-Fi' : 'Ethernet'} · .${lastOctet}${
+                            dev.latencyMs > 0 ? ` · ${dev.latencyMs}ms` : ''
+                          }`;
+
+                    return (
+                      <g
+                        key={dev.id}
+                        transform={`translate(${x}, ${y})`}
+                        onClick={() => setSelectedDeviceId(dev.id)}
+                        onMouseEnter={() => setHoveredDeviceId(dev.id)}
+                        onMouseLeave={() => setHoveredDeviceId(null)}
+                        className="cursor-pointer"
+                        style={{
+                          opacity: isDimmed ? 0.35 : 1,
+                          transition: 'opacity 160ms ease',
+                        }}
+                      >
+                        {(isSelected || isHovered) && (
+                          <circle
+                            r={r + 5.5}
+                            fill="none"
+                            stroke="#38BDF8"
+                            strokeWidth="2"
+                            strokeOpacity="0.65"
+                          />
+                        )}
+                        <circle
+                          r={r}
+                          fill={
+                            isSelected
+                              ? tokens.isDark
+                                ? '#0C1E35'
+                                : '#F0F9FF'
+                              : tokens.isDark
+                                ? '#111827'
+                                : '#FFFFFF'
+                          }
+                          stroke={ringColor}
+                          strokeWidth={isSelected || isHovered || isLocalPc ? 2.2 : 1.6}
+                        />
+
+                        {/* Device Type Vector Icon Inside Node */}
+                        <g transform={r < 18 ? 'scale(0.85)' : undefined}>
+                          <NodeGlyphSvg type={dev.type} color={iconColor} />
+                        </g>
+
+                        {/* Outward-Anchored 2-Line Label in Dedicated Margin Space */}
+                        <text
+                          x={labelX}
+                          y="-2"
+                          textAnchor={anchor}
+                          className="text-[11.5px] font-semibold"
+                          fill={
+                            isSelected
+                              ? tokens.isDark
+                                ? '#38BDF8'
+                                : '#0369A1'
+                              : tokens.isDark
+                                ? '#F1F5F9'
                                 : '#0F172A'
                           }
                         >
-                          {formatSpeed(devBps)}
+                          {cleanTitle}
                         </text>
-                      </g>
-                    )}
-                  </g>
-                );
-              })}
-
-              {/* Center Hub: Router Node */}
-              {routerDevice && (
-                <g
-                  transform="translate(340, 228)"
-                  onClick={() => setSelectedDeviceId(routerDevice.id)}
-                  className="cursor-pointer"
-                >
-                  <circle r="44" fill="url(#hubGlow)" />
-                  <circle
-                    r="28"
-                    fill={tokens.isDark ? '#0F172A' : '#FFFFFF'}
-                    stroke={
-                      selectedDevice?.id === routerDevice.id
-                        ? '#38BDF8'
-                        : tokens.isDark
-                          ? 'rgba(148,163,184,0.35)'
-                          : 'rgba(15,23,42,0.2)'
-                    }
-                    strokeWidth={selectedDevice?.id === routerDevice.id ? 2.4 : 1.5}
-                  />
-                  <text
-                    x="0"
-                    y="-2"
-                    textAnchor="middle"
-                    className="fill-slate-900 dark:fill-slate-100 text-[10px] font-bold"
-                  >
-                    Router
-                  </text>
-                  <text
-                    x="0"
-                    y="11"
-                    textAnchor="middle"
-                    className="fill-slate-500 dark:fill-slate-400 font-mono text-[9px]"
-                  >
-                    {routerDevice.ip}
-                  </text>
-                </g>
-              )}
-
-              {/* Client Device Nodes */}
-              {mapNodes.map(({ dev, x, y }) => {
-                const isSelected = selectedDevice?.id === dev.id;
-                const hasSuspicious =
-                  !dev.trusted ||
-                  dev.activeDestinations.some((dst) => dst.suspicious && !dst.blocked);
-                const isHog =
-                  topBandwidthHog?.id === dev.id && dev.inBps + dev.outBps > 500_000;
-                const ringColor = dev.blocked
-                  ? '#94A3B8'
-                  : hasSuspicious
-                    ? '#EF4444'
-                    : isHog
-                      ? '#22D3EE'
-                      : isSelected
-                        ? '#38BDF8'
-                        : tokens.isDark
-                          ? 'rgba(148,163,184,0.32)'
-                          : 'rgba(15,23,42,0.2)';
-
-                const shortName =
-                  dev.name.length > 20 ? `${dev.name.slice(0, 18)}…` : dev.name;
-
-                return (
-                  <g
-                    key={dev.id}
-                    transform={`translate(${x}, ${y})`}
-                    onClick={() => setSelectedDeviceId(dev.id)}
-                    className="cursor-pointer"
-                  >
-                    {isSelected && (
-                      <circle
-                        r="27"
-                        fill="none"
-                        stroke="#38BDF8"
-                        strokeWidth="2"
-                        strokeOpacity="0.6"
-                      />
-                    )}
-                    <circle
-                      r="21"
-                      fill={tokens.isDark ? '#111827' : '#FFFFFF'}
-                      stroke={ringColor}
-                      strokeWidth={isSelected || hasSuspicious || isHog ? 2.2 : 1.4}
-                    />
-                    <text
-                      x="0"
-                      y="3"
-                      textAnchor="middle"
-                      className="font-mono text-[9.5px] font-semibold"
-                      fill={
-                        dev.blocked
-                          ? '#94A3B8'
-                          : hasSuspicious
-                            ? '#EF4444'
-                            : tokens.isDark
-                              ? '#E2E8F0'
-                              : '#0F172A'
-                      }
-                    >
-                      .{dev.ip.split('.').pop()}
-                    </text>
-
-                    {/* Device Label Below Node */}
-                    <text
-                      x="0"
-                      y="34"
-                      textAnchor="middle"
-                      className="text-[10.5px] font-semibold"
-                      fill={tokens.isDark ? '#F1F5F9' : '#0F172A'}
-                    >
-                      {shortName}
-                    </text>
-                    <text
-                      x="0"
-                      y="46"
-                      textAnchor="middle"
-                      className="text-[9.5px]"
-                      fill={
-                        dev.blocked
-                          ? '#EF4444'
-                          : hasSuspicious
-                            ? '#F59E0B'
-                            : isHog
-                              ? '#0EA5E9'
+                        <text
+                          x={labelX}
+                          y="12"
+                          textAnchor={anchor}
+                          className="font-mono text-[10px]"
+                          fill={
+                            dev.blocked || hasSuspicious
+                              ? '#EF4444'
                               : tokens.isDark
                                 ? '#94A3B8'
                                 : '#64748B'
-                      }
-                    >
-                      {dev.blocked
-                        ? 'Isolated'
-                        : hasSuspicious
-                          ? 'Unrecognized · Review'
-                          : isHog
-                            ? 'Top Bandwidth'
-                            : dev.connectionType}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
-          </div>
+                          }
+                        >
+                          {secondaryMeta}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+
+              {/* Clean Minimal Legend Bar */}
+              <div
+                className={`mt-2 flex flex-wrap items-center justify-between gap-2 border-t ${tokens.border} pt-2.5 px-2 text-[11px] text-slate-500 dark:text-slate-400`}
+              >
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="inline-block h-0.5 w-4 bg-emerald-500" />
+                    Ethernet
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-indigo-500" />
+                    Wi-Fi
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="inline-block h-2.5 w-2.5 rounded-full border-2 border-sky-500" />
+                    This PC / Selected
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="inline-block h-2.5 w-2.5 rounded-full border-2 border-emerald-500" />
+                    Trusted
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="inline-block h-2.5 w-2.5 rounded-full border-2 border-red-500" />
+                    Flagged / Isolated
+                  </span>
+                </div>
+                <span className="font-mono tabular-nums">
+                  {devices.length} hosts on subnet
+                </span>
+              </div>
+            </div>
+          ) : (
+            /* Grouped Matrix View: Clean Categorized Device Cards */
+            <div className="flex-1 overflow-y-auto p-4 space-y-5 max-h-[600px]">
+              {groupedLanes.map((lane) => (
+                <div key={lane.id} className="space-y-2.5">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      {lane.title}
+                      <span className="ml-2 font-mono font-normal text-slate-500 dark:text-slate-400">
+                        {lane.items.length}
+                      </span>
+                    </h3>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {lane.subtitle}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {lane.items.map((dev) => {
+                      const isSelected = selectedDevice?.id === dev.id;
+                      const wireless = isWirelessLink(dev.connectionType);
+                      return (
+                        <div
+                          key={dev.id}
+                          onClick={() => setSelectedDeviceId(dev.id)}
+                          className={`cursor-pointer rounded-lg border p-3 transition-colors ${
+                            isSelected
+                              ? 'border-sky-500/70 bg-sky-500/[0.06]'
+                              : `${tokens.border} ${tokens.rowHover}`
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <div
+                                className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border ${
+                                  dev.blocked
+                                    ? 'border-red-500/35 bg-red-500/10 text-red-500'
+                                    : dev.id === 'win-local-host'
+                                      ? 'border-sky-500/35 bg-sky-500/10 text-sky-500'
+                                      : dev.trusted
+                                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500'
+                                        : `${tokens.border} ${tokens.surfaceSubtle} text-slate-500 dark:text-slate-300`
+                                }`}
+                              >
+                                <DeviceTypeGlyph type={dev.type} className="h-4 w-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold truncate">
+                                  {dev.name}
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                  <span className="font-mono tabular-nums">{dev.ip}</span>
+                                  {' · '}
+                                  <span>{dev.vendor}</span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedDeviceId(dev.id);
+                                startEdit(dev);
+                              }}
+                              className={`rounded border ${tokens.border} p-1 text-slate-400 hover:border-sky-500/50 hover:text-sky-600 dark:hover:text-sky-400 shrink-0`}
+                              title="Rename device"
+                              aria-label={`Rename ${dev.name}`}
+                            >
+                              <Edit3 className="h-3 w-3" />
+                            </button>
+                          </div>
+
+                          <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="inline-flex items-center gap-1">
+                              {wireless ? (
+                                <Wifi className="h-3 w-3 text-indigo-500" />
+                              ) : (
+                                <Cable className="h-3 w-3 text-emerald-500" />
+                              )}
+                              {formatLinkLabel(dev)}
+                            </span>
+                            <span className="font-mono tabular-nums">
+                              {dev.latencyMs === 0 ? '<1 ms' : `${dev.latencyMs} ms`}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
 
-        {/* Right: Selected LAN Device Live Inspector (eero / Network Magic Style) */}
+        {/* Right: Selected Device Deep Inspector & Custom Labeling */}
         <section
           className={`xl:col-span-5 flex flex-col rounded-xl border ${tokens.surface} overflow-hidden`}
         >
@@ -614,8 +1107,8 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                       className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
                         selectedDevice.blocked
                           ? 'border-red-500/30 bg-red-500/10 text-red-500'
-                          : !selectedDevice.trusted
-                            ? 'border-amber-500/30 bg-amber-500/10 text-amber-500'
+                          : selectedDevice.trusted
+                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500'
                             : `${tokens.border} ${tokens.surfaceSubtle} text-sky-500`
                       }`}
                     >
@@ -632,7 +1125,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                               if (e.key === 'Enter') commitEdit(selectedDevice.id);
                               if (e.key === 'Escape') cancelEdit();
                             }}
-                            placeholder="Enter custom label..."
+                            placeholder="e.g. Living Room Apple TV"
                             className={`w-48 rounded border border-sky-500 px-2 py-0.5 text-xs focus:outline-none ${tokens.inputBg}`}
                             autoFocus
                           />
@@ -671,50 +1164,22 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                           </button>
                         </div>
                       )}
+
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
                         <span className="font-mono tabular-nums">{selectedDevice.ip}</span>
                         <span>·</span>
                         <span>{selectedDevice.vendor}</span>
-                        <span>·</span>
-                        <span className="inline-flex items-center gap-1">
-                          {selectedDevice.connectionType === 'Ethernet' ? (
-                            <Cable className="h-3 w-3" />
-                          ) : (
-                            <Wifi className="h-3 w-3" />
-                          )}
-                          {selectedDevice.connectionType}
-                          {selectedDevice.signalDbm ? ` (${selectedDevice.signalDbm} dBm)` : ''}
-                        </span>
-                        {onSetDeviceType && (
+                        {selectedDevice.modelName && (
                           <>
                             <span>·</span>
-                            <label className="inline-flex items-center gap-1">
-                              <span className="sr-only">Device type</span>
-                              <select
-                                value={selectedDevice.type}
-                                onChange={(e) =>
-                                  onSetDeviceType(
-                                    selectedDevice.id,
-                                    e.target.value as NetworkDevice['type']
-                                  )
-                                }
-                                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium focus:border-sky-500 focus:outline-none ${tokens.inputBg}`}
-                                title="Change device category icon"
-                              >
-                                {DEVICE_TYPES.map((t) => (
-                                  <option key={t} value={t}>
-                                    {t}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
+                            <span>{selectedDevice.modelName}</span>
                           </>
                         )}
                       </div>
                     </div>
                   </div>
 
-                  {selectedDevice.type !== 'Workstation' &&
+                  {selectedDevice.id !== 'win-local-host' &&
                     selectedDevice.type !== 'Router' && (
                       <button
                         type="button"
@@ -731,8 +1196,114 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                     )}
                 </div>
 
-                {/* Live Speed & 30s Sparkline */}
-                <div className="mt-3.5 grid grid-cols-3 gap-2 items-end">
+                {/* Editable Category & Link Type Controls (Saved by MAC Address) */}
+                <div className="mt-3 grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                      Device Category
+                    </label>
+                    <select
+                      value={selectedDevice.type}
+                      onChange={(e) =>
+                        onSetDeviceType?.(
+                          selectedDevice.id,
+                          e.target.value as NetworkDevice['type']
+                        )
+                      }
+                      disabled={!onSetDeviceType}
+                      className={`mt-1 w-full rounded-md border px-2 py-1 text-xs focus:border-sky-500 focus:outline-none ${tokens.inputBg}`}
+                    >
+                      {DEVICE_TYPES.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                      Connection Link{' '}
+                      {selectedDevice.connectionConfidence === 'confirmed'
+                        ? '(Confirmed)'
+                        : selectedDevice.connectionConfidence === 'manual'
+                          ? '(Saved)'
+                          : '(Estimated)'}
+                    </label>
+                    <select
+                      value={selectedDevice.connectionType}
+                      onChange={(e) =>
+                        onSetDeviceConnectionType?.(
+                          selectedDevice.id,
+                          e.target.value as NetworkDevice['connectionType']
+                        )
+                      }
+                      disabled={!onSetDeviceConnectionType}
+                      className={`mt-1 w-full rounded-md border px-2 py-1 text-xs focus:border-sky-500 focus:outline-none ${tokens.inputBg}`}
+                    >
+                      {CONNECTION_TYPES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Hardware & Multi-Protocol Discovery Fingerprint */}
+                <div
+                  className={`mt-3 rounded-md border ${tokens.border} ${tokens.surfaceSubtle} p-2.5 text-[11px] space-y-1.5`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">MAC Address</span>
+                    <span className="font-mono font-medium tabular-nums">
+                      {selectedDevice.mac}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">Ping Latency</span>
+                    <span className="font-mono tabular-nums">
+                      {selectedDevice.latencyMs === 0
+                        ? '<1 ms (Local Host)'
+                        : `${selectedDevice.latencyMs} ms`}
+                      {selectedDevice.signalDbm ? ` · ${selectedDevice.signalDbm} dBm` : ''}
+                    </span>
+                  </div>
+                  {selectedDevice.discoveredName && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        Network Broadcast Name
+                      </span>
+                      <span className="font-mono truncate max-w-[190px]">
+                        {selectedDevice.discoveredName}
+                      </span>
+                    </div>
+                  )}
+                  {selectedDevice.openServices && selectedDevice.openServices.length > 0 && (
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400 shrink-0">
+                        Detected Services
+                      </span>
+                      <span className="text-right font-mono text-sky-600 dark:text-sky-400">
+                        {selectedDevice.openServices.join(' · ')}
+                      </span>
+                    </div>
+                  )}
+                  {selectedDevice.discoverySources &&
+                    selectedDevice.discoverySources.length > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500 dark:text-slate-400">
+                          Discovery Sources
+                        </span>
+                        <span className="text-right text-slate-600 dark:text-slate-300">
+                          {selectedDevice.discoverySources.join(' · ')}
+                        </span>
+                      </div>
+                    )}
+                </div>
+
+                {/* Live Speed & 30s Sparkline (shown when throughput data exists) */}
+                <div className="mt-3 grid grid-cols-3 gap-2 items-end">
                   <div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">Download</div>
                     <div className="font-mono text-sm font-semibold text-sky-600 tabular-nums dark:text-sky-400">
@@ -746,62 +1317,70 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                     </div>
                   </div>
                   <div className="text-right">
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">LAN Share</div>
-                    <div className="font-mono text-sm font-semibold tabular-nums">
-                      {Math.round(
-                        ((selectedDevice.inBps + selectedDevice.outBps) /
-                          Math.max(1, totalLanBps)) *
-                          100
-                      )}
-                      %
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Status
+                    </div>
+                    <div
+                      className={`text-xs font-semibold ${
+                        selectedDevice.blocked
+                          ? 'text-red-600 dark:text-red-400'
+                          : selectedDevice.trusted
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {selectedDevice.blocked
+                        ? 'Isolated'
+                        : selectedDevice.trusted
+                          ? 'Trusted'
+                          : 'Unverified'}
                     </div>
                   </div>
                 </div>
 
-                <div className={`mt-2.5 rounded-md border ${tokens.border} ${tokens.surfaceSubtle} p-2`}>
-                  <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 mb-1">
-                    <span>30-second live activity</span>
-                    <span className="font-mono tabular-nums">
-                      MAC {selectedDevice.mac} · RTT{' '}
-                      {selectedDevice.latencyMs === 0 ? '<1' : selectedDevice.latencyMs} ms
-                    </span>
+                {selectedDevice.inBps + selectedDevice.outBps > 0 && (
+                  <div
+                    className={`mt-2.5 rounded-md border ${tokens.border} ${tokens.surfaceSubtle} p-2`}
+                  >
+                    <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 mb-1">
+                      <span>30-second live activity</span>
+                      <span className="font-mono tabular-nums">
+                        {formatBytes(
+                          selectedDevice.totalInBytes + selectedDevice.totalOutBytes
+                        )}{' '}
+                        total
+                      </span>
+                    </div>
+                    <svg viewBox="0 0 280 46" className="h-9 w-full overflow-visible">
+                      <polyline
+                        fill="none"
+                        stroke={
+                          selectedDevice.blocked ? '#94A3B8' : '#38BDF8'
+                        }
+                        strokeWidth="2"
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                        points={sparklinePath}
+                      />
+                    </svg>
                   </div>
-                  <svg viewBox="0 0 280 46" className="h-10 w-full overflow-visible">
-                    <polyline
-                      fill="none"
-                      stroke={
-                        selectedDevice.blocked
-                          ? '#94A3B8'
-                          : !selectedDevice.trusted
-                            ? '#EF4444'
-                            : '#38BDF8'
-                      }
-                      strokeWidth="2"
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                      points={sparklinePath}
-                    />
-                  </svg>
-                </div>
+                )}
 
-                {/* Plain-language Risk Assessment ONLY if untrusted or has suspicious destination */}
-                {(!selectedDevice.trusted ||
-                  selectedDevice.activeDestinations.some((d) => d.suspicious)) && (
-                  <div className="mt-3 rounded-md border border-amber-500/30 bg-amber-500/[0.07] p-2.5 text-[11px] leading-relaxed">
-                    <div className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-400">
+                {/* Alert notice ONLY if an actual suspicious destination is active */}
+                {selectedDevice.activeDestinations.some((d) => d.suspicious && !d.blocked) && (
+                  <div className="mt-3 rounded-md border border-red-500/35 bg-red-500/[0.06] p-2.5 text-[11px] leading-relaxed">
+                    <div className="flex items-center gap-1.5 font-semibold text-red-700 dark:text-red-400">
                       <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                      Why this LAN device needs attention
+                      Flagged outbound destination detected
                     </div>
                     <p className="mt-1 text-slate-700 dark:text-slate-300">
-                      {!selectedDevice.trusted
-                        ? `Unrecognized ${selectedDevice.vendor} hardware sending sustained outbound traffic to external servers. If you don't recognize this gadget, isolate it immediately—your other home devices won't be affected.`
-                        : 'One or more active external destinations on this host are flagged as suspicious.'}
+                      Review the active destination list below or isolate this host if you do not recognize it.
                     </p>
                   </div>
                 )}
               </div>
 
-              {/* Where This Device Is Connecting */}
+              {/* Active External Destinations or Identification Guidance */}
               <div className="flex-1 flex flex-col min-h-0">
                 <div
                   className={`flex items-center justify-between border-b ${tokens.border} px-4 py-2 text-[11px] font-medium text-slate-500 dark:text-slate-400`}
@@ -813,91 +1392,112 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                   <span>Live Rate</span>
                 </div>
 
-                <div className="flex-1 overflow-y-auto divide-y divide-slate-200/70 dark:divide-white/[0.06] max-h-[clamp(180px,28vh,460px)]">
-                  {selectedDevice.activeDestinations.map((dst) => (
-                    <div
-                      key={dst.id}
-                      className={`px-4 py-2.5 flex items-start justify-between gap-3 ${
-                        dst.suspicious && !dst.blocked ? 'bg-red-500/[0.04]' : ''
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-xs font-medium truncate">
-                            {dst.domain}
-                          </span>
-                          {dst.suspicious && (
-                            <span className="text-[10px] font-semibold text-red-600 dark:text-red-400 whitespace-nowrap">
-                              · Flagged
+                {selectedDevice.activeDestinations.length > 0 ? (
+                  <div className="flex-1 overflow-y-auto divide-y divide-slate-200/70 dark:divide-white/[0.06] max-h-[clamp(160px,24vh,340px)]">
+                    {selectedDevice.activeDestinations.map((dst) => (
+                      <div
+                        key={dst.id}
+                        className={`px-4 py-2.5 flex items-start justify-between gap-3 ${
+                          dst.suspicious && !dst.blocked ? 'bg-red-500/[0.04]' : ''
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-xs font-medium truncate">
+                              {dst.domain}
                             </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                          <span className="font-mono">{dst.ip}:{dst.port}</span>
-                          {' · '}
-                          {dst.category}
-                          {' · '}
-                          {dst.country}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        <div className="text-right font-mono text-[11px] tabular-nums">
-                          <div className="text-sky-600 dark:text-sky-400">
-                            ↓ {formatSpeed(dst.blocked ? 0 : dst.inBps)}
+                            {dst.suspicious && (
+                              <span className="text-[10px] font-semibold text-red-600 dark:text-red-400 whitespace-nowrap">
+                                · Flagged
+                              </span>
+                            )}
                           </div>
-                          <div className="text-amber-600 dark:text-amber-400">
-                            ↑ {formatSpeed(dst.blocked ? 0 : dst.outBps)}
+                          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="font-mono">
+                              {dst.ip}:{dst.port}
+                            </span>
+                            {' · '}
+                            {dst.category}
+                            {' · '}
+                            {dst.country}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onToggleDestinationBlock(selectedDevice.id, dst.id);
-                            if (!dst.blocked) {
-                              onBlockIpInFirewall(
-                                dst.ip,
-                                `Blocked destination ${dst.domain} for ${selectedDevice.name}`
-                              );
-                            }
-                          }}
-                          className={`rounded border px-2 py-1 text-[10px] font-medium whitespace-nowrap ${
-                            dst.blocked
-                              ? 'border-emerald-600/40 text-emerald-600 dark:text-emerald-400'
-                              : 'border-red-500/40 text-red-600 hover:bg-red-500/10 dark:text-red-400'
-                          }`}
-                        >
-                          {dst.blocked ? 'Unblock' : 'Block'}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
 
-                {/* Device Footer Actions */}
-                {selectedDevice.type !== 'Workstation' && selectedDevice.type !== 'Router' && (
-                  <div
-                    className={`flex items-center justify-between border-t ${tokens.border} px-4 py-2.5 text-xs`}
-                  >
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Total transferred: {formatBytes(selectedDevice.totalInBytes + selectedDevice.totalOutBytes)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onToggleTrust(selectedDevice.id)}
-                      className={`rounded-md border ${tokens.border} px-2.5 py-1 text-[11px] font-medium hover:bg-slate-100 dark:hover:bg-white/5`}
-                    >
-                      {selectedDevice.trusted ? 'Mark Untrusted' : 'Trust This Device'}
-                    </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="text-right font-mono text-[11px] tabular-nums">
+                            <div className="text-sky-600 dark:text-sky-400">
+                              ↓ {formatSpeed(dst.blocked ? 0 : dst.inBps)}
+                            </div>
+                            <div className="text-amber-600 dark:text-amber-400">
+                              ↑ {formatSpeed(dst.blocked ? 0 : dst.outBps)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onToggleDestinationBlock(selectedDevice.id, dst.id);
+                              if (!dst.blocked) {
+                                onBlockIpInFirewall(
+                                  dst.ip,
+                                  `Blocked destination ${dst.domain} for ${selectedDevice.name}`
+                                );
+                              }
+                            }}
+                            className={`rounded border px-2 py-1 text-[10px] font-medium whitespace-nowrap ${
+                              dst.blocked
+                                ? 'border-emerald-600/40 text-emerald-600 dark:text-emerald-400'
+                                : 'border-red-500/40 text-red-600 hover:bg-red-500/10 dark:text-red-400'
+                            }`}
+                          >
+                            {dst.blocked ? 'Unblock' : 'Block'}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex-1 px-4 py-4 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400 space-y-2">
+                    <p>
+                      {selectedDevice.id === 'win-local-host'
+                        ? 'Live per-application sockets for this Windows PC are tracked in the Graph, Inspect, and Firewall tabs.'
+                        : 'LAN neighbor visibility comes directly from ARP, your router’s local DNS, mDNS/Bonjour, UPnP/SSDP, NetBIOS, and local service checks. Because routers isolate switched/Wi-Fi traffic between other devices, per-site destinations are only visible on this PC.'}
+                    </p>
+                    <p>
+                      Click <strong className="text-slate-700 dark:text-slate-200">Rename</strong>{' '}
+                      above to save a permanent friendly name, category, and Ethernet/Wi-Fi link tag tied to MAC{' '}
+                      <span className="font-mono text-slate-700 dark:text-slate-200">
+                        {selectedDevice.mac}
+                      </span>
+                      .
+                    </p>
                   </div>
                 )}
+
+                {/* Device Footer Actions */}
+                {selectedDevice.id !== 'win-local-host' &&
+                  selectedDevice.type !== 'Router' && (
+                    <div
+                      className={`flex items-center justify-between border-t ${tokens.border} px-4 py-2.5 text-xs`}
+                    >
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Last seen {formatRelativeTime(selectedDevice.lastSeen)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onToggleTrust(selectedDevice.id)}
+                        className={`rounded-md border ${tokens.border} px-2.5 py-1 text-[11px] font-medium hover:bg-slate-100 dark:hover:bg-white/5`}
+                      >
+                        {selectedDevice.trusted ? 'Mark Unverified' : 'Trust This Device'}
+                      </button>
+                    </div>
+                  )}
               </div>
             </>
           ) : null}
         </section>
       </div>
 
-      {/* Bottom Leaderboard: All Connected Router / LAN Devices with Inline Custom Labeling */}
+      {/* Bottom High-Density Table: All Connected Network Devices */}
       <section className={`rounded-xl border ${tokens.surface} overflow-hidden`}>
         <div
           className={`flex flex-wrap items-center justify-between gap-3 border-b ${tokens.border} px-4 py-3`}
@@ -906,23 +1506,25 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
             <div>
               <h2 className="text-sm font-semibold">Connected Network Devices</h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Click Rename on any device to assign a friendly label — saved permanently by MAC address
+                Custom labels, categories, and Ethernet/Wi-Fi tags are saved permanently by MAC address
               </p>
             </div>
             <div className={`inline-flex items-center rounded-md p-0.5 ${tokens.segmentedBg}`}>
               {(
                 [
-                  { id: 'all', label: 'All Devices' },
-                  { id: 'trusted', label: 'Trusted' },
-                  { id: 'flagged', label: 'Unrecognized / Flagged' },
+                  { id: 'all', label: 'All' },
+                  { id: 'wired', label: `Ethernet (${wiredCount})` },
+                  { id: 'wifi', label: `Wi-Fi (${wifiCount})` },
+                  { id: 'unlabeled', label: 'Unlabeled' },
+                  { id: 'flagged', label: 'Review' },
                 ] as const
               ).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setTrustFilter(tab.id)}
+                  onClick={() => setDeviceFilter(tab.id)}
                   className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-                    trustFilter === tab.id
+                    deviceFilter === tab.id
                       ? tokens.segmentedActive
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
@@ -944,18 +1546,30 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                 className={`w-48 rounded-md border py-1 pl-8 pr-2.5 text-xs focus:border-sky-500 focus:outline-none ${tokens.inputBg}`}
               />
             </div>
-            <span className="text-slate-500 dark:text-slate-400">Sort by:</span>
+
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as DeviceSortKey)}
               className={`rounded-md border px-2.5 py-1 text-xs focus:border-sky-500 focus:outline-none ${tokens.inputBg}`}
+              aria-label="Sort connected devices"
             >
-              <option value="bandwidth">Total Bandwidth (Hogs First)</option>
-              <option value="download">Download Speed</option>
-              <option value="upload">Upload Speed</option>
-              <option value="trust">Unrecognized First</option>
-              <option value="name">Device Name</option>
+              <option value="bandwidth">Sort: Activity</option>
+              <option value="ip">Sort: IP Address</option>
+              <option value="latency">Sort: Ping Latency</option>
+              <option value="name">Sort: Device Name</option>
+              <option value="trust">Sort: Unverified First</option>
             </select>
+
+            {untrustedCount > 0 && onTrustAllDevices && (
+              <button
+                type="button"
+                onClick={onTrustAllDevices}
+                className={`inline-flex items-center gap-1 rounded-md border ${tokens.border} px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400 whitespace-nowrap`}
+              >
+                <CheckCheck className="h-3.5 w-3.5" />
+                Trust All
+              </button>
+            )}
           </div>
         </div>
 
@@ -964,228 +1578,258 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
             <thead>
               <tr className={`border-b ${tokens.border} text-slate-500 dark:text-slate-400`}>
                 <th className="py-2.5 pl-4 pr-3 font-medium">Device Label &amp; Hardware</th>
-                <th className="px-3 py-2.5 font-medium">Top Destination</th>
-                <th className="px-3 py-2.5 font-medium w-48">Live Bandwidth Share</th>
-                <th className="px-3 py-2.5 font-medium text-right">Down / Up</th>
+                <th className="px-3 py-2.5 font-medium">Link &amp; Latency</th>
+                <th className="px-3 py-2.5 font-medium">Discovered Services / Activity</th>
+                <th className="px-3 py-2.5 font-medium text-right">Live Rate</th>
                 <th className="px-3 py-2.5 font-medium">Status</th>
                 <th className="py-2.5 pl-3 pr-4 font-medium text-right">Controls</th>
               </tr>
             </thead>
             <tbody className={`divide-y ${tokens.divider}`}>
-              {sortedDevices.map((dev) => {
-                const isSelected = selectedDevice?.id === dev.id;
-                const devTotal = dev.inBps + dev.outBps;
-                const sharePct = Math.round((devTotal / Math.max(1, totalLanBps)) * 100);
-                const downWidth = Math.round(
-                  (dev.inBps / Math.max(1, maxClientBps)) * 100
-                );
-                const upWidth = Math.round(
-                  (dev.outBps / Math.max(1, maxClientBps)) * 100
-                );
-                const topDst = [...dev.activeDestinations].sort(
-                  (a, b) => b.inBps + b.outBps - (a.inBps + a.outBps)
-                )[0];
-
-                return (
-                  <tr
-                    key={dev.id}
-                    onClick={() => setSelectedDeviceId(dev.id)}
-                    className={`cursor-pointer transition-colors ${tokens.rowHover} ${
-                      isSelected
-                        ? 'bg-sky-500/[0.06]'
-                        : !dev.trusted && !dev.blocked
-                          ? 'bg-amber-500/[0.04]'
-                          : ''
-                    }`}
+              {sortedDevices.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={6}
+                    className="py-8 text-center text-slate-500 dark:text-slate-400"
                   >
-                    <td className="py-3 pl-4 pr-3">
-                      <div className="flex items-start gap-2.5">
-                        <div className="mt-0.5 text-slate-500 dark:text-slate-400 shrink-0">
-                          <DeviceTypeGlyph type={dev.type} />
-                        </div>
-                        <div className="min-w-0">
-                          {editingId === dev.id ? (
-                            <div
-                              className="flex items-center gap-1"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <input
-                                type="text"
-                                value={draftName}
-                                onChange={(e) => setDraftName(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') commitEdit(dev.id);
-                                  if (e.key === 'Escape') cancelEdit();
-                                }}
-                                placeholder="Custom device label..."
-                                className={`w-48 rounded border border-sky-500 px-2 py-0.5 text-xs focus:outline-none ${tokens.inputBg}`}
-                                autoFocus
-                              />
-                              <button
-                                type="button"
-                                onClick={() => commitEdit(dev.id)}
-                                className="rounded p-1 text-emerald-600 hover:bg-emerald-500/10"
-                                title="Save label (Enter)"
-                                aria-label="Save label"
-                              >
-                                <Check className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={cancelEdit}
-                                className="rounded p-1 text-slate-400 hover:bg-slate-500/10 hover:text-slate-600 dark:hover:text-slate-200"
-                                title="Cancel (Esc)"
-                                aria-label="Cancel rename"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-2">
-                              <span
-                                className="font-medium truncate"
-                                onDoubleClick={(e) => {
-                                  e.stopPropagation();
-                                  startEdit(dev);
-                                }}
-                                title="Double-click to rename"
-                              >
-                                {dev.name}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  startEdit(dev);
-                                }}
-                                className={`inline-flex items-center gap-1 rounded border ${tokens.border} px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:border-sky-500/50 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 shrink-0`}
-                                title="Rename device label"
-                              >
-                                <Edit3 className="h-2.5 w-2.5" />
-                                Rename
-                              </button>
-                            </div>
-                          )}
-                          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                            <span className="font-mono">{dev.ip}</span>
-                            {' · '}
-                            <span className="font-mono">{dev.mac}</span>
-                            {' · '}
-                            <span>{dev.vendor}</span>
-                            {' · '}
-                            {dev.connectionType}
-                            {' · '}
-                            Seen {formatRelativeTime(dev.lastSeen)}
-                          </div>
-                        </div>
-                      </div>
-                    </td>
+                    No connected devices match the active filter.
+                  </td>
+                </tr>
+              ) : (
+                sortedDevices.map((dev) => {
+                  const isSelected = selectedDevice?.id === dev.id;
+                  const wireless = isWirelessLink(dev.connectionType);
+                  const devTotal = dev.inBps + dev.outBps;
+                  const downWidth = Math.round(
+                    (dev.inBps / Math.max(1, maxClientBps)) * 100
+                  );
+                  const upWidth = Math.round(
+                    (dev.outBps / Math.max(1, maxClientBps)) * 100
+                  );
+                  const topDst = [...dev.activeDestinations].sort(
+                    (a, b) => b.inBps + b.outBps - (a.inBps + a.outBps)
+                  )[0];
 
-                    <td className="px-3 py-3 max-w-[220px]">
-                      {topDst ? (
-                        <div>
-                          <div
-                            className={`font-mono text-[11px] truncate ${
-                              topDst.suspicious
-                                ? 'font-semibold text-red-600 dark:text-red-400'
-                                : 'text-slate-700 dark:text-slate-300'
-                            }`}
-                          >
-                            {topDst.domain}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {topDst.category} · {dev.activeDestinations.length} active
-                          </div>
-                        </div>
-                      ) : (
-                        <span className="text-slate-400">No active destinations</span>
-                      )}
-                    </td>
-
-                    <td className="px-3 py-3">
-                      <div className="flex items-center gap-2">
-                        <div className="flex h-2 flex-1 overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
-                          <div
-                            className="bg-sky-500 transition-all duration-300"
-                            style={{ width: `${Math.min(100, downWidth)}%` }}
-                          />
-                          <div
-                            className="bg-amber-500 transition-all duration-300"
-                            style={{
-                              width: `${Math.min(100 - Math.min(100, downWidth), upWidth)}%`,
-                            }}
-                          />
-                        </div>
-                        <span className="w-8 text-right font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                          {sharePct}%
-                        </span>
-                      </div>
-                    </td>
-
-                    <td className="px-3 py-3 text-right font-mono text-[11px] tabular-nums whitespace-nowrap">
-                      <div className="inline-flex items-center gap-0.5 text-sky-600 dark:text-sky-400">
-                        <ArrowDownLeft className="h-3 w-3" />
-                        {formatSpeed(dev.inBps)}
-                      </div>
-                      <div className="flex items-center justify-end gap-0.5 text-amber-600 dark:text-amber-400">
-                        <ArrowUpRight className="h-3 w-3" />
-                        {formatSpeed(dev.outBps)}
-                      </div>
-                    </td>
-
-                    <td className="px-3 py-3 whitespace-nowrap">
-                      {dev.blocked ? (
-                        <span className="inline-flex items-center gap-1 font-medium text-red-600 dark:text-red-400">
-                          <ShieldBan className="h-3.5 w-3.5" />
-                          Isolated
-                        </span>
-                      ) : dev.trusted ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                          <ShieldCheck className="h-3.5 w-3.5" />
-                          Trusted
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 font-medium text-amber-600 dark:text-amber-400">
-                          <AlertTriangle className="h-3.5 w-3.5" />
-                          Unrecognized
-                        </span>
-                      )}
-                    </td>
-
-                    <td
-                      className="py-3 pl-3 pr-4 text-right whitespace-nowrap"
-                      onClick={(e) => e.stopPropagation()}
+                  return (
+                    <tr
+                      key={dev.id}
+                      onClick={() => setSelectedDeviceId(dev.id)}
+                      className={`cursor-pointer transition-colors ${tokens.rowHover} ${
+                        isSelected ? 'bg-sky-500/[0.06]' : ''
+                      }`}
                     >
-                      {dev.type === 'Workstation' || dev.type === 'Router' ? (
-                        <span className="text-[11px] text-slate-400">
-                          {dev.type === 'Workstation' ? 'Local host' : 'Gateway'}
-                        </span>
-                      ) : (
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => onToggleTrust(dev.id)}
-                            className={`rounded border ${tokens.border} px-2 py-1 text-[11px] font-medium hover:bg-slate-100 dark:hover:bg-white/5`}
-                          >
-                            {dev.trusted ? 'Untrust' : 'Trust'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onToggleBlock(dev.id)}
-                            className={`rounded border px-2 py-1 text-[11px] font-medium ${
-                              dev.blocked
-                                ? 'border-emerald-600/40 text-emerald-600 dark:text-emerald-400'
-                                : 'border-red-500/40 text-red-600 hover:bg-red-500/10 dark:text-red-400'
-                            }`}
-                          >
-                            {dev.blocked ? 'Unblock' : 'Isolate'}
-                          </button>
+                      <td className="py-3 pl-4 pr-3">
+                        <div className="flex items-start gap-2.5">
+                          <div className="mt-0.5 text-slate-500 dark:text-slate-400 shrink-0">
+                            <DeviceTypeGlyph type={dev.type} />
+                          </div>
+                          <div className="min-w-0">
+                            {editingId === dev.id ? (
+                              <div
+                                className="flex items-center gap-1"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <input
+                                  type="text"
+                                  value={draftName}
+                                  onChange={(e) => setDraftName(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') commitEdit(dev.id);
+                                    if (e.key === 'Escape') cancelEdit();
+                                  }}
+                                  placeholder="Custom device label..."
+                                  className={`w-48 rounded border border-sky-500 px-2 py-0.5 text-xs focus:outline-none ${tokens.inputBg}`}
+                                  autoFocus
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => commitEdit(dev.id)}
+                                  className="rounded p-1 text-emerald-600 hover:bg-emerald-500/10"
+                                  title="Save label (Enter)"
+                                  aria-label="Save label"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={cancelEdit}
+                                  className="rounded p-1 text-slate-400 hover:bg-slate-500/10 hover:text-slate-600 dark:hover:text-slate-200"
+                                  title="Cancel (Esc)"
+                                  aria-label="Cancel rename"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className="font-medium truncate"
+                                  onDoubleClick={(e) => {
+                                    e.stopPropagation();
+                                    startEdit(dev);
+                                  }}
+                                  title="Double-click to rename"
+                                >
+                                  {dev.name}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    startEdit(dev);
+                                  }}
+                                  className={`inline-flex items-center gap-1 rounded border ${tokens.border} px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:border-sky-500/50 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 shrink-0`}
+                                  title="Rename device label"
+                                >
+                                  <Edit3 className="h-2.5 w-2.5" />
+                                  Rename
+                                </button>
+                              </div>
+                            )}
+                            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                              <span className="font-mono tabular-nums">{dev.ip}</span>
+                              {' · '}
+                              <span className="font-mono">{dev.mac}</span>
+                              {' · '}
+                              <span>{dev.vendor}</span>
+                              {' · '}
+                              <span>{dev.type}</span>
+                            </div>
+                          </div>
                         </div>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+                      </td>
+
+                      <td className="px-3 py-3 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+                          {wireless ? (
+                            <Wifi className="h-3.5 w-3.5 text-indigo-500" />
+                          ) : (
+                            <Cable className="h-3.5 w-3.5 text-emerald-500" />
+                          )}
+                          {formatLinkLabel(dev)}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                          {dev.latencyMs === 0 ? '<1 ms' : `${dev.latencyMs} ms RTT`}
+                          {' · '}
+                          Seen {formatRelativeTime(dev.lastSeen)}
+                        </div>
+                      </td>
+
+                      <td className="px-3 py-3 max-w-[240px]">
+                        {topDst ? (
+                          <div>
+                            <div
+                              className={`font-mono text-[11px] truncate ${
+                                topDst.suspicious
+                                  ? 'font-semibold text-red-600 dark:text-red-400'
+                                  : 'text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              {topDst.domain}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {topDst.category} · {dev.activeDestinations.length} active
+                            </div>
+                          </div>
+                        ) : dev.openServices && dev.openServices.length > 0 ? (
+                          <div>
+                            <div className="font-mono text-[11px] text-sky-600 dark:text-sky-400 truncate">
+                              {dev.openServices.join(' · ')}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {(dev.discoverySources || ['ARP']).join(' · ')}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {(dev.discoverySources || ['ARP']).join(' · ')}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-3 text-right font-mono text-[11px] tabular-nums whitespace-nowrap">
+                        {devTotal > 0 ? (
+                          <div>
+                            <div className="inline-flex items-center gap-0.5 text-sky-600 dark:text-sky-400">
+                              <ArrowDownLeft className="h-3 w-3" />
+                              {formatSpeed(dev.inBps)}
+                            </div>
+                            <div className="flex items-center justify-end gap-0.5 text-amber-600 dark:text-amber-400">
+                              <ArrowUpRight className="h-3 w-3" />
+                              {formatSpeed(dev.outBps)}
+                            </div>
+                            <div className="mt-1 ml-auto flex h-1 w-20 overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
+                              <div
+                                className="bg-sky-500"
+                                style={{ width: `${Math.min(100, downWidth)}%` }}
+                              />
+                              <div
+                                className="bg-amber-500"
+                                style={{
+                                  width: `${Math.min(100 - Math.min(100, downWidth), upWidth)}%`,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">LAN Neighbor</span>
+                        )}
+                      </td>
+
+                      <td className="px-3 py-3 whitespace-nowrap">
+                        {dev.blocked ? (
+                          <span className="inline-flex items-center gap-1 font-medium text-red-600 dark:text-red-400">
+                            <ShieldBan className="h-3.5 w-3.5" />
+                            Isolated
+                          </span>
+                        ) : dev.trusted ? (
+                          <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                            <ShieldCheck className="h-3.5 w-3.5" />
+                            Trusted
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300">
+                            <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
+                            Unverified
+                          </span>
+                        )}
+                      </td>
+
+                      <td
+                        className="py-3 pl-3 pr-4 text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {dev.id === 'win-local-host' || dev.type === 'Router' ? (
+                          <span className="text-[11px] text-slate-400">
+                            {dev.id === 'win-local-host' ? 'This PC' : 'Gateway'}
+                          </span>
+                        ) : (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onToggleTrust(dev.id)}
+                              className={`rounded border ${tokens.border} px-2 py-1 text-[11px] font-medium hover:bg-slate-100 dark:hover:bg-white/5`}
+                            >
+                              {dev.trusted ? 'Unverify' : 'Trust'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onToggleBlock(dev.id)}
+                              className={`rounded border px-2 py-1 text-[11px] font-medium ${
+                                dev.blocked
+                                  ? 'border-emerald-600/40 text-emerald-600 dark:text-emerald-400'
+                                  : 'border-red-500/40 text-red-600 hover:bg-red-500/10 dark:text-red-400'
+                              }`}
+                            >
+                              {dev.blocked ? 'Unblock' : 'Isolate'}
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>

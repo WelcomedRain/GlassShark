@@ -16,7 +16,6 @@ import {
   ShieldBan,
   ShieldCheck,
   Trash2,
-  Zap,
 } from 'lucide-react';
 import { usePersistentState } from '../hooks/usePersistentState';
 import {
@@ -45,7 +44,6 @@ interface PacketInspectorViewProps {
   onAddIpRule: (ip: string, note: string) => void;
   onAddDomainRule: (domain: string, note: string) => void;
   onInspectApp: (appId: string) => void;
-  onSimulateThreat: () => void;
 }
 
 type InspectorMode = 'packets' | 'dns' | 'conversations';
@@ -225,7 +223,6 @@ export const PacketInspectorView: React.FC<PacketInspectorViewProps> = ({
   onAddIpRule,
   onAddDomainRule,
   onInspectApp,
-  onSimulateThreat,
 }) => {
   const [mode, setMode] = usePersistentState<InspectorMode>(
     'prismwire_inspect_mode',
@@ -416,15 +413,6 @@ export const PacketInspectorView: React.FC<PacketInspectorViewProps> = ({
           >
             {isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
             {isPaused ? 'Resume Capture' : 'Pause Capture'}
-          </button>
-
-          <button
-            type="button"
-            onClick={onSimulateThreat}
-            className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 whitespace-nowrap hover:bg-red-100 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
-          >
-            <Zap className="h-3.5 w-3.5" />
-            Simulate Threat
           </button>
 
           {mode === 'packets' && (

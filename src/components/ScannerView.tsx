@@ -35,6 +35,9 @@ interface ScannerViewProps {
   onToggleDestinationBlock: (deviceId: string, destinationId: string) => void;
   onRenameDevice: (deviceId: string, name: string) => void;
   onSetDeviceType: (deviceId: string, type: NetworkDevice['type']) => void;
+  onSetDeviceConnectionType: (deviceId: string, conn: NetworkDevice['connectionType']) => void;
+  onTrustAllDevices: () => void;
+  isWindowsDesktop?: boolean;
   onBlockIpInFirewall: (ip: string, note: string) => void;
 }
 
@@ -52,6 +55,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   onToggleDestinationBlock,
   onRenameDevice,
   onSetDeviceType,
+  onSetDeviceConnectionType,
+  onTrustAllDevices,
+  isWindowsDesktop,
   onBlockIpInFirewall,
 }) => {
   const [subTab, setSubTab] = usePersistentState<ScannerSubTab>(
@@ -227,6 +233,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           onToggleDestinationBlock={onToggleDestinationBlock}
           onRenameDevice={onRenameDevice}
           onSetDeviceType={onSetDeviceType}
+          onSetDeviceConnectionType={onSetDeviceConnectionType}
+          onTrustAllDevices={onTrustAllDevices}
+          isWindowsDesktop={isWindowsDesktop}
           onBlockIpInFirewall={onBlockIpInFirewall}
         />
       ) : (

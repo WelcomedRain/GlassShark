@@ -15,7 +15,6 @@ import {
   ShieldBan,
   UploadCloud,
   X,
-  Zap,
 } from 'lucide-react';
 import { AlertRetentionDays } from '../engine/useNetworkMonitor';
 import { usePersistentState } from '../hooks/usePersistentState';
@@ -150,7 +149,6 @@ interface AlertsViewProps {
   onBlockApp: (appId: string) => void;
   onAddIpRule: (ip: string, note: string) => void;
   onInspectApp: (appId: string) => void;
-  onSimulateThreat: () => void;
 }
 
 interface AlertTypeVisual {
@@ -224,7 +222,6 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   onBlockApp,
   onAddIpRule,
   onInspectApp,
-  onSimulateThreat,
 }) => {
   const [severityFilter, setSeverityFilter] = usePersistentState<'all' | AlertSeverity>(
     'prismwire_alerts_severity',
@@ -374,15 +371,6 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
               </button>
             ))}
           </div>
-
-          <button
-            type="button"
-            onClick={onSimulateThreat}
-            className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 whitespace-nowrap hover:bg-red-100 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
-          >
-            <Zap className="h-3.5 w-3.5" />
-            Simulate Threat
-          </button>
 
           {unreadCount > 0 && (
             <button

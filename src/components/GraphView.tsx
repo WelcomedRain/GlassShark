@@ -19,7 +19,6 @@ import {
   ShieldBan,
   ShieldCheck,
   X,
-  Zap,
 } from 'lucide-react';
 import { usePersistentState } from '../hooks/usePersistentState';
 import {
@@ -57,7 +56,6 @@ interface GraphViewProps {
   focusedAppId: string | null;
   onSetFocusedAppId: (id: string | null) => void;
   onTogglePause: () => void;
-  onSimulateThreat: () => void;
   onToggleAppBlock: (appId: string) => void;
   onTrustApp?: (appId: string) => void;
   onToggleHostBlock: (appId: string, hostId: string) => void;
@@ -92,7 +90,6 @@ export const GraphView: React.FC<GraphViewProps> = ({
   focusedAppId,
   onSetFocusedAppId,
   onTogglePause,
-  onSimulateThreat,
   onToggleAppBlock,
   onTrustApp,
   onToggleHostBlock,
@@ -418,17 +415,6 @@ export const GraphView: React.FC<GraphViewProps> = ({
           )}
         </button>
 
-        {!isFocus && (
-          <button
-            type="button"
-            onClick={onSimulateThreat}
-            className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 whitespace-nowrap shrink-0 transition-colors hover:bg-red-100 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
-          >
-            <Zap className="h-3.5 w-3.5" />
-            Simulate Threat
-          </button>
-        )}
-
         {/* Focus Window Sizing & Minimize Controls */}
         {isFocus && (
           <div className="flex items-center gap-1 pl-1">
@@ -596,7 +582,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
                 .map((a) => a.binaryName)
                 .join(', ') + (flaggedApps.length > 2 ? ` +${flaggedApps.length - 2}` : '')
             : firewallMode === 'block-all'
-              ? 'Lockdown: All traffic halted'
+              ? 'Internet paused · Traffic on hold'
               : firewallMode === 'ask-to-connect'
                 ? 'Mode: Ask to Connect'
                 : 'Mode: Click to Block'}

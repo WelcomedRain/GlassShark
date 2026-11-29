@@ -1,3 +1,5 @@
+import type { SpeedTestProgress, SpeedTestRunResult } from '../engine/speedTestEngine';
+
 export interface WindowsBridgeConnection {
   pid: number;
   localAddress: string;
@@ -36,6 +38,20 @@ export interface WindowsBridgeNeighbor {
   hostname?: string;
   isGateway?: boolean;
   localIp?: string;
+  localMac?: string;
+  localLinkType?: string;
+  localLinkSpeedMbps?: number;
+  localWifiSsid?: string;
+  localWifiSignalDbm?: number;
+  rttMs?: number;
+  jitterMs?: number;
+  mdnsName?: string;
+  ssdpFriendlyName?: string;
+  ssdpManufacturer?: string;
+  ssdpModel?: string;
+  netbiosName?: string;
+  openServices?: string[];
+  discoverySources?: string[];
 }
 
 export interface WindowsBridgeFirewallRule {
@@ -178,6 +194,9 @@ export interface GlassSharkDesktopApi {
   }) => Promise<{ ok: boolean; action?: string; sha256?: string; error?: string }>;
   onUpdateProgress: (callback: (progress: UpdateProgress) => void) => () => void;
   onTrayAction: (callback: (action: string) => void) => () => void;
+  runSpeedTest: () => Promise<SpeedTestRunResult>;
+  cancelSpeedTest: () => Promise<boolean>;
+  onSpeedTestProgress: (callback: (progress: SpeedTestProgress) => void) => () => void;
 }
 
 declare global {

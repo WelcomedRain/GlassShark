@@ -67,4 +67,17 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
     ipcRenderer.on('glassshark:tray-action', listener);
     return () => ipcRenderer.removeListener('glassshark:tray-action', listener);
   },
+
+  runSpeedTest: () => ipcRenderer.invoke('glassshark:speedtest-start'),
+  cancelSpeedTest: () => ipcRenderer.invoke('glassshark:speedtest-cancel'),
+  onSpeedTestProgress: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, progress) => {
+      if (progress && typeof progress === 'object') {
+        callback(progress);
+      }
+    };
+    ipcRenderer.on('glassshark:speedtest-progress', listener);
+    return () => ipcRenderer.removeListener('glassshark:speedtest-progress', listener);
+  },
 });

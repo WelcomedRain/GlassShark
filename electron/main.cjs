@@ -4,6 +4,7 @@ const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, screen } = require
 const fs = require('fs');
 const path = require('path');
 const bridge = require('./windowsBridge.cjs');
+const speedTest = require('./speedTest.cjs');
 const { createUpdater } = require('./updater.cjs');
 
 const IS_DEV = Boolean(process.env.GLASSSHARK_DEV_URL);
@@ -544,6 +545,20 @@ function registerIpcHandlers() {
     return bridge.scanLanNeighbors();
   });
 
+  ipcMain.handle('glassshark:speedtest-start', async (event) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    return speedTest.runSpeedTest((progress) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('glassshark:speedtest-progress', progress);
+      }
+    });
+  });
+
+  ipcMain.handle('glassshark:speedtest-cancel', (event) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    return speedTest.cancelSpeedTest();
+  });
+
   ipcMain.handle('glassshark:fw-block-app', async (event, payload) => {
     if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
     if (!payload || typeof payload !== 'object') throw new Error('Invalid payload.');
@@ -721,6 +736,7 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    speedTest.cancelSpeedTest();
     saveWindowBounds(mainWindow);
     writeModeBoundsStore(true);
   });

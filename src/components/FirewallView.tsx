@@ -66,8 +66,8 @@ const FIREWALL_MODES: {
   },
   {
     id: 'block-all',
-    label: 'Block All',
-    description: 'Emergency network kill switch. Immediately drops all non-loopback application traffic.',
+    label: 'Pause Internet',
+    description: 'Temporarily hold all outbound PC traffic without modifying your individual app rules. Click Resume Internet anytime.',
   },
 ];
 
@@ -233,7 +233,7 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
                 className={`rounded-md border p-4 text-left transition-colors ${
                   active
                     ? isLockdown
-                      ? 'border-red-500 bg-red-50/70 dark:border-red-500/70 dark:bg-red-950/30'
+                      ? 'border-amber-500 bg-amber-50/70 dark:border-amber-500/70 dark:bg-amber-950/30'
                       : 'border-sky-500 bg-sky-50/70 dark:border-sky-500/70 dark:bg-sky-950/30'
                     : 'border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
                 }`}
@@ -243,7 +243,7 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
                     className={`text-sm font-semibold ${
                       active
                         ? isLockdown
-                          ? 'text-red-700 dark:text-red-300'
+                          ? 'text-amber-700 dark:text-amber-300'
                           : 'text-sky-700 dark:text-sky-300'
                         : 'text-slate-900 dark:text-slate-100'
                     }`}

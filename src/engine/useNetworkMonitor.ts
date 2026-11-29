@@ -709,7 +709,10 @@ export function useNetworkMonitor() {
         ...dev,
         name: meta.name || dev.name,
         type: meta.type || dev.type,
+        connectionType: meta.connectionType || dev.connectionType,
+        connectionConfidence: meta.connectionType ? 'manual' : dev.connectionConfidence,
         trusted: typeof meta.trusted === 'boolean' ? meta.trusted : dev.trusted,
+        isCustomNamed: Boolean(meta.name) || dev.isCustomNamed,
       };
     });
   });
@@ -1428,7 +1431,7 @@ export function useNetworkMonitor() {
     const now = Date.now();
     const modeLabel =
       mode === 'block-all'
-        ? 'Block All lockdown enabled'
+        ? 'Internet paused — outbound PC traffic on hold'
         : mode === 'ask-to-connect'
           ? 'Ask to Connect mode enabled'
           : 'Click to Block mode active';
@@ -1451,7 +1454,7 @@ export function useNetworkMonitor() {
           setDesktopError(
             err instanceof Error
               ? err.message
-              : 'Administrator privileges are required to toggle Windows Defender Firewall lockdown.'
+              : 'Administrator privileges are required to pause or resume Windows Defender Firewall internet access.'
           );
         });
     }
@@ -2196,7 +2199,7 @@ export function useNetworkMonitor() {
           [key]: { ...deviceMetaRef.current[key], name: trimmed },
         };
         persistDeviceMeta(deviceMetaRef.current);
-        return { ...d, name: trimmed };
+        return { ...d, name: trimmed, isCustomNamed: true };
       })
     );
   }, []);
@@ -2214,6 +2217,38 @@ export function useNetworkMonitor() {
         return { ...d, type: nextType };
       })
     );
+  }, []);
+
+  const setDeviceConnectionType = useCallback(
+    (deviceId: string, nextConn: NetworkDevice['connectionType']) => {
+      setDevices((prev) =>
+        prev.map((d) => {
+          if (d.id !== deviceId) return d;
+          const key = getDeviceMetaKey(d.mac, d.ip, d.id);
+          deviceMetaRef.current = {
+            ...deviceMetaRef.current,
+            [key]: { ...deviceMetaRef.current[key], connectionType: nextConn },
+          };
+          persistDeviceMeta(deviceMetaRef.current);
+          return { ...d, connectionType: nextConn, connectionConfidence: 'manual' };
+        })
+      );
+    },
+    []
+  );
+
+  const trustAllDevices = useCallback(() => {
+    setDevices((prev) => {
+      const nextMeta = { ...deviceMetaRef.current };
+      const updated = prev.map((d) => {
+        const key = getDeviceMetaKey(d.mac, d.ip, d.id);
+        nextMeta[key] = { ...nextMeta[key], trusted: true };
+        return { ...d, trusted: true };
+      });
+      deviceMetaRef.current = nextMeta;
+      persistDeviceMeta(nextMeta);
+      return updated;
+    });
   }, []);
 
   const trustApp = useCallback(
@@ -2380,6 +2415,8 @@ export function useNetworkMonitor() {
     toggleDeviceBlock,
     renameDevice,
     setDeviceType,
+    setDeviceConnectionType,
+    trustAllDevices,
     clearHistory,
     clearCapturedFrames,
     isWindowsDesktop,

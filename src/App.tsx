@@ -5,9 +5,11 @@ import {
   BarChart3,
   Bell,
   BellOff,
+  ChevronRight,
   Clock,
   Cpu,
   Download,
+  Gauge,
   Globe,
   Layers,
   Maximize2,
@@ -16,10 +18,12 @@ import {
   Palette,
   Play,
   Radar,
+  Settings,
   Shield,
-  ShieldBan,
-  ShieldCheck,
+  Wifi,
+  WifiOff,
   X,
+  Zap,
 } from 'lucide-react';
 import { AlertsView } from './components/AlertsView';
 import { AppInspectorDrawer } from './components/AppInspectorDrawer';
@@ -31,6 +35,7 @@ import { HardwareView } from './components/HardwareView';
 import { PacketInspectorView } from './components/PacketInspectorView';
 import { ResizableDesktopWindow } from './components/ResizableDesktopWindow';
 import { ScannerView } from './components/ScannerView';
+import { SpeedTestView } from './components/SpeedTestView';
 import { ThreatInterventionPopup } from './components/ThreatInterventionPopup';
 import { UpdateModal } from './components/UpdateModal';
 import { UsageView } from './components/UsageView';
@@ -40,6 +45,8 @@ import { useNetworkMonitor } from './engine/useNetworkMonitor';
 import { usePersistentState } from './hooks/usePersistentState';
 import { ActiveTab } from './types/network';
 import {
+  DESIGN_LAYOUTS,
+  DESIGN_THEMES,
   DesignLayoutId,
   DesignThemeId,
   getThemeTokens,
@@ -56,6 +63,7 @@ const NAV_ITEMS: {
   { id: 'graph', label: 'Graph', breadcrumb: 'Real-Time Graph', icon: Activity },
   { id: 'map', label: 'Map', breadcrumb: 'World Connection Map', icon: Globe },
   { id: 'scanner', label: 'Devices', breadcrumb: 'Connected Devices & LAN Scanner', icon: Radar },
+  { id: 'speed', label: 'Speed', breadcrumb: 'Internet Speed Test', icon: Gauge },
   { id: 'inspect', label: 'Inspect', breadcrumb: 'Live Stream & DNS Inspector', icon: Layers },
   { id: 'firewall', label: 'Firewall', breadcrumb: 'Host Firewall', icon: Shield },
   { id: 'usage', label: 'Usage', breadcrumb: 'Bandwidth Usage', icon: BarChart3 },
@@ -103,8 +111,8 @@ export default function App() {
   const [designModalOpen, setDesignModalOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateBadgeVersion, setUpdateBadgeVersion] = useState<string | null>(null);
-  const [snoozeMenuOpen, setSnoozeMenuOpen] = useState(false);
-  const snoozeMenuRef = useRef<HTMLDivElement | null>(null);
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
+  const settingsMenuRef = useRef<HTMLDivElement | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [focusedAppId, setFocusedAppId] = useState<string | null>(null);
   const [inspectedAppId, setInspectedAppId] = useState<string | null>(null);
@@ -180,17 +188,17 @@ export default function App() {
     });
   }, [monitor.setIsPaused, setViewDensity]);
 
-  // Close snooze menu on outside click
+  // Close settings menu on outside click
   useEffect(() => {
-    if (!snoozeMenuOpen) return;
+    if (!settingsMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (snoozeMenuRef.current && !snoozeMenuRef.current.contains(e.target as Node)) {
-        setSnoozeMenuOpen(false);
+      if (settingsMenuRef.current && !settingsMenuRef.current.contains(e.target as Node)) {
+        setSettingsMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
-  }, [snoozeMenuOpen]);
+  }, [settingsMenuOpen]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -211,7 +219,9 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (updateModalOpen) {
+        if (settingsMenuOpen) {
+          setSettingsMenuOpen(false);
+        } else if (updateModalOpen) {
           setUpdateModalOpen(false);
         } else if (designModalOpen) {
           setDesignModalOpen(false);
@@ -226,7 +236,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewDensity, designModalOpen, updateModalOpen, inspectedAppId, monitor]);
+  }, [viewDensity, settingsMenuOpen, designModalOpen, updateModalOpen, inspectedAppId, monitor]);
 
   const inspectedApp = inspectedAppId
     ? monitor.apps.find((a) => a.id === inspectedAppId) ?? null
@@ -372,7 +382,6 @@ export default function App() {
                   monitor.setIsPaused((p) => !p);
                 }
               }}
-              onSimulateThreat={() => monitor.simulateThreat()}
               onToggleAppBlock={monitor.toggleAppBlock}
               onTrustApp={monitor.trustApp}
               onToggleHostBlock={monitor.toggleHostBlock}
@@ -481,95 +490,15 @@ export default function App() {
     return `${mins}:${String(remSec).padStart(2, '0')}`;
   };
 
-  // Reusable Action buttons (Density + Snooze + Designs + Lockdown)
+  const currentLayoutName =
+    DESIGN_LAYOUTS.find((l) => l.id === designLayout)?.name ?? 'Horizon Glass';
+  const currentThemeName =
+    DESIGN_THEMES.find((t) => t.id === designTheme)?.name ?? 'Obsidian Glass';
+
+  // Reusable Action buttons (Density + Updates + Settings + Block All + Window Controls)
   const rightControls = (
     <div className="flex items-center gap-2 shrink-0">
       <div className="hidden sm:block">{densityControl}</div>
-
-      {/* Snooze Monitoring Dropdown / Active Resume Control */}
-      <div className="relative" ref={snoozeMenuRef}>
-        <button
-          type="button"
-          onClick={() => setSnoozeMenuOpen((open) => !open)}
-          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-            monitor.isSnoozed
-              ? 'border-amber-500/50 bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300'
-              : `${tokens.border} hover:bg-slate-100 dark:hover:bg-white/5`
-          }`}
-          title="Temporarily snooze monitoring and alerts while testing"
-          aria-expanded={snoozeMenuOpen}
-        >
-          <BellOff
-            className={`h-3.5 w-3.5 ${
-              monitor.isSnoozed ? 'text-amber-500' : 'text-slate-500 dark:text-slate-400'
-            }`}
-          />
-          {monitor.isSnoozed ? (
-            <span className="font-mono tabular-nums">
-              {monitor.snoozeRemainingSec !== null
-                ? `Snoozed ${formatSnoozeTime(monitor.snoozeRemainingSec)}`
-                : 'Snoozed'}
-            </span>
-          ) : (
-            <span className="hidden lg:inline">Snooze</span>
-          )}
-        </button>
-
-        {snoozeMenuOpen && (
-          <div
-            className={`absolute right-0 mt-2 w-56 rounded-lg border p-1.5 shadow-xl backdrop-blur-md z-50 ${tokens.surface}`}
-          >
-            <div className={`px-2.5 py-1.5 border-b ${tokens.border}`}>
-              <div className="text-xs font-semibold">Snooze Monitoring</div>
-              <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                Pause live capture &amp; alert badges while testing
-              </div>
-            </div>
-
-            {monitor.isSnoozed && (
-              <button
-                type="button"
-                onClick={() => {
-                  monitor.resumeFromSnooze();
-                  setSnoozeMenuOpen(false);
-                }}
-                className="mt-1 flex w-full items-center justify-between rounded-md bg-emerald-600/12 px-2.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-600/20 dark:text-emerald-300"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Play className="h-3.5 w-3.5" />
-                  Resume Monitoring Now
-                </span>
-              </button>
-            )}
-
-            <div className="mt-1 space-y-0.5">
-              {(
-                [
-                  { minutes: 15, label: '15 minutes' },
-                  { minutes: 30, label: '30 minutes' },
-                  { minutes: 60, label: '1 hour' },
-                  { minutes: null, label: 'Until I resume' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.label}
-                  type="button"
-                  onClick={() => {
-                    monitor.snoozeMonitoring(opt.minutes);
-                    setSnoozeMenuOpen(false);
-                  }}
-                  className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/10"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Clock className="h-3.5 w-3.5 text-slate-400" />
-                    {opt.label}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
 
       <button
         type="button"
@@ -595,15 +524,173 @@ export default function App() {
         </span>
       </button>
 
-      <button
-        type="button"
-        onClick={() => setDesignModalOpen(true)}
-        className={`inline-flex items-center gap-1.5 rounded-md border ${tokens.border} px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors hover:bg-slate-100 dark:hover:bg-white/5`}
-        title="Switch layout design and color theme"
-      >
-        <Palette className="h-3.5 w-3.5 text-sky-500" />
-        <span className="hidden lg:inline">Designs</span>
-      </button>
+      {/* Unified Settings Menu (Designs, Snooze Monitoring, Simulate Threat) */}
+      <div className="relative" ref={settingsMenuRef}>
+        <button
+          type="button"
+          onClick={() => setSettingsMenuOpen((open) => !open)}
+          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+            monitor.isSnoozed
+              ? 'border-amber-500/50 bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300'
+              : `${tokens.border} hover:bg-slate-100 dark:hover:bg-white/5`
+          }`}
+          title="Settings: Designs, Snooze Monitoring, and Threat Drills"
+          aria-expanded={settingsMenuOpen}
+        >
+          <Settings
+            className={`h-3.5 w-3.5 ${
+              monitor.isSnoozed ? 'text-amber-500' : 'text-slate-500 dark:text-slate-400'
+            }`}
+          />
+          {monitor.isSnoozed ? (
+            <span className="font-mono tabular-nums">
+              {monitor.snoozeRemainingSec !== null
+                ? `Snoozed ${formatSnoozeTime(monitor.snoozeRemainingSec)}`
+                : 'Snoozed'}
+            </span>
+          ) : (
+            <span className="hidden lg:inline">Settings</span>
+          )}
+        </button>
+
+        {settingsMenuOpen && (
+          <div
+            className={`absolute right-0 mt-2 w-72 rounded-xl border shadow-xl backdrop-blur-md z-50 divide-y ${tokens.surface} ${tokens.divider}`}
+          >
+            {/* Section 1: Designs & Themes */}
+            <div className="p-2">
+              <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Appearance
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsMenuOpen(false);
+                  setDesignModalOpen(true);
+                }}
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Palette className="h-4 w-4 shrink-0 text-sky-500" />
+                  <span className="min-w-0">
+                    <span className="block font-medium text-slate-900 dark:text-slate-100">
+                      Designs &amp; Themes
+                    </span>
+                    <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">
+                      {currentLayoutName} · {currentThemeName}
+                    </span>
+                  </span>
+                </span>
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              </button>
+            </div>
+
+            {/* Section 2: Snooze Monitoring */}
+            <div className="p-2">
+              <div className="flex items-center justify-between px-2.5 pt-1 pb-1.5">
+                <span className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <BellOff className="h-3.5 w-3.5" />
+                  Snooze Monitoring
+                </span>
+                {monitor.isSnoozed && (
+                  <span className="font-mono text-[11px] font-medium text-amber-600 dark:text-amber-400 tabular-nums">
+                    {monitor.snoozeRemainingSec !== null
+                      ? formatSnoozeTime(monitor.snoozeRemainingSec)
+                      : 'Active'}
+                  </span>
+                )}
+              </div>
+
+              {monitor.isSnoozed && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    monitor.resumeFromSnooze();
+                    setSettingsMenuOpen(false);
+                  }}
+                  className="mb-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600/12 px-2.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-600/20 dark:text-emerald-300"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  Resume Monitoring Now
+                </button>
+              )}
+
+              <div className="grid grid-cols-2 gap-1 px-1">
+                {(
+                  [
+                    { minutes: 15, label: '15 min' },
+                    { minutes: 30, label: '30 min' },
+                    { minutes: 60, label: '1 hour' },
+                    { minutes: null, label: 'Until resumed' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => {
+                      monitor.snoozeMonitoring(opt.minutes);
+                      setSettingsMenuOpen(false);
+                    }}
+                    className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] ${tokens.border}`}
+                  >
+                    <Clock className="h-3 w-3 shrink-0 text-slate-400" />
+                    <span className="truncate">{opt.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Section 3: Threat Testing / Fire Drill */}
+            <div className="p-2">
+              <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Diagnostics &amp; Alert Drills
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  monitor.simulateThreat();
+                  setSettingsMenuOpen(false);
+                }}
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-red-500/10"
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Zap className="h-4 w-4 shrink-0 text-red-500" />
+                  <span className="min-w-0">
+                    <span className="block font-medium text-red-700 dark:text-red-300">
+                      Simulate Threat
+                    </span>
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      Trigger a safe test alert &amp; firewall popup
+                    </span>
+                  </span>
+                </span>
+              </button>
+              <div className="mt-1 grid grid-cols-2 gap-1 px-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    monitor.simulateThreat('high-confidence');
+                    setSettingsMenuOpen(false);
+                  }}
+                  className={`rounded-md border px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/[0.06] ${tokens.border}`}
+                >
+                  Tier 1 Auto-Block
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    monitor.simulateThreat('behavioral');
+                    setSettingsMenuOpen(false);
+                  }}
+                  className={`rounded-md border px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/[0.06] ${tokens.border}`}
+                >
+                  Tier 2 Anomaly
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
 
       <button
         type="button"
@@ -611,18 +698,23 @@ export default function App() {
         className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
           isLockdown
             ? 'bg-emerald-600 text-white hover:bg-emerald-500'
-            : 'bg-red-600 text-white hover:bg-red-500'
+            : 'border border-slate-300 bg-slate-100/80 text-slate-800 hover:border-amber-500/60 hover:bg-amber-500/12 hover:text-amber-800 dark:border-white/15 dark:bg-white/[0.06] dark:text-slate-100 dark:hover:border-amber-400/50 dark:hover:bg-amber-500/15 dark:hover:text-amber-300'
         }`}
+        title={
+          isLockdown
+            ? 'Resume normal outbound Internet traffic on this PC'
+            : 'Temporarily pause all outbound PC network traffic without changing your saved app rules'
+        }
       >
         {isLockdown ? (
           <>
-            <ShieldCheck className="h-3.5 w-3.5" />
-            Restore
+            <Wifi className="h-3.5 w-3.5" />
+            Resume Internet
           </>
         ) : (
           <>
-            <ShieldBan className="h-3.5 w-3.5" />
-            Block All
+            <WifiOff className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+            Pause Internet
           </>
         )}
       </button>
@@ -677,6 +769,30 @@ export default function App() {
 
   const mainViewContent = (
     <>
+      {isLockdown && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/35 bg-amber-500/[0.08] px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-2.5">
+            <WifiOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <div>
+              <span className="font-semibold text-amber-900 dark:text-amber-200">
+                Internet paused on this PC
+              </span>
+              <span className="ml-2 text-amber-800/80 dark:text-amber-300/80">
+                Outbound traffic is temporarily on hold while your individual app firewall rules remain untouched.
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleToggleLockdown}
+            className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white whitespace-nowrap hover:bg-emerald-500"
+          >
+            <Wifi className="h-3.5 w-3.5" />
+            Resume Internet
+          </button>
+        </div>
+      )}
+
       {monitor.isSnoozed && (
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/35 bg-amber-500/[0.08] px-4 py-2.5 text-xs">
           <div className="flex items-center gap-2.5">
@@ -730,7 +846,6 @@ export default function App() {
               monitor.setIsPaused((p) => !p);
             }
           }}
-          onSimulateThreat={() => monitor.simulateThreat()}
           onToggleAppBlock={monitor.toggleAppBlock}
           onTrustApp={monitor.trustApp}
           onToggleHostBlock={monitor.toggleHostBlock}
@@ -751,7 +866,6 @@ export default function App() {
           onToggleHostBlock={monitor.toggleHostBlock}
           onAddIpRule={handleAddIpRuleFromAction}
           onInspectApp={(id) => setInspectedAppId(id)}
-          onSimulateThreat={() => monitor.simulateThreat()}
         />
       )}
 
@@ -801,7 +915,18 @@ export default function App() {
           onToggleDestinationBlock={monitor.toggleLanDestinationBlock}
           onRenameDevice={monitor.renameDevice}
           onSetDeviceType={monitor.setDeviceType}
+          onSetDeviceConnectionType={monitor.setDeviceConnectionType}
+          onTrustAllDevices={monitor.trustAllDevices}
+          isWindowsDesktop={monitor.isWindowsDesktop}
           onBlockIpInFirewall={handleAddIpRuleFromAction}
+        />
+      )}
+
+      {activeTab === 'speed' && (
+        <SpeedTestView
+          devices={monitor.devices}
+          tokens={tokens}
+          isWindowsDesktop={monitor.isWindowsDesktop}
         />
       )}
 
@@ -818,7 +943,6 @@ export default function App() {
           onAddIpRule={handleAddIpRuleFromAction}
           onAddDomainRule={handleAddDomainRuleFromAction}
           onInspectApp={(id) => setInspectedAppId(id)}
-          onSimulateThreat={() => monitor.simulateThreat()}
         />
       )}
 
@@ -844,7 +968,6 @@ export default function App() {
           onBlockApp={(appId) => monitor.setAppFirewallState(appId, 'blocked')}
           onAddIpRule={handleAddIpRuleFromAction}
           onInspectApp={(id) => setInspectedAppId(id)}
-          onSimulateThreat={() => monitor.simulateThreat()}
         />
       )}
     </>
@@ -1006,7 +1129,7 @@ export default function App() {
               </div>
               <div className="mt-0.5">
                 {monitor.firewallMode === 'block-all'
-                  ? 'Block All Lockdown'
+                  ? 'Internet Paused'
                   : monitor.firewallMode === 'ask-to-connect'
                     ? 'Ask to Connect'
                     : 'Click to Block'}
