@@ -222,12 +222,24 @@ export const ResizableDesktopWindow: React.FC<ResizableDesktopWindowProps> = ({
     );
   }
 
+  const isNativeElectron =
+    typeof window !== 'undefined' && Boolean(window.glasssharkDesktop?.isDesktop);
+
+  // Inside native Electron desktop app: the OS window itself is resizable, so fill 100% fluidly
+  if (isNativeElectron) {
+    return (
+      <div className={`h-screen w-full flex flex-col overflow-hidden ${tokens.pageBg}`}>
+        {children}
+      </div>
+    );
+  }
+
   // Fullscreen mode: fills viewport directly
   if (isFullscreen) {
     return <>{children}</>;
   }
 
-  // Dynamically sized desktop window mode
+  // Dynamically sized desktop window mode (browser preview)
   return (
     <div
       className={`min-h-screen w-full flex items-center justify-center p-4 transition-colors duration-200 ${tokens.pageBg}`}

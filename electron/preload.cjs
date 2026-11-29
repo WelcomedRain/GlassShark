@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
     ipcRenderer.invoke('glassshark:fw-lockdown', { enabled: Boolean(enabled) }),
 
   windowMinimize: () => ipcRenderer.invoke('glassshark:win-minimize'),
+  windowHideToTray: () => ipcRenderer.invoke('glassshark:win-hide-to-tray'),
   windowToggleFullscreen: () => ipcRenderer.invoke('glassshark:win-toggle-fullscreen'),
   windowRestore: () => ipcRenderer.invoke('glassshark:win-restore'),
   updateTrayBadge: (unreadAlertsCount, isSnoozed) =>
@@ -35,6 +36,24 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
       unreadAlertsCount: Number(unreadAlertsCount) || 0,
       isSnoozed: Boolean(isSnoozed),
     }),
+
+  getUpdaterConfig: () => ipcRenderer.invoke('glassshark:updater-get-config'),
+  saveUpdaterConfig: (patch) => ipcRenderer.invoke('glassshark:updater-save-config', patch),
+  checkForUpdates: (repo) =>
+    ipcRenderer.invoke('glassshark:updater-check', repo !== undefined ? { repo } : {}),
+  downloadAndInstallUpdate: (payload) =>
+    ipcRenderer.invoke('glassshark:updater-install', payload),
+
+  onUpdateProgress: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, progress) => {
+      if (progress && typeof progress === 'object') {
+        callback(progress);
+      }
+    };
+    ipcRenderer.on('glassshark:updater-progress', listener);
+    return () => ipcRenderer.removeListener('glassshark:updater-progress', listener);
+  },
 
   onTrayAction: (callback) => {
     if (typeof callback !== 'function') return () => {};

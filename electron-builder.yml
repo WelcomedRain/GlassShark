@@ -12,11 +12,16 @@ files:
   - build/icon.ico
   - package.json
 asar: true
+asarUnpack:
+  - build/**/*
 win:
   icon: build/icon.ico
   requestedExecutionLevel: highestAvailable
   target:
     - target: nsis
+      arch:
+        - x64
+    - target: zip
       arch:
         - x64
     - target: portable

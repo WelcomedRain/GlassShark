@@ -894,7 +894,7 @@ export const UsageView: React.FC<UsageViewProps> = ({ apps, onInspectApp }) => {
         }}
         title={selectedSliceId ? 'Click empty space to return to Total Transfer' : undefined}
       >
-        <div className="mx-auto w-full min-w-[640px] max-w-[820px]">
+        <div className="mx-auto w-full max-w-[clamp(480px,62vw,980px)]">
           <svg
             viewBox="0 0 760 288"
             className="h-auto w-full overflow-visible"

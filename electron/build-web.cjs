@@ -12,15 +12,19 @@ const viteBin = path.join(
   'vite.js'
 );
 
-const result = spawnSync(process.execPath, [viteBin, 'build'], {
-  cwd: path.join(__dirname, '..'),
-  stdio: 'inherit',
-  shell: false,
-  env: {
-    ...process.env,
-    ELECTRON_BUILD: 'true',
-  },
-});
+const result = spawnSync(
+  process.execPath,
+  ['--max-old-space-size=4096', viteBin, 'build'],
+  {
+    cwd: path.join(__dirname, '..'),
+    stdio: 'inherit',
+    shell: false,
+    env: {
+      ...process.env,
+      ELECTRON_BUILD: 'true',
+    },
+  }
+);
 
 if (result.error) {
   console.error('Failed to run Vite production build for Electron:', result.error);

@@ -531,7 +531,7 @@ export const PacketInspectorView: React.FC<PacketInspectorViewProps> = ({
         <div className="space-y-4">
           {/* Pane 1: Color-Coded Live Frame Table */}
           <section className={`rounded-xl border ${tokens.surface} overflow-hidden`}>
-            <div className="max-h-[340px] overflow-auto">
+            <div className="max-h-[clamp(240px,42vh,720px)] overflow-auto">
               <table className="w-full text-left text-xs">
                 <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-[#0D1320]">
                   <tr className={`border-b ${tokens.border} text-slate-500 dark:text-slate-400`}>

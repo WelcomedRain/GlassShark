@@ -1,0 +1,579 @@
+'use strict';
+
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const fs = require('fs');
+const https = require('https');
+const path = require('path');
+
+const ALLOWED_GITHUB_HOSTS = new Set([
+  'api.github.com',
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'codeload.github.com',
+]);
+
+const REPO_RE = /^[A-Za-z0-9_.-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/;
+const BRANCH_RE = /^[A-Za-z0-9._/-]{1,64}$/;
+const SAFE_ASSET_RE = /^[A-Za-z0-9._ -]{1,128}\.(exe|zip)$/i;
+
+const APPLY_ZIP_UPDATE_PS = `
+$ErrorActionPreference = 'Stop'
+$zipPath = $env:GLASSSHARK_UPDATE_ZIP
+$appDir = $env:GLASSSHARK_APP_DIR
+$appExe = $env:GLASSSHARK_APP_EXE
+$parentPid = [int]$env:GLASSSHARK_PARENT_PID
+
+if (-not $zipPath -or -not (Test-Path -LiteralPath $zipPath)) { exit 1 }
+if (-not $appDir -or -not (Test-Path -LiteralPath $appDir)) { exit 1 }
+if (-not (Test-Path -LiteralPath (Join-Path $appDir 'GlassShark.exe'))) { exit 1 }
+
+# Wait up to 20 seconds for GlassShark to exit cleanly so files unlock
+for ($i = 0; $i -lt 40; $i++) {
+  if (-not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 500
+}
+
+$stageDir = Join-Path ([System.IO.Path]::GetTempPath()) ('GlassShark-Stage-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+try {
+  Expand-Archive -LiteralPath $zipPath -DestinationPath $stageDir -Force
+  $sourceRoot = $stageDir
+  $foundExe = Get-ChildItem -Path $stageDir -Filter 'GlassShark.exe' -Recurse -File | Select-Object -First 1
+  if ($foundExe) {
+    $sourceRoot = $foundExe.DirectoryName
+  }
+  Copy-Item -Path (Join-Path $sourceRoot '*') -Destination $appDir -Recurse -Force
+} finally {
+  Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+}
+
+if ($appExe -and (Test-Path -LiteralPath $appExe)) {
+  Start-Process -FilePath $appExe
+}
+`;
+
+const APPLY_ZIP_UPDATE_B64 = Buffer.from(APPLY_ZIP_UPDATE_PS, 'utf16le').toString('base64');
+
+function normalizeRepo(rawRepo) {
+  const cleaned = String(rawRepo || '')
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/^\/+|\/+$/g, '');
+  if (!cleaned) return '';
+  if (!REPO_RE.test(cleaned) || cleaned.includes('..')) {
+    throw new Error('Repository must be in "owner/repo" format (for example, username/glassshark).');
+  }
+  return cleaned;
+}
+
+function normalizeBranch(rawBranch) {
+  const cleaned = String(rawBranch || 'main').trim() || 'main';
+  if (!BRANCH_RE.test(cleaned) || cleaned.includes('..')) {
+    throw new Error('Branch name contains invalid characters.');
+  }
+  return cleaned;
+}
+
+function parseSemver(version) {
+  const clean = String(version || '0.0.0').trim().replace(/^v/i, '');
+  const parts = clean.split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+}
+
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+function assertAllowedGitHubUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Invalid update URL.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Updates must use HTTPS.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!ALLOWED_GITHUB_HOSTS.has(host)) {
+    throw new Error(`Blocked untrusted update host: ${host}`);
+  }
+  return parsed;
+}
+
+function httpsRequestFollowGitHub(urlStr, options = {}, redirectDepth = 0) {
+  return new Promise((resolve, reject) => {
+    if (redirectDepth > 5) {
+      reject(new Error('Too many redirects while contacting GitHub.'));
+      return;
+    }
+    let parsed;
+    try {
+      parsed = assertAllowedGitHubUrl(urlStr);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+
+    const req = https.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || 443,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'GET',
+        headers: {
+          'User-Agent': 'GlassShark-Desktop-Updater/1.0',
+          Accept: options.accept || 'application/vnd.github+json',
+          ...(options.headers || {}),
+        },
+        timeout: options.timeout || 15000,
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, parsed).toString();
+          httpsRequestFollowGitHub(nextUrl, options, redirectDepth + 1)
+            .then(resolve)
+            .catch(reject);
+          return;
+        }
+        resolve(res);
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('GitHub request timed out.'));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+async function fetchGitHubJson(urlStr) {
+  const res = await httpsRequestFollowGitHub(urlStr, {
+    accept: 'application/vnd.github+json',
+  });
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    res.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > 2 * 1024 * 1024) {
+        res.destroy(new Error('GitHub API response too large.'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    res.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8');
+      if ((res.statusCode || 0) === 404) {
+        resolve({ notFound: true, statusCode: 404, data: null });
+        return;
+      }
+      if ((res.statusCode || 0) < 200 || (res.statusCode || 0) >= 300) {
+        let msg = `GitHub API returned HTTP ${res.statusCode}`;
+        try {
+          const parsed = JSON.parse(body);
+          if (parsed && parsed.message) msg = parsed.message;
+        } catch {
+          // ignore
+        }
+        reject(new Error(msg));
+        return;
+      }
+      try {
+        resolve({ notFound: false, statusCode: res.statusCode, data: JSON.parse(body) });
+      } catch {
+        reject(new Error('Invalid JSON response from GitHub.'));
+      }
+    });
+    res.on('error', reject);
+  });
+}
+
+async function fetchGitHubText(urlStr) {
+  const res = await httpsRequestFollowGitHub(urlStr, {
+    accept: 'application/octet-stream',
+  });
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    res.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > 256 * 1024) {
+        res.destroy(new Error('Checksum file too large.'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    res.on('end', () => {
+      if ((res.statusCode || 0) < 200 || (res.statusCode || 0) >= 300) {
+        resolve('');
+        return;
+      }
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+    res.on('error', reject);
+  });
+}
+
+function createUpdater({ app, getCurrentVersion }) {
+  const configPath = path.join(app.getPath('userData'), 'updater-config.json');
+  let lastVerifiedAsset = null;
+
+  function getConfig() {
+    try {
+      const raw = fs.readFileSync(configPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      return {
+        repo: typeof parsed.repo === 'string' ? parsed.repo : '',
+        branch: typeof parsed.branch === 'string' && parsed.branch ? parsed.branch : 'main',
+        autoCheckOnStartup:
+          typeof parsed.autoCheckOnStartup === 'boolean' ? parsed.autoCheckOnStartup : true,
+        lastCheckedAt: typeof parsed.lastCheckedAt === 'number' ? parsed.lastCheckedAt : null,
+      };
+    } catch {
+      return {
+        repo: '',
+        branch: 'main',
+        autoCheckOnStartup: true,
+        lastCheckedAt: null,
+      };
+    }
+  }
+
+  function saveConfig(patch) {
+    const prev = getConfig();
+    const next = {
+      repo: patch.repo !== undefined ? normalizeRepo(patch.repo) : prev.repo,
+      branch: patch.branch !== undefined ? normalizeBranch(patch.branch) : prev.branch,
+      autoCheckOnStartup:
+        patch.autoCheckOnStartup !== undefined
+          ? Boolean(patch.autoCheckOnStartup)
+          : prev.autoCheckOnStartup,
+      lastCheckedAt:
+        patch.lastCheckedAt !== undefined ? patch.lastCheckedAt : prev.lastCheckedAt,
+    };
+    fs.writeFileSync(configPath, JSON.stringify(next, null, 2), 'utf8');
+    return next;
+  }
+
+  function selectWindowsAsset(assets, preferZip) {
+    const list = Array.isArray(assets) ? assets : [];
+    const safeAssets = list.filter(
+      (a) =>
+        a &&
+        typeof a.name === 'string' &&
+        typeof a.browser_download_url === 'string' &&
+        SAFE_ASSET_RE.test(a.name)
+    );
+
+    const zipAsset =
+      safeAssets.find((a) => /win.*\.zip$/i.test(a.name)) ||
+      safeAssets.find((a) => /\.zip$/i.test(a.name));
+    const setupExe =
+      safeAssets.find((a) => /setup.*\.exe$/i.test(a.name)) ||
+      safeAssets.find((a) => /\.exe$/i.test(a.name));
+
+    if (preferZip) {
+      return zipAsset || setupExe || null;
+    }
+    return setupExe || zipAsset || null;
+  }
+
+  function extractExpectedSha256(checksumText, assetName) {
+    if (!checksumText || !assetName) return null;
+    const escaped = assetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const lineRe = new RegExp(`([a-fA-F0-9]{64})\\s+\\*?${escaped}\\b`, 'i');
+    const match = lineRe.exec(checksumText);
+    return match ? match[1].toLowerCase() : null;
+  }
+
+  async function checkForUpdates(overrideRepo) {
+    const cfg = getConfig();
+    const repo = overrideRepo !== undefined ? normalizeRepo(overrideRepo) : cfg.repo;
+    const branch = cfg.branch || 'main';
+    const currentVersion = getCurrentVersion();
+    lastVerifiedAsset = null;
+
+    if (!repo) {
+      return {
+        ok: false,
+        configured: false,
+        currentVersion,
+        error: 'Enter your GitHub repository (owner/repo) to check for updates.',
+      };
+    }
+
+    const appDir = path.dirname(process.execPath);
+    const isUnpackedPortable =
+      process.platform === 'win32' &&
+      fs.existsSync(path.join(appDir, 'GlassShark.exe')) &&
+      !fs.existsSync(path.join(appDir, 'Uninstall GlassShark.exe'));
+
+    const releaseRes = await fetchGitHubJson(
+      `https://api.github.com/repos/${repo}/releases/latest`
+    );
+
+    let latestCommit = null;
+    try {
+      const commitRes = await fetchGitHubJson(
+        `https://api.github.com/repos/${repo}/commits/${encodeURIComponent(branch)}`
+      );
+      if (!commitRes.notFound && commitRes.data && commitRes.data.sha) {
+        latestCommit = {
+          sha: String(commitRes.data.sha).slice(0, 7),
+          message: String(commitRes.data.commit?.message || '').split('\n')[0].slice(0, 120),
+          date: commitRes.data.commit?.committer?.date || null,
+          htmlUrl:
+            typeof commitRes.data.html_url === 'string' &&
+            commitRes.data.html_url.startsWith('https://github.com/')
+              ? commitRes.data.html_url
+              : null,
+        };
+      }
+    } catch {
+      // Branch lookup is optional when checking releases
+    }
+
+    saveConfig({ lastCheckedAt: Date.now() });
+
+    if (releaseRes.notFound || !releaseRes.data) {
+      return {
+        ok: true,
+        configured: true,
+        repo,
+        branch,
+        currentVersion,
+        updateAvailable: false,
+        hasRelease: false,
+        latestCommit,
+        message: latestCommit
+          ? `Connected to ${repo} (${branch} @ ${latestCommit.sha}). No GitHub Release has been published yet—push a v1.0.x tag or run the Windows Release GitHub Action to enable one-click updates.`
+          : `Connected to ${repo}, but no GitHub Releases were found yet.`,
+      };
+    }
+
+    const rel = releaseRes.data;
+    const latestVersion = String(rel.tag_name || rel.name || '0.0.0').replace(/^v/i, '');
+    const updateAvailable = compareSemver(latestVersion, currentVersion) > 0;
+    const asset = selectWindowsAsset(rel.assets, isUnpackedPortable);
+
+    let expectedSha256 = null;
+    if (asset) {
+      const sumAsset = (Array.isArray(rel.assets) ? rel.assets : []).find(
+        (a) =>
+          a &&
+          typeof a.name === 'string' &&
+          /sha256/i.test(a.name) &&
+          typeof a.browser_download_url === 'string'
+      );
+      if (sumAsset) {
+        try {
+          const sumText = await fetchGitHubText(sumAsset.browser_download_url);
+          expectedSha256 = extractExpectedSha256(sumText, asset.name);
+        } catch {
+          expectedSha256 = null;
+        }
+      }
+      if (!expectedSha256 && typeof rel.body === 'string') {
+        expectedSha256 = extractExpectedSha256(rel.body, asset.name);
+      }
+
+      lastVerifiedAsset = {
+        repo,
+        name: asset.name,
+        size: Number(asset.size) || 0,
+        downloadUrl: asset.browser_download_url,
+        kind: asset.name.toLowerCase().endsWith('.zip') ? 'zip' : 'exe',
+        expectedSha256,
+      };
+    }
+
+    return {
+      ok: true,
+      configured: true,
+      repo,
+      branch,
+      currentVersion,
+      latestVersion,
+      updateAvailable,
+      hasRelease: true,
+      publishedAt: rel.published_at || null,
+      releaseNotes: typeof rel.body === 'string' ? rel.body.slice(0, 2500) : '',
+      releaseUrl:
+        typeof rel.html_url === 'string' && rel.html_url.startsWith('https://github.com/')
+          ? rel.html_url
+          : null,
+      asset: lastVerifiedAsset
+        ? {
+            name: lastVerifiedAsset.name,
+            size: lastVerifiedAsset.size,
+            downloadUrl: lastVerifiedAsset.downloadUrl,
+            kind: lastVerifiedAsset.kind,
+            expectedSha256: lastVerifiedAsset.expectedSha256,
+          }
+        : null,
+      latestCommit,
+    };
+  }
+
+  async function downloadAndInstallUpdate({ downloadUrl, assetName }, onProgress) {
+    if (process.platform !== 'win32') {
+      return { ok: false, error: 'Automatic installation is supported on Windows 11.' };
+    }
+
+    if (
+      !lastVerifiedAsset ||
+      lastVerifiedAsset.downloadUrl !== downloadUrl ||
+      lastVerifiedAsset.name !== assetName
+    ) {
+      throw new Error('Please run "Check for Updates" before installing an update package.');
+    }
+
+    const verifiedUrl = lastVerifiedAsset.downloadUrl;
+    const expectedSha256 = lastVerifiedAsset.expectedSha256;
+    const baseName = path.basename(String(lastVerifiedAsset.name || ''));
+    if (!SAFE_ASSET_RE.test(baseName) || baseName.includes('..')) {
+      throw new Error('Invalid update package filename.');
+    }
+    assertAllowedGitHubUrl(verifiedUrl);
+
+    const updateDir = path.resolve(app.getPath('temp'), 'GlassShark-Updates');
+    fs.mkdirSync(updateDir, { recursive: true });
+    const destPath = path.resolve(updateDir, baseName);
+    if (!destPath.startsWith(updateDir + path.sep)) {
+      throw new Error('Blocked unsafe update destination path.');
+    }
+
+    if (typeof onProgress === 'function') {
+      onProgress({ phase: 'downloading', percent: 0, receivedBytes: 0, totalBytes: 0 });
+    }
+
+    const res = await httpsRequestFollowGitHub(verifiedUrl, {
+      accept: 'application/octet-stream',
+      timeout: 60000,
+    });
+
+    if ((res.statusCode || 0) < 200 || (res.statusCode || 0) >= 300) {
+      res.resume();
+      throw new Error(`Failed to download update (HTTP ${res.statusCode}).`);
+    }
+
+    const totalBytes = Number(res.headers['content-length']) || 0;
+    const hash = crypto.createHash('sha256');
+    const outStream = fs.createWriteStream(destPath);
+    let receivedBytes = 0;
+    let lastReport = 0;
+
+    try {
+      await new Promise((resolve, reject) => {
+        res.on('data', (chunk) => {
+          receivedBytes += chunk.length;
+          if (receivedBytes > 400 * 1024 * 1024) {
+            res.destroy(new Error('Update package exceeded maximum size limit.'));
+            return;
+          }
+          hash.update(chunk);
+          const now = Date.now();
+          if (typeof onProgress === 'function' && now - lastReport > 120) {
+            lastReport = now;
+            const percent =
+              totalBytes > 0 ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100)) : 50;
+            onProgress({ phase: 'downloading', percent, receivedBytes, totalBytes });
+          }
+        });
+        res.on('error', reject);
+        outStream.on('error', reject);
+        outStream.on('finish', resolve);
+        res.pipe(outStream);
+      });
+    } catch (err) {
+      outStream.destroy();
+      fs.rmSync(destPath, { force: true });
+      throw err;
+    }
+
+    const actualSha256 = hash.digest('hex').toLowerCase();
+    if (expectedSha256 && /^[a-f0-9]{64}$/i.test(expectedSha256)) {
+      if (actualSha256 !== expectedSha256.toLowerCase()) {
+        fs.rmSync(destPath, { force: true });
+        throw new Error('Update checksum verification failed. The download was discarded.');
+      }
+    }
+
+    if (typeof onProgress === 'function') {
+      onProgress({
+        phase: 'installing',
+        percent: 100,
+        receivedBytes,
+        totalBytes: totalBytes || receivedBytes,
+        sha256: actualSha256,
+      });
+    }
+
+    if (baseName.toLowerCase().endsWith('.exe')) {
+      const child = spawn(destPath, [], {
+        detached: true,
+        stdio: 'ignore',
+        shell: false,
+      });
+      child.unref();
+      return { ok: true, action: 'launched-installer', sha256: actualSha256 };
+    }
+
+    // In-place ZIP update for win-unpacked installations
+    const appDir = path.dirname(process.execPath);
+    if (!fs.existsSync(path.join(appDir, 'GlassShark.exe'))) {
+      throw new Error('Cannot apply ZIP update in development mode. Run the packaged GlassShark.exe.');
+    }
+
+    const psExe = path.join(
+      process.env.SystemRoot || 'C:\\Windows',
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe'
+    );
+    const child = spawn(
+      psExe,
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', APPLY_ZIP_UPDATE_B64],
+      {
+        detached: true,
+        stdio: 'ignore',
+        shell: false,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          GLASSSHARK_UPDATE_ZIP: destPath,
+          GLASSSHARK_APP_DIR: appDir,
+          GLASSSHARK_APP_EXE: process.execPath,
+          GLASSSHARK_PARENT_PID: String(process.pid),
+        },
+      }
+    );
+    child.unref();
+
+    return { ok: true, action: 'applying-zip-update', sha256: actualSha256 };
+  }
+
+  return {
+    getConfig,
+    saveConfig,
+    checkForUpdates,
+    downloadAndInstallUpdate,
+  };
+}
+
+module.exports = { createUpdater };

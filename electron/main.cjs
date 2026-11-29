@@ -4,15 +4,39 @@ const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage } = require('electr
 const fs = require('fs');
 const path = require('path');
 const bridge = require('./windowsBridge.cjs');
+const { createUpdater } = require('./updater.cjs');
 
 const IS_DEV = Boolean(process.env.GLASSSHARK_DEV_URL);
 const DEV_URL = process.env.GLASSSHARK_DEV_URL || 'http://127.0.0.1:3000';
-const ICON_PATH = path.join(__dirname, '..', 'build', 'icon.png');
+const ICON_ICO_PATH = path.join(__dirname, '..', 'build', 'icon.ico');
+const ICON_PNG_PATH = path.join(__dirname, '..', 'build', 'icon.png');
 const TRAY_ICON_PATH = path.join(__dirname, '..', 'build', 'tray-icon.png');
 
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
+let shownTrayBalloon = false;
+let updater = null;
+
+function loadNativeImageFromCandidates(candidates, resizeSize) {
+  for (const filePath of candidates) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      // Loading via Buffer guarantees crisp icons even when packed inside app.asar on Windows 11
+      const buf = fs.readFileSync(filePath);
+      let img = nativeImage.createFromBuffer(buf);
+      if (img && !img.isEmpty()) {
+        if (resizeSize) {
+          img = img.resize({ width: resizeSize, height: resizeSize, quality: 'best' });
+        }
+        return img;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return nativeImage.createEmpty();
+}
 
 function getBoundsStorePath() {
   return path.join(app.getPath('userData'), 'window-bounds.json');
@@ -26,8 +50,8 @@ function loadSavedBounds() {
       parsed &&
       typeof parsed.width === 'number' &&
       typeof parsed.height === 'number' &&
-      parsed.width >= 640 &&
-      parsed.height >= 420
+      parsed.width >= 480 &&
+      parsed.height >= 340
     ) {
       return parsed;
     }
@@ -72,36 +96,64 @@ function createAlertOverlayIcon(count) {
   );
 }
 
+function showMainWindowFromTray(action) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (process.platform === 'win32') {
+    mainWindow.setSkipTaskbar(false);
+  }
+  if (!mainWindow.isVisible()) {
+    mainWindow.show();
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.focus();
+  if (action) {
+    mainWindow.webContents.send('glassshark:tray-action', action);
+  }
+}
+
+function hideMainWindowToTray() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  saveWindowBounds(mainWindow);
+  if (process.platform === 'win32') {
+    mainWindow.setSkipTaskbar(true);
+  }
+  mainWindow.hide();
+
+  if (tray && !tray.isDestroyed() && process.platform === 'win32' && !shownTrayBalloon) {
+    shownTrayBalloon = true;
+    try {
+      tray.displayBalloon({
+        iconType: 'info',
+        title: 'GlassShark is still monitoring',
+        content:
+          'Minimized to the system tray on the right side of your taskbar. Click the tray icon to reopen, or right-click it to Quit.',
+      });
+    } catch {
+      // Ignore balloon errors on unsupported shells
+    }
+  }
+}
+
 function createTray() {
   if (tray) return;
-  const iconFile = fs.existsSync(TRAY_ICON_PATH) ? TRAY_ICON_PATH : ICON_PATH;
-  const trayImg = fs.existsSync(iconFile)
-    ? nativeImage.createFromPath(iconFile).resize({ width: 16, height: 16 })
-    : nativeImage.createEmpty();
+  const trayImg = loadNativeImageFromCandidates(
+    [TRAY_ICON_PATH, ICON_PNG_PATH, ICON_ICO_PATH],
+    16
+  );
 
   tray = new Tray(trayImg);
   tray.setToolTip('GlassShark Network Monitor');
 
   const menu = Menu.buildFromTemplate([
     {
-      label: 'Show GlassShark',
-      click: () => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.show();
-          mainWindow.focus();
-          mainWindow.webContents.send('glassshark:tray-action', 'show');
-        }
-      },
+      label: 'Open GlassShark',
+      click: () => showMainWindowFromTray('show'),
     },
     {
       label: 'Focus Mode',
-      click: () => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.show();
-          mainWindow.focus();
-          mainWindow.webContents.send('glassshark:tray-action', 'focus');
-        }
-      },
+      click: () => showMainWindowFromTray('focus'),
     },
     {
       label: 'Pause / Resume Graph Scroll',
@@ -110,6 +162,10 @@ function createTray() {
           mainWindow.webContents.send('glassshark:tray-action', 'toggle-pause');
         }
       },
+    },
+    {
+      label: 'Check for Updates...',
+      click: () => showMainWindowFromTray('open-updates'),
     },
     { type: 'separator' },
     {
@@ -122,29 +178,23 @@ function createTray() {
   ]);
 
   tray.setContextMenu(menu);
-  tray.on('click', () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isVisible() && !mainWindow.isMinimized()) {
-      mainWindow.focus();
-    } else {
-      mainWindow.show();
-      mainWindow.restore();
-      mainWindow.focus();
-    }
-  });
+  tray.on('click', () => showMainWindowFromTray('show'));
+  tray.on('double-click', () => showMainWindowFromTray('show'));
 }
 
 function createMainWindow() {
   const saved = loadSavedBounds();
+  const windowIcon = loadNativeImageFromCandidates([ICON_PNG_PATH, ICON_ICO_PATH]);
+
   mainWindow = new BrowserWindow({
     width: saved.width,
     height: saved.height,
     x: typeof saved.x === 'number' ? saved.x : undefined,
     y: typeof saved.y === 'number' ? saved.y : undefined,
-    minWidth: 660,
-    minHeight: 420,
+    minWidth: 500,
+    minHeight: 360,
     title: 'GlassShark — Network Monitor & Firewall',
-    icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
+    icon: windowIcon && !windowIcon.isEmpty() ? windowIcon : undefined,
     backgroundColor: '#0B1120',
     autoHideMenuBar: true,
     show: false,
@@ -175,11 +225,11 @@ function createMainWindow() {
   mainWindow.on('resize', () => saveWindowBounds(mainWindow));
   mainWindow.on('move', () => saveWindowBounds(mainWindow));
 
-  // Minimize to Windows system tray on close unless user explicitly chose Quit
+  // Clicking the window X button hides GlassShark to the right-side system tray instead of exiting
   mainWindow.on('close', (event) => {
-    if (!isQuitting && process.platform === 'win32') {
+    if (!isQuitting) {
       event.preventDefault();
-      mainWindow.hide();
+      hideMainWindowToTray();
     }
   });
 
@@ -264,6 +314,12 @@ function registerIpcHandlers() {
     return false;
   });
 
+  ipcMain.handle('glassshark:win-hide-to-tray', (event) => {
+    if (!isTrustedSender(event)) return false;
+    hideMainWindowToTray();
+    return true;
+  });
+
   ipcMain.handle('glassshark:win-toggle-fullscreen', (event) => {
     if (!isTrustedSender(event)) return false;
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -276,13 +332,8 @@ function registerIpcHandlers() {
 
   ipcMain.handle('glassshark:win-restore', (event) => {
     if (!isTrustedSender(event)) return false;
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.show();
-      mainWindow.restore();
-      mainWindow.focus();
-      return true;
-    }
-    return false;
+    showMainWindowFromTray();
+    return true;
   });
 
   ipcMain.handle('glassshark:tray-badge', (event, payload) => {
@@ -310,6 +361,52 @@ function registerIpcHandlers() {
     }
     return true;
   });
+
+  // GitHub Auto-Updater IPC Handlers
+  ipcMain.handle('glassshark:updater-get-config', (event) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    return {
+      ...updater.getConfig(),
+      currentVersion: app.getVersion(),
+    };
+  });
+
+  ipcMain.handle('glassshark:updater-save-config', (event, patch) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    if (!patch || typeof patch !== 'object') throw new Error('Invalid config.');
+    return {
+      ...updater.saveConfig(patch),
+      currentVersion: app.getVersion(),
+    };
+  });
+
+  ipcMain.handle('glassshark:updater-check', async (event, payload) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    const overrideRepo = payload && typeof payload.repo === 'string' ? payload.repo : undefined;
+    return updater.checkForUpdates(overrideRepo);
+  });
+
+  ipcMain.handle('glassshark:updater-install', async (event, payload) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    if (!payload || typeof payload !== 'object') throw new Error('Invalid update payload.');
+    const res = await updater.downloadAndInstallUpdate(
+      {
+        downloadUrl: payload.downloadUrl,
+        assetName: payload.assetName,
+        expectedSha256: payload.expectedSha256,
+      },
+      (progress) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('glassshark:updater-progress', progress);
+        }
+      }
+    );
+    if (res.ok) {
+      isQuitting = true;
+      setTimeout(() => app.quit(), 600);
+    }
+    return res;
+  });
 }
 
 // Enforce single desktop instance
@@ -318,18 +415,18 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (!mainWindow.isVisible()) mainWindow.show();
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+    showMainWindowFromTray('show');
   });
 
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
+    updater = createUpdater({
+      app,
+      getCurrentVersion: () => app.getVersion(),
+    });
     registerIpcHandlers();
-    createMainWindow();
     createTray();
+    createMainWindow();
   });
 
   app.on('before-quit', () => {
@@ -337,7 +434,7 @@ if (!gotLock) {
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
+    if (isQuitting && process.platform !== 'darwin') {
       app.quit();
     }
   });

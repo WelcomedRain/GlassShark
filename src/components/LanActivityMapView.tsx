@@ -276,10 +276,10 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
             </button>
           </div>
 
-          <div className="relative flex-1 flex items-center justify-center p-3 min-h-[395px]">
+          <div className="relative flex-1 flex items-center justify-center p-3 min-h-[300px]">
             <svg
               viewBox="0 0 680 420"
-              className="w-full h-full max-h-[420px] select-none"
+              className="w-full h-full max-h-[clamp(260px,48vh,720px)] select-none"
               role="img"
               aria-label="Live LAN hub and spoke network topology map"
             >
@@ -741,7 +741,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                   <span>Live Rate</span>
                 </div>
 
-                <div className="flex-1 overflow-y-auto divide-y divide-slate-200/70 dark:divide-white/[0.06] max-h-[210px]">
+                <div className="flex-1 overflow-y-auto divide-y divide-slate-200/70 dark:divide-white/[0.06] max-h-[clamp(180px,28vh,460px)]">
                   {selectedDevice.activeDestinations.map((dst) => (
                     <div
                       key={dst.id}

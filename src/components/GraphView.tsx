@@ -443,55 +443,67 @@ export const GraphView: React.FC<GraphViewProps> = ({
     </div>
   );
 
-  // Across-the-width 4-metric telemetry bar (center-justified for clean visual balance above the graph)
+  // Across-the-width 4-metric telemetry bar (center-justified & fluidly scaled with window size)
   const telemetryStrip = (
     <div
-      className={`grid grid-cols-2 gap-4 lg:grid-cols-4 ${
+      className={`grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4 ${
         isFocus
-          ? `border-b ${tokens.border} ${isInstrument ? 'py-4' : 'px-5 py-4'} ${
+          ? `border-b ${tokens.border} ${isInstrument ? 'py-3.5' : 'px-4 py-3.5'} ${
               isInstrument ? '' : tokens.surfaceSubtle
             }`
-          : `border-b ${tokens.border} pb-5`
+          : `border-b ${tokens.border} pb-4`
       }`}
     >
-      <div className="flex flex-col items-center text-center">
-        <div className="text-xs text-slate-500 dark:text-slate-400">Inbound Throughput</div>
+      <div className="flex flex-col items-center text-center min-w-0">
+        <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
+          Inbound Throughput
+        </div>
         <div
           className={`mt-1 font-mono font-semibold text-sky-600 tabular-nums dark:text-sky-400 ${
-            isInstrument ? 'text-3xl' : 'text-2xl'
+            isInstrument
+              ? 'text-[clamp(1.2rem,2.1vw,1.9rem)]'
+              : 'text-[clamp(1.1rem,1.8vw,1.6rem)]'
           }`}
         >
           {formatSpeed(currentInBps)}
         </div>
-        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
           Download · All adapters
         </div>
       </div>
 
-      <div className="flex flex-col items-center text-center">
-        <div className="text-xs text-slate-500 dark:text-slate-400">Outbound Throughput</div>
+      <div className="flex flex-col items-center text-center min-w-0">
+        <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
+          Outbound Throughput
+        </div>
         <div
           className={`mt-1 font-mono font-semibold text-amber-600 tabular-nums dark:text-amber-400 ${
-            isInstrument ? 'text-3xl' : 'text-2xl'
+            isInstrument
+              ? 'text-[clamp(1.2rem,2.1vw,1.9rem)]'
+              : 'text-[clamp(1.1rem,1.8vw,1.6rem)]'
           }`}
         >
           {formatSpeed(currentOutBps)}
         </div>
-        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
           Upload · Egress monitor
         </div>
       </div>
 
-      <div className="flex flex-col items-center text-center">
-        <div className="text-xs text-slate-500 dark:text-slate-400">Active Sockets</div>
+      <div className="flex flex-col items-center text-center min-w-0">
+        <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
+          Active Sockets
+        </div>
         <div
           className={`mt-1 font-mono font-semibold tabular-nums ${
-            isInstrument ? 'text-3xl' : 'text-2xl'
+            isInstrument
+              ? 'text-[clamp(1.2rem,2.1vw,1.9rem)]'
+              : 'text-[clamp(1.1rem,1.8vw,1.6rem)]'
           }`}
         >
           {activeConnections}
         </div>
-        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
           {apps.filter((a) => a.firewallState === 'allowed').length} permitted ·{' '}
           {apps.filter((a) => a.firewallState === 'blocked').length} blocked apps
         </div>
@@ -601,7 +613,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
       </div>
 
       {appsExpanded && (
-        <div className="overflow-x-auto">
+        <div className="overflow-auto max-h-[clamp(260px,44vh,820px)]">
           <table className="w-full text-left text-xs">
             <thead>
               <tr className={`border-b ${tokens.border} text-slate-500 dark:text-slate-400`}>
@@ -810,7 +822,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
       {hostsExpanded && (
         <div
           className={`divide-y ${tokens.divider} ${
-            isRailSplit ? 'max-h-[760px]' : 'max-h-[430px]'
+            isRailSplit ? 'max-h-[clamp(360px,68vh,960px)]' : 'max-h-[clamp(260px,44vh,820px)]'
           } overflow-y-auto`}
         >
           {activeHosts.map((item) => {
@@ -1181,13 +1193,13 @@ export const GraphView: React.FC<GraphViewProps> = ({
   // COMMAND RAIL COCKPIT SPLIT (Expanded + Rail Layout)
   if (isRailSplit) {
     return (
-      <div className="space-y-6">
+      <div className="space-y-5">
         {telemetryStrip}
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 items-start">
-          <div className="xl:col-span-8 space-y-6">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
+          <div className="lg:col-span-8 space-y-5 min-w-0">
             <section className={panelFrameClass}>
               {selectorRow}
-              <div className="px-2 py-2">
+              <div className="h-[clamp(210px,34vh,520px)] flex flex-col px-2 py-2">
                 <TrafficGraphCanvas
                   history={history}
                   apps={apps}
@@ -1197,7 +1209,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
                   displayMode={displayMode}
                   focusedAppId={focusedAppId}
                   tokens={tokens}
-                  height={285}
+                  fillHeight
                   selectedMarkerId={activeMarkerKey}
                   onSelectApp={onInspectApp}
                   onSelectAlertMarker={handleSelectAlertMarker}
@@ -1208,7 +1220,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
             {activeAppsPanel}
           </div>
 
-          <div className="xl:col-span-4">{remoteHostsPanel}</div>
+          <div className="lg:col-span-4 min-w-0">{remoteHostsPanel}</div>
         </div>
       </div>
     );
@@ -1216,12 +1228,18 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
   // STANDARD EXPANDED VIEW (Horizon Glass & Instrument Deck)
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {telemetryStrip}
 
       <section className={panelFrameClass}>
         {selectorRow}
-        <div className={isInstrument ? 'py-2' : 'px-2 py-2'}>
+        <div
+          className={`${
+            isInstrument
+              ? 'h-[clamp(220px,36vh,540px)] py-2'
+              : 'h-[clamp(210px,34vh,520px)] px-2 py-2'
+          } flex flex-col`}
+        >
           <TrafficGraphCanvas
             history={history}
             apps={apps}
@@ -1231,7 +1249,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
             displayMode={displayMode}
             focusedAppId={focusedAppId}
             tokens={tokens}
-            height={isInstrument ? 330 : 300}
+            fillHeight
             selectedMarkerId={activeMarkerKey}
             onSelectApp={onInspectApp}
             onSelectAlertMarker={handleSelectAlertMarker}
@@ -1240,9 +1258,9 @@ export const GraphView: React.FC<GraphViewProps> = ({
         {chartAlertDetailPanel}
       </section>
 
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 items-start">
-        <div className="xl:col-span-7">{activeAppsPanel}</div>
-        <div className="xl:col-span-5">{remoteHostsPanel}</div>
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
+        <div className="lg:col-span-7 min-w-0">{activeAppsPanel}</div>
+        <div className="lg:col-span-5 min-w-0">{remoteHostsPanel}</div>
       </div>
     </div>
   );

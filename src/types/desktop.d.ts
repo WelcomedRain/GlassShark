@@ -90,6 +90,55 @@ export interface DesktopFirewallResult {
   lockdownEnabled?: boolean;
 }
 
+export interface UpdaterConfig {
+  repo: string;
+  branch: string;
+  autoCheckOnStartup: boolean;
+  lastCheckedAt: number | null;
+  currentVersion: string;
+}
+
+export interface UpdateReleaseAsset {
+  name: string;
+  size: number;
+  downloadUrl: string;
+  kind: 'exe' | 'zip';
+  expectedSha256: string | null;
+}
+
+export interface UpdateCommitInfo {
+  sha: string;
+  message: string;
+  date: string | null;
+  htmlUrl: string | null;
+}
+
+export interface UpdateCheckResult {
+  ok: boolean;
+  configured: boolean;
+  repo?: string;
+  branch?: string;
+  currentVersion: string;
+  latestVersion?: string;
+  updateAvailable?: boolean;
+  hasRelease?: boolean;
+  publishedAt?: string | null;
+  releaseNotes?: string;
+  releaseUrl?: string | null;
+  asset?: UpdateReleaseAsset | null;
+  latestCommit?: UpdateCommitInfo | null;
+  message?: string;
+  error?: string;
+}
+
+export interface UpdateProgress {
+  phase: 'downloading' | 'installing';
+  percent: number;
+  receivedBytes: number;
+  totalBytes: number;
+  sha256?: string;
+}
+
 export interface GlassSharkDesktopApi {
   isDesktop: boolean;
   isWindows: boolean;
@@ -110,9 +159,21 @@ export interface GlassSharkDesktopApi {
   removeCustomRule: (ruleId: string) => Promise<DesktopFirewallResult>;
   setLockdownMode: (enabled: boolean) => Promise<DesktopFirewallResult>;
   windowMinimize: () => Promise<boolean>;
+  windowHideToTray: () => Promise<boolean>;
   windowToggleFullscreen: () => Promise<boolean>;
   windowRestore: () => Promise<boolean>;
   updateTrayBadge: (unreadAlertsCount: number, isSnoozed: boolean) => Promise<boolean>;
+  getUpdaterConfig: () => Promise<UpdaterConfig>;
+  saveUpdaterConfig: (
+    patch: Partial<Pick<UpdaterConfig, 'repo' | 'branch' | 'autoCheckOnStartup'>>
+  ) => Promise<UpdaterConfig>;
+  checkForUpdates: (repo?: string) => Promise<UpdateCheckResult>;
+  downloadAndInstallUpdate: (payload: {
+    downloadUrl: string;
+    assetName: string;
+    expectedSha256: string | null;
+  }) => Promise<{ ok: boolean; action?: string; sha256?: string; error?: string }>;
+  onUpdateProgress: (callback: (progress: UpdateProgress) => void) => () => void;
   onTrayAction: (callback: (action: string) => void) => () => void;
 }
 

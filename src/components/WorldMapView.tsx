@@ -777,7 +777,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
 
       <div
         className={`flex-1 overflow-y-auto divide-y divide-slate-200/70 dark:divide-white/[0.06] ${
-          isFullScreen ? '' : 'max-h-[450px]'
+          isFullScreen ? '' : 'max-h-[clamp(280px,52vh,760px)]'
         }`}
       >
         {!activeSelectedCountry || activeSelectedCountry.connections.length === 0 ? (

@@ -7,6 +7,7 @@ import {
   BellOff,
   Clock,
   Cpu,
+  Download,
   Globe,
   Layers,
   Maximize2,
@@ -31,6 +32,7 @@ import { PacketInspectorView } from './components/PacketInspectorView';
 import { ResizableDesktopWindow } from './components/ResizableDesktopWindow';
 import { ScannerView } from './components/ScannerView';
 import { ThreatInterventionPopup } from './components/ThreatInterventionPopup';
+import { UpdateModal } from './components/UpdateModal';
 import { UsageView } from './components/UsageView';
 import { WorldMapView } from './components/WorldMapView';
 import { useHardwareMonitor } from './engine/useHardwareMonitor';
@@ -99,11 +101,16 @@ export default function App() {
   );
   const [isMinimized, setIsMinimized] = useState(false);
   const [designModalOpen, setDesignModalOpen] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateBadgeVersion, setUpdateBadgeVersion] = useState<string | null>(null);
   const [snoozeMenuOpen, setSnoozeMenuOpen] = useState(false);
   const snoozeMenuRef = useRef<HTMLDivElement | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [focusedAppId, setFocusedAppId] = useState<string | null>(null);
   const [inspectedAppId, setInspectedAppId] = useState<string | null>(null);
+
+  const isNativeElectron =
+    typeof window !== 'undefined' && Boolean(window.glasssharkDesktop?.isDesktop);
 
   const monitor = useNetworkMonitor();
   useTaskbarAlertBadge(monitor.unreadAlertsCount, monitor.isSnoozed);
@@ -123,6 +130,29 @@ export default function App() {
     );
   }, [monitor.unreadAlertsCount, monitor.isSnoozed]);
 
+  // Background GitHub update check on startup in Electron (when repo configured & auto-check enabled)
+  useEffect(() => {
+    const api = window.glasssharkDesktop;
+    if (!api?.isDesktop) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const cfg = await api.getUpdaterConfig();
+        if (cancelled || !cfg.repo || !cfg.autoCheckOnStartup) return;
+        const res = await api.checkForUpdates();
+        if (!cancelled && res.ok && res.updateAvailable && res.latestVersion) {
+          setUpdateBadgeVersion(res.latestVersion);
+        }
+      } catch {
+        // Silent background check failure
+      }
+    }, 8000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
   // Handle Windows 11 system tray menu commands
   useEffect(() => {
     const api = window.glasssharkDesktop;
@@ -136,6 +166,9 @@ export default function App() {
         setIsMinimized(false);
       } else if (action === 'toggle-pause') {
         monitor.setIsPaused((p) => !p);
+      } else if (action === 'open-updates') {
+        setIsMinimized(false);
+        setUpdateModalOpen(true);
       }
     });
   }, [monitor.setIsPaused, setViewDensity]);
@@ -171,7 +204,9 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (designModalOpen) {
+        if (updateModalOpen) {
+          setUpdateModalOpen(false);
+        } else if (designModalOpen) {
           setDesignModalOpen(false);
         } else if (inspectedAppId) {
           setInspectedAppId(null);
@@ -184,7 +219,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewDensity, designModalOpen, inspectedAppId, monitor]);
+  }, [viewDensity, designModalOpen, updateModalOpen, inspectedAppId, monitor]);
 
   const inspectedApp = inspectedAppId
     ? monitor.apps.find((a) => a.id === inspectedAppId) ?? null
@@ -528,6 +563,30 @@ export default function App() {
 
       <button
         type="button"
+        onClick={() => setUpdateModalOpen(true)}
+        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+          updateBadgeVersion
+            ? 'border-emerald-500/50 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300'
+            : `${tokens.border} hover:bg-slate-100 dark:hover:bg-white/5`
+        }`}
+        title={
+          updateBadgeVersion
+            ? `Update v${updateBadgeVersion} available on GitHub`
+            : 'Check GitHub for GlassShark updates'
+        }
+      >
+        <Download
+          className={`h-3.5 w-3.5 ${
+            updateBadgeVersion ? 'text-emerald-500' : 'text-slate-500 dark:text-slate-400'
+          }`}
+        />
+        <span className="hidden xl:inline">
+          {updateBadgeVersion ? `Update v${updateBadgeVersion}` : 'Updates'}
+        </span>
+      </button>
+
+      <button
+        type="button"
         onClick={() => setDesignModalOpen(true)}
         className={`inline-flex items-center gap-1.5 rounded-md border ${tokens.border} px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors hover:bg-slate-100 dark:hover:bg-white/5`}
         title="Switch layout design and color theme"
@@ -853,15 +912,23 @@ export default function App() {
       >
         <div
           className={`transition-colors duration-200 ${tokens.pageBg} ${
-            expandedFullscreen ? 'min-h-screen' : 'flex-1 min-h-0 overflow-y-auto'
+            expandedFullscreen && !isNativeElectron
+              ? 'min-h-screen'
+              : 'flex-1 min-h-0 overflow-y-auto'
           }`}
         >
           {/* LAYOUT 2: COMMAND RAIL (Left Vertical Glass Rail + Cockpit Main) */}
           {designLayout === 'rail' ? (
-            <div className={`flex ${expandedFullscreen ? 'min-h-screen' : 'min-h-full'}`}>
+            <div
+              className={`flex ${
+                expandedFullscreen && !isNativeElectron ? 'min-h-screen' : 'min-h-full'
+              }`}
+            >
               <aside
                 className={`hidden md:flex md:w-56 md:flex-col shrink-0 border-r ${
-                  expandedFullscreen ? 'md:fixed md:inset-y-0' : 'sticky top-0 self-start h-full'
+                  expandedFullscreen && !isNativeElectron
+                    ? 'md:fixed md:inset-y-0'
+                    : 'sticky top-0 self-start h-full'
                 } ${tokens.railBg}`}
               >
             <div className={`flex h-14 items-center px-5 border-b ${tokens.border}`}>
@@ -934,10 +1001,12 @@ export default function App() {
           </aside>
 
           <div
-            className={`flex flex-1 flex-col min-w-0 ${expandedFullscreen ? 'md:pl-56' : ''}`}
+            className={`flex flex-1 flex-col min-w-0 ${
+              expandedFullscreen && !isNativeElectron ? 'md:pl-56' : ''
+            }`}
           >
             <header className={`sticky top-0 z-30 border-b ${tokens.headerBg}`}>
-              <div className="flex h-14 items-center justify-between gap-4 px-4 sm:px-6">
+              <div className="flex h-14 w-full items-center justify-between gap-4 px-4 sm:px-6">
                 <div className="flex items-center gap-3 min-w-0">
                   <button
                     type="button"
@@ -953,16 +1022,20 @@ export default function App() {
               </div>
             </header>
 
-            <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6">
+            <main className="w-full flex-1 px-4 py-5 sm:px-6">
               {mainViewContent}
             </main>
           </div>
         </div>
       ) : designLayout === 'instrument' ? (
         /* LAYOUT 3: INSTRUMENT DECK (Top-Center Pill Deck between Title & View Selectors + Open Hairline Canvas) */
-        <div className={`flex flex-col ${expandedFullscreen ? 'min-h-screen' : 'min-h-full'}`}>
+        <div
+          className={`flex flex-col ${
+            expandedFullscreen && !isNativeElectron ? 'min-h-screen' : 'min-h-full'
+          }`}
+        >
           <header className={`sticky top-0 z-30 border-b ${tokens.headerBg}`}>
-            <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+            <div className="flex h-16 w-full items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
               <div className="flex items-center gap-3 shrink-0">
                 <button
                   type="button"
@@ -1020,15 +1093,19 @@ export default function App() {
             </div>
           </header>
 
-          <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-8">
+          <main className="w-full flex-1 px-4 py-5 sm:px-6 lg:px-8">
             {mainViewContent}
           </main>
         </div>
       ) : (
         /* LAYOUT 1: HORIZON GLASS (Classic GlassWire Horizontal Top Tab Bar) */
-        <div className={`flex flex-col ${expandedFullscreen ? 'min-h-screen' : 'min-h-full'}`}>
+        <div
+          className={`flex flex-col ${
+            expandedFullscreen && !isNativeElectron ? 'min-h-screen' : 'min-h-full'
+          }`}
+        >
           <header className={`sticky top-0 z-30 border-b ${tokens.headerBg}`}>
-            <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-6 px-4 sm:px-6 lg:px-8">
+            <div className="flex h-14 w-full items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
               <div className="flex items-center gap-3 shrink-0">
                 <button
                   type="button"
@@ -1087,7 +1164,7 @@ export default function App() {
             </div>
           </header>
 
-          <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          <main className="w-full flex-1 px-4 py-5 sm:px-6 lg:px-8">
             {mainViewContent}
           </main>
         </div>
@@ -1120,6 +1197,14 @@ export default function App() {
         onSelectLayout={setDesignLayout}
         onSelectTheme={setDesignTheme}
         onClose={() => setDesignModalOpen(false)}
+      />
+
+      <UpdateModal
+        open={updateModalOpen}
+        onClose={() => setUpdateModalOpen(false)}
+        onUpdateAvailabilityChange={(available, latestVersion) => {
+          setUpdateBadgeVersion(available && latestVersion ? latestVersion : null);
+        }}
       />
 
       <ThreatInterventionPopup
