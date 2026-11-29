@@ -9,12 +9,11 @@ import {
   Pause,
   Play,
   ShieldAlert,
-  Wifi,
-  WifiOff,
 } from 'lucide-react';
 import { FirewallMode, TrafficPoint } from '../types/network';
 import { ThemeTokens, ViewDensityMode } from '../types/theme';
 import { formatSpeed } from '../utils/format';
+import { LanOffIcon, LanOnIcon } from './LanPauseIcons';
 
 interface CompactTrafficBarProps {
   history: TrafficPoint[];
@@ -227,12 +226,12 @@ export const CompactTrafficBar: React.FC<CompactTrafficBarProps> = ({
               >
                 {isLockdown ? (
                   <>
-                    <Wifi className="h-3.5 w-3.5" />
+                    <LanOnIcon className="h-3.5 w-3.5" />
                     Resume Internet
                   </>
                 ) : (
                   <>
-                    <WifiOff className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                    <LanOffIcon className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
                     Pause Internet
                   </>
                 )}

@@ -20,8 +20,6 @@ import {
   Radar,
   Settings,
   Shield,
-  Wifi,
-  WifiOff,
   X,
   Zap,
 } from 'lucide-react';
@@ -32,6 +30,7 @@ import { DesignGalleryModal } from './components/DesignGalleryModal';
 import { FirewallView } from './components/FirewallView';
 import { GraphView } from './components/GraphView';
 import { HardwareView } from './components/HardwareView';
+import { LanOffIcon, LanOnIcon } from './components/LanPauseIcons';
 import { PacketInspectorView } from './components/PacketInspectorView';
 import { ResizableDesktopWindow } from './components/ResizableDesktopWindow';
 import { ScannerView } from './components/ScannerView';
@@ -708,12 +707,12 @@ export default function App() {
       >
         {isLockdown ? (
           <>
-            <Wifi className="h-3.5 w-3.5" />
+            <LanOnIcon className="h-3.5 w-3.5" />
             Resume Internet
           </>
         ) : (
           <>
-            <WifiOff className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+            <LanOffIcon className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
             Pause Internet
           </>
         )}
@@ -772,7 +771,7 @@ export default function App() {
       {isLockdown && (
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/35 bg-amber-500/[0.08] px-4 py-2.5 text-xs">
           <div className="flex items-center gap-2.5">
-            <WifiOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <LanOffIcon className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <div>
               <span className="font-semibold text-amber-900 dark:text-amber-200">
                 Internet paused on this PC
@@ -787,7 +786,7 @@ export default function App() {
             onClick={handleToggleLockdown}
             className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white whitespace-nowrap hover:bg-emerald-500"
           >
-            <Wifi className="h-3.5 w-3.5" />
+            <LanOnIcon className="h-3.5 w-3.5" />
             Resume Internet
           </button>
         </div>

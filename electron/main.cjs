@@ -704,11 +704,12 @@ function registerIpcHandlers() {
           if (tray && !tray.isDestroyed()) {
             tray.destroy();
           }
+          app.releaseSingleInstanceLock();
         } catch {
-          // ignore tray cleanup failure
+          // ignore cleanup failure
         }
         app.exit(0);
-      }, 350);
+      }, 650);
     }
     return res;
   });

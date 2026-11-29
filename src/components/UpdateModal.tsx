@@ -37,7 +37,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const [repo, setRepo] = useState('');
   const [branch, setBranch] = useState('main');
   const [autoCheckOnStartup, setAutoCheckOnStartup] = useState(true);
-  const [currentVersion, setCurrentVersion] = useState('1.0.0');
+  const [currentVersion, setCurrentVersion] = useState('1.0.5');
+  const [installDir, setInstallDir] = useState('');
+  const [lastUpdateLog, setLastUpdateLog] = useState('');
+  const [showUpdateLog, setShowUpdateLog] = useState(false);
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
@@ -57,7 +60,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           setRepo(cfg.repo || '');
           setBranch(cfg.branch || 'main');
           setAutoCheckOnStartup(cfg.autoCheckOnStartup);
-          setCurrentVersion(cfg.currentVersion || '1.0.0');
+          setCurrentVersion(cfg.currentVersion || '1.0.5');
+          setInstallDir(cfg.installDir || '');
+          setLastUpdateLog(cfg.lastUpdateLog || '');
         })
         .catch(() => {});
     } else {
@@ -430,23 +435,43 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             </div>
           )}
 
-          {/* Concise Setup Summary */}
-          <div className="border-t border-slate-200 pt-4 text-[11px] leading-relaxed text-slate-500 dark:border-white/10 dark:text-slate-400 space-y-1.5">
+          {/* Concise Setup Summary & Install Path */}
+          <div className="border-t border-slate-200 pt-4 text-[11px] leading-relaxed text-slate-500 dark:border-white/10 dark:text-slate-400 space-y-2">
+            {installDir && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200/80 bg-slate-50/70 px-3 py-2 dark:border-white/10 dark:bg-white/[0.02]">
+                <div className="min-w-0">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">
+                    Active Install Folder:{' '}
+                  </span>
+                  <span className="font-mono break-all text-slate-600 dark:text-slate-400">
+                    {installDir}
+                  </span>
+                </div>
+                {lastUpdateLog && (
+                  <button
+                    type="button"
+                    onClick={() => setShowUpdateLog((v) => !v)}
+                    className="shrink-0 font-medium text-sky-600 hover:underline dark:text-sky-400"
+                  >
+                    {showUpdateLog ? 'Hide last update log' : 'View last update log'}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {showUpdateLog && lastUpdateLog && (
+              <pre className="max-h-36 overflow-auto rounded-md border border-slate-200/80 bg-white p-2.5 font-mono text-[10px] leading-relaxed text-slate-700 dark:border-white/10 dark:bg-slate-950/70 dark:text-slate-300">
+                {lastUpdateLog}
+              </pre>
+            )}
+
             <div className="font-semibold text-slate-700 dark:text-slate-200">
               How Automatic GitHub Updates Work
             </div>
             <p>
-              1. Export or push GlassShark to your GitHub repository (it includes a built-in{' '}
-              <span className="font-mono">.github/workflows/release-windows.yml</span> builder).
-            </p>
-            <p>
-              2. Whenever you publish a new version (bump <span className="font-mono">version</span>{' '}
-              in <span className="font-mono">package.json</span> and push a tag like{' '}
-              <span className="font-mono">v1.0.1</span>, or run the workflow from GitHub&apos;s Actions tab),
-              GitHub automatically builds the Windows package and SHA-256 checksums.
-            </p>
-            <p>
-              3. GlassShark checks your repository on startup and updates itself in place with one click—no manual ZIP download or rebuild needed.
+              GlassShark updates your exact active install folder in place from your GitHub Release{' '}
+              <span className="font-mono">.zip</span> package (works in any custom folder), verifies the
+              SHA-256 checksum, and automatically restarts GlassShark once replacement finishes.
             </p>
           </div>
         </div>

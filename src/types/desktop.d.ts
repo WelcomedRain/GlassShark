@@ -114,6 +114,8 @@ export interface UpdaterConfig {
   autoCheckOnStartup: boolean;
   lastCheckedAt: number | null;
   currentVersion: string;
+  installDir?: string;
+  lastUpdateLog?: string;
 }
 
 export interface UpdateReleaseAsset {
