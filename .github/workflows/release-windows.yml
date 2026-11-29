@@ -17,6 +17,11 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      WIN_CSC_LINK: ''
+      ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,9 +30,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
+          cache: 'npm'
 
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Determine release tag
         id: meta
@@ -45,7 +51,7 @@ jobs:
       - name: Build Electron web bundle and Windows packages
         run: |
           node electron/build-web.cjs
-          npx electron-builder --win nsis zip --x64
+          npx electron-builder --win zip nsis --x64 --publish never
 
       - name: Generate SHA256SUMS.txt
         shell: pwsh

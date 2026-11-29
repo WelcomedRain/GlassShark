@@ -22,6 +22,8 @@ import {
 } from '../types/network';
 import {
   buildWindowsRuleId,
+  getWindowsAppKey,
+  isWindowsCoreSystemBinary,
   mergeWindowsLanNeighbors,
   mergeWindowsNetworkSnapshot,
 } from './windowsLiveAdapter';
@@ -31,6 +33,7 @@ const ALERTS_STORAGE_KEY = 'glassshark_alerts_v1';
 const ALERT_RETENTION_KEY = 'glassshark_alert_retention_days';
 const SNOOZE_STORAGE_KEY = 'glassshark_snooze_until_v1';
 const THREAT_POLICY_KEY = 'glassshark_threat_policy_v1';
+const SEEN_WIN_APPS_KEY = 'glassshark_seen_win_apps_v1';
 const MAX_HISTORY_POINTS = 300; // 5 minutes of 1-second ticks
 const MAX_CAPTURED_FRAMES = 140;
 const MAX_DNS_RECORDS = 80;
@@ -88,13 +91,49 @@ function pruneAlertsByRetention(
   return list.filter((a) => a.timestamp >= cutoff);
 }
 
+function deduplicateRoutineAlerts(list: SecurityAlert[]): SecurityAlert[] {
+  const seenFirstActivity = new Set<string>();
+  return list.filter((alert) => {
+    if (alert.type !== 'First Network Activity') return true;
+    const key = (alert.appId || alert.title || '').toLowerCase();
+    if (!key) return true;
+    if (seenFirstActivity.has(key)) return false;
+    seenFirstActivity.add(key);
+    return true;
+  });
+}
+
+function loadSeenWindowsApps(): Set<string> {
+  try {
+    const raw = localStorage.getItem(SEEN_WIN_APPS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return new Set(parsed.filter((item): item is string => typeof item === 'string'));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return new Set<string>();
+}
+
+function persistSeenWindowsApps(set: Set<string>): void {
+  try {
+    const capped = Array.from(set).slice(-600);
+    localStorage.setItem(SEEN_WIN_APPS_KEY, JSON.stringify(capped));
+  } catch {
+    // ignore
+  }
+}
+
 function loadPersistedAlerts(retentionDays: AlertRetentionDays): SecurityAlert[] {
   try {
     const raw = localStorage.getItem(ALERTS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as SecurityAlert[];
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return pruneAlertsByRetention(parsed, retentionDays);
+        return deduplicateRoutineAlerts(pruneAlertsByRetention(parsed, retentionDays));
       }
     }
   } catch {
@@ -629,6 +668,7 @@ export function useNetworkMonitor() {
   const dnsRef = useRef(dnsQueries);
   const winPollBusyRef = useRef(false);
   const winFirstPollDoneRef = useRef(false);
+  const seenWinAppsRef = useRef<Set<string>>(loadSeenWindowsApps());
 
   useEffect(() => {
     appsRef.current = apps;
@@ -772,10 +812,38 @@ export function useNetworkMonitor() {
           perAppOut[a.id] = a.outBps;
         }
 
-        // After initial baseline poll, surface real First Network Activity, Tier 1 threats, and new LAN devices
-        if (winFirstPollDoneRef.current) {
+        // Seed seen-apps set on first poll so baseline processes do not fire "first network activity"
+        if (!winFirstPollDoneRef.current) {
+          for (const app of merged.apps) {
+            seenWinAppsRef.current.add(getWindowsAppKey(app.path, app.binaryName));
+          }
+          persistSeenWindowsApps(seenWinAppsRef.current);
+          winFirstPollDoneRef.current = true;
+        } else {
           const policy = threatPolicyRef.current;
-          for (const app of merged.newApps.slice(0, 3)) {
+          let seenSetChanged = false;
+          const genuinelyNewApps = merged.newApps.filter((app) => {
+            const key = getWindowsAppKey(app.path, app.binaryName);
+            const alreadySeen = seenWinAppsRef.current.has(key);
+            if (!alreadySeen) {
+              seenWinAppsRef.current.add(key);
+              seenSetChanged = true;
+            }
+            if (alreadySeen) return false;
+            // Suppress routine "first network activity" alerts for built-in Windows core services unless suspicious
+            if (
+              app.riskLevel !== 'suspicious' &&
+              isWindowsCoreSystemBinary(app.binaryName, app.path)
+            ) {
+              return false;
+            }
+            return true;
+          });
+          if (seenSetChanged) {
+            persistSeenWindowsApps(seenWinAppsRef.current);
+          }
+
+          for (const app of genuinelyNewApps.slice(0, 3)) {
             const leadHost = app.hosts[0];
             const isTier1 = app.riskLevel === 'suspicious';
             const alertId = `win-al-${now}-${app.id}`;
@@ -828,7 +896,7 @@ export function useNetworkMonitor() {
               protocol: leadHost?.protocol,
               acknowledged: false,
             };
-            setAlerts((prev) => [newAlert, ...prev].slice(0, 200));
+            setAlerts((prev) => deduplicateRoutineAlerts([newAlert, ...prev]).slice(0, 200));
 
             if (isTier1 && policy.showThreatPopups && !isSnoozedRef.current) {
               setThreatPopups((prev) =>
@@ -885,8 +953,6 @@ export function useNetworkMonitor() {
               ].slice(0, 200)
             );
           }
-        } else {
-          winFirstPollDoneRef.current = true;
         }
 
         const markers = pendingMarkersRef.current.splice(0, pendingMarkersRef.current.length);

@@ -127,6 +127,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const [hostsExpanded, setHostsExpanded] = useState(viewDensity === 'expanded');
   const [explainedAppId, setExplainedAppId] = useState<string | null>(null);
   const [selectedChartMarker, setSelectedChartMarker] = useState<TrafficEventMarker | null>(null);
+  const [showFlaggedPanel, setShowFlaggedPanel] = useState(false);
 
   useEffect(() => {
     if (viewDensity === 'focus') {
@@ -142,6 +143,32 @@ export const GraphView: React.FC<GraphViewProps> = ({
     () => apps.find((a) => a.id === focusedAppId) ?? null,
     [apps, focusedAppId]
   );
+
+  const flaggedApps = useMemo(() => {
+    return apps
+      .filter(
+        (a) =>
+          (a.riskLevel === 'suspicious' || a.riskLevel === 'elevated') &&
+          a.firewallState === 'allowed'
+      )
+      .sort((a, b) => {
+        if (a.riskLevel !== b.riskLevel) {
+          return a.riskLevel === 'suspicious' ? -1 : 1;
+        }
+        return b.inBps + b.outBps - (a.inBps + a.outBps);
+      });
+  }, [apps]);
+
+  const suspiciousCount = useMemo(
+    () => flaggedApps.filter((a) => a.riskLevel === 'suspicious').length,
+    [flaggedApps]
+  );
+
+  useEffect(() => {
+    if (flaggedApps.length === 0 && showFlaggedPanel) {
+      setShowFlaggedPanel(false);
+    }
+  }, [flaggedApps.length, showFlaggedPanel]);
 
   const sortedApps = useMemo(() => {
     const q = appFilter.trim().toLowerCase();
@@ -509,46 +536,184 @@ export const GraphView: React.FC<GraphViewProps> = ({
         </div>
       </div>
 
-      <div className="flex flex-col items-center justify-between text-center">
-        <div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">Active Suspicious</div>
-          <div className="mt-1 flex items-baseline justify-center gap-2.5">
-            <span
-              className={`font-mono font-semibold tabular-nums ${
-                isInstrument ? 'text-3xl' : 'text-2xl'
-              } ${
-                activeThreatCount > 0
-                  ? 'text-red-600 dark:text-red-400'
-                  : 'text-emerald-600 dark:text-emerald-400'
-              }`}
-            >
-              {activeThreatCount}
-            </span>
-            {activeThreatCount > 0 ? (
+      <div className="flex flex-col items-center justify-between text-center min-w-0">
+        <div className="min-w-0 max-w-full">
+          <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+            {suspiciousCount > 0 ? 'Active Suspicious' : 'Flagged Processes'}
+          </div>
+          <div className="mt-1 flex flex-wrap items-baseline justify-center gap-2">
+            {flaggedApps.length > 0 ? (
               <button
                 type="button"
-                onClick={onBlockAllSuspicious}
-                className="text-xs font-medium text-red-600 underline underline-offset-4 hover:text-red-500 dark:text-red-400 whitespace-nowrap"
+                onClick={() => setShowFlaggedPanel((v) => !v)}
+                className={`inline-flex items-baseline gap-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-red-500/10 ${
+                  suspiciousCount > 0
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-amber-600 dark:text-amber-400'
+                }`}
+                title="Click to see which processes are flagged"
               >
-                Block all flagged
+                <span
+                  className={`font-mono font-semibold tabular-nums ${
+                    isInstrument
+                      ? 'text-[clamp(1.2rem,2.1vw,1.9rem)]'
+                      : 'text-[clamp(1.1rem,1.8vw,1.6rem)]'
+                  }`}
+                >
+                  {flaggedApps.length}
+                </span>
+                <span className="text-xs font-medium underline underline-offset-4 whitespace-nowrap">
+                  {showFlaggedPanel ? 'Hide flagged' : 'View flagged'}
+                </span>
               </button>
             ) : (
-              <span className="text-xs text-emerald-600 dark:text-emerald-400">
-                No active threats
-              </span>
+              <>
+                <span
+                  className={`font-mono font-semibold tabular-nums text-emerald-600 dark:text-emerald-400 ${
+                    isInstrument
+                      ? 'text-[clamp(1.2rem,2.1vw,1.9rem)]'
+                      : 'text-[clamp(1.1rem,1.8vw,1.6rem)]'
+                  }`}
+                >
+                  0
+                </span>
+                <span className="text-xs text-emerald-600 dark:text-emerald-400">
+                  No active threats
+                </span>
+              </>
             )}
           </div>
         </div>
-        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-          {firewallMode === 'block-all'
-            ? 'Lockdown: All traffic halted'
-            : firewallMode === 'ask-to-connect'
-              ? 'Mode: Ask to Connect'
-              : 'Mode: Click to Block'}
+        <div
+          className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate max-w-full"
+          title={flaggedApps.map((a) => `${a.name} (${a.binaryName})`).join(', ')}
+        >
+          {flaggedApps.length > 0
+            ? flaggedApps
+                .slice(0, 2)
+                .map((a) => a.binaryName)
+                .join(', ') + (flaggedApps.length > 2 ? ` +${flaggedApps.length - 2}` : '')
+            : firewallMode === 'block-all'
+              ? 'Lockdown: All traffic halted'
+              : firewallMode === 'ask-to-connect'
+                ? 'Mode: Ask to Connect'
+                : 'Mode: Click to Block'}
         </div>
       </div>
     </div>
   );
+
+  const flaggedInspectorBar =
+    showFlaggedPanel && flaggedApps.length > 0 ? (
+      <section
+        className={`rounded-lg border border-amber-500/35 bg-amber-50/70 px-4 py-3 text-xs dark:border-amber-500/30 dark:bg-amber-950/20 ${
+          isFocus ? 'mx-3 my-2 shrink-0' : ''
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/20 pb-2">
+          <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-slate-100">
+            <ShieldAlert className="h-4 w-4 text-red-500 shrink-0" />
+            <span>
+              {flaggedApps.length} Flagged Active Process{flaggedApps.length === 1 ? '' : 'es'}
+            </span>
+            <span className="font-normal text-slate-500 dark:text-slate-400">
+              ({suspiciousCount} suspicious · {flaggedApps.length - suspiciousCount} unsigned / unverified)
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {!isFocus && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAppsExpanded(true);
+                  setOnlyRisky(true);
+                }}
+                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-white/15 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-white/10"
+              >
+                Filter Apps Table
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onBlockAllSuspicious}
+              className="inline-flex items-center gap-1 rounded-md bg-red-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-red-500"
+            >
+              <ShieldBan className="h-3 w-3" />
+              Block All Flagged
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFlaggedPanel(false)}
+              className="rounded p-1 text-slate-500 hover:bg-black/5 dark:text-slate-400 dark:hover:bg-white/10"
+              aria-label="Close flagged processes panel"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-2.5 divide-y divide-amber-500/15 max-h-48 overflow-y-auto">
+          {flaggedApps.map((app) => {
+            const isSuspicious = app.riskLevel === 'suspicious';
+            const leadHost = app.hosts[0];
+            return (
+              <div
+                key={app.id}
+                className="flex flex-wrap items-center justify-between gap-2.5 py-2 first:pt-0 last:pb-0"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`font-semibold ${
+                        isSuspicious
+                          ? 'text-red-700 dark:text-red-400'
+                          : 'text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {isSuspicious ? 'Suspicious' : 'Unsigned'}
+                    </span>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {app.name}
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      ({app.binaryName})
+                    </span>
+                    {leadHost && (
+                      <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        → {leadHost.hostname}:{leadHost.port}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                    {app.riskReason ||
+                      (isSuspicious
+                        ? 'Flagged for unusual destination port or untrusted executable path.'
+                        : 'Executable is not Authenticode-signed by a verified publisher.')}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onInspectApp(app.id)}
+                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-white/15 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-white/10"
+                  >
+                    Inspect
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleAppBlock(app.id)}
+                    className="rounded-md bg-red-600/90 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-red-500"
+                  >
+                    Block
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    ) : null;
 
   // Active Applications Box (individually collapsible)
   const activeAppsPanel = (
@@ -1169,6 +1334,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
       <section className={`flex h-full min-h-0 w-full flex-col overflow-hidden ${tokens.surface}`}>
         {selectorRow}
         <div className="shrink-0">{telemetryStrip}</div>
+        {flaggedInspectorBar}
         <div className="flex-1 min-h-[200px] flex flex-col px-2 pt-2 pb-1 overflow-hidden">
           <TrafficGraphCanvas
             history={history}
@@ -1195,6 +1361,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     return (
       <div className="space-y-5">
         {telemetryStrip}
+        {flaggedInspectorBar}
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
           <div className="lg:col-span-8 space-y-5 min-w-0">
             <section className={panelFrameClass}>
@@ -1230,6 +1397,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
   return (
     <div className="space-y-5">
       {telemetryStrip}
+      {flaggedInspectorBar}
 
       <section className={panelFrameClass}>
         {selectorRow}

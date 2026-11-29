@@ -140,11 +140,58 @@ function isRiskyExecutablePath(exePath: string): boolean {
   );
 }
 
+const PROTECTED_WINDOWS_SYSTEM_BINARIES = new Set([
+  'msmpeng.exe',
+  'svchost.exe',
+  'system',
+  'system.exe',
+  'ntoskrnl.exe',
+  'lsass.exe',
+  'services.exe',
+  'wininit.exe',
+  'csrss.exe',
+  'smss.exe',
+  'searchhost.exe',
+  'searchindexer.exe',
+  'smartscreen.exe',
+  'backgroundtaskhost.exe',
+  'runtimebroker.exe',
+  'sihost.exe',
+  'tiworker.exe',
+  'trustedinstaller.exe',
+  'wuauclt.exe',
+  'usocoreworker.exe',
+  'mousocoreworker.exe',
+  'spoolsv.exe',
+  'dashost.exe',
+  'dllhost.exe',
+  'wmiprvse.exe',
+]);
+
+export function isWindowsCoreSystemBinary(binaryName: string, exePath?: string): boolean {
+  const bin = String(binaryName || '').trim().toLowerCase();
+  if (PROTECTED_WINDOWS_SYSTEM_BINARIES.has(bin)) return true;
+  const p = String(exePath || '').trim().toLowerCase();
+  return p.startsWith('c:\\windows\\') || p.includes('\\windows defender\\');
+}
+
+export function getWindowsAppKey(exePath: string | undefined, binaryName: string): string {
+  const cleanedPath = String(exePath || '').trim();
+  if (
+    cleanedPath &&
+    cleanedPath.includes('\\') &&
+    !cleanedPath.toLowerCase().includes('(protected system process)')
+  ) {
+    return cleanedPath.toLowerCase();
+  }
+  const cleanBin = String(binaryName || 'unknown.exe').trim().toLowerCase();
+  return cleanBin.endsWith('.exe') || cleanBin === 'system' ? cleanBin : `${cleanBin}.exe`;
+}
+
 export function buildWindowsRuleId(app: Pick<NetworkApp, 'binaryName' | 'path'>): string {
   const base = (app.binaryName || 'app').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 28);
-  const hash = hashString((app.path || app.binaryName || '').toLowerCase())
-    .toString(36)
-    .slice(0, 8);
+  const canonical = getWindowsAppKey(app.path, app.binaryName);
+  const hash = hashString(canonical).toString(36).slice(0, 8);
   return `${base}_${hash}`;
 }
 
@@ -192,10 +239,10 @@ export function mergeWindowsNetworkSnapshot(
       .map((r) => r.name.toLowerCase())
   );
 
-  // Index previous apps by normalized path or binary name
+  // Index previous apps by canonical executable key (handles protected system processes cleanly)
   const prevAppMap = new Map<string, NetworkApp>();
   for (const app of prevApps) {
-    const key = (app.path || app.binaryName || app.id).toLowerCase();
+    const key = getWindowsAppKey(app.path, app.binaryName);
     prevAppMap.set(key, app);
   }
 
@@ -204,7 +251,7 @@ export function mergeWindowsNetworkSnapshot(
     procByPid.set(p.pid, p);
   }
 
-  // Group live sockets by process executable key
+  // Group live sockets by canonical process executable key
   const grouped = new Map<
     string,
     {
@@ -225,7 +272,12 @@ export function mergeWindowsNetworkSnapshot(
       cpuSec: 0,
       ramMB: 0,
     };
-    const key = (proc.path || `${proc.name}.exe`).toLowerCase();
+    const rawBin = proc.path
+      ? proc.path.split('\\').pop() || `${proc.name}.exe`
+      : proc.name.toLowerCase().endsWith('.exe')
+        ? proc.name
+        : `${proc.name}.exe`;
+    const key = getWindowsAppKey(proc.path, rawBin);
     const existing = grouped.get(key);
     if (existing) {
       existing.conns.push(c);
@@ -247,13 +299,16 @@ export function mergeWindowsNetworkSnapshot(
     const prev = prevAppMap.get(key);
     const binaryName = proc.path
       ? proc.path.split('\\').pop() || `${proc.name}.exe`
-      : proc.name.endsWith('.exe')
+      : proc.name.toLowerCase().endsWith('.exe')
         ? proc.name
         : `${proc.name}.exe`;
     const displayName =
       proc.description && proc.description.length > 2 && proc.description.length < 44
         ? proc.description
         : proc.name;
+    const isCoreSystem = isWindowsCoreSystemBinary(binaryName, proc.path);
+    const isSelfApp = binaryName.toLowerCase() === 'glassshark.exe';
+    const effectiveSigned = Boolean(proc.signed || isCoreSystem || isSelfApp);
     const ruleId = buildWindowsRuleId({ binaryName, path: proc.path });
     const blockedByWinFw =
       activeBlockedRuleNames.has(`glassshark_${ruleId}_app_out`.toLowerCase()) ||
@@ -312,12 +367,12 @@ export function mergeWindowsNetworkSnapshot(
 
     let riskLevel: RiskLevel = 'safe';
     let riskReason: string | undefined;
-    if ((!proc.signed && riskyPath) || hasSuspiciousPort) {
+    if ((!effectiveSigned && riskyPath) || hasSuspiciousPort) {
       riskLevel = 'suspicious';
       riskReason = hasSuspiciousPort
         ? 'Connected to a high-risk remote port commonly associated with C2 or mining relays.'
         : 'Unsigned executable running from a temporary or Downloads folder opened an active socket.';
-    } else if (!proc.signed && proc.path && !proc.path.toLowerCase().includes('\\windows\\')) {
+    } else if (!effectiveSigned && proc.path && !isCoreSystem && !isSelfApp) {
       riskLevel = 'elevated';
       riskReason = 'Executable is not Authenticode-signed by a verified publisher.';
     }
@@ -328,8 +383,11 @@ export function mergeWindowsNetworkSnapshot(
       name: displayName,
       binaryName,
       path: proc.path || `${binaryName} (Protected System Process)`,
-      publisher: proc.publisher || proc.company || 'Unknown Publisher',
-      signed: proc.signed,
+      publisher:
+        proc.publisher ||
+        proc.company ||
+        (isCoreSystem ? 'Microsoft Windows' : isSelfApp ? 'GlassShark Local Build' : 'Unknown Publisher'),
+      signed: effectiveSigned,
       sha256: prev?.sha256 || `win-pid-${proc.pid}`,
       category: classifyAppCategory(displayName, proc.path),
       pid: proc.pid,
@@ -391,7 +449,7 @@ export function mergeWindowsNetworkSnapshot(
 
   // Keep recently seen or blocked apps visible with 0 live rate so users can still unblock/inspect them
   for (const prev of prevApps) {
-    const key = (prev.path || prev.binaryName || prev.id).toLowerCase();
+    const key = getWindowsAppKey(prev.path, prev.binaryName);
     if (!seenKeys.has(key)) {
       if (prev.firewallState === 'blocked' || now - prev.lastSeen < 10 * 60_000) {
         nextApps.push({
