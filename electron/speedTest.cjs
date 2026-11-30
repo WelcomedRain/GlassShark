@@ -1,22 +1,66 @@
 'use strict';
 
 const https = require('https');
+const tls = require('tls');
 const crypto = require('crypto');
 const { performance } = require('perf_hooks');
 
 const SPEED_HOST = 'speed.cloudflare.com';
 const PING_PROBES = 10;
-const DOWNLOAD_DURATION_MS = 7500;
-const UPLOAD_DURATION_MS = 7000;
-const DOWNLOAD_STREAMS = 4;
-const UPLOAD_STREAMS = 3;
+const DOWNLOAD_DURATION_MS = 8000;
+const UPLOAD_DURATION_MS = 8000;
 const SAMPLE_INTERVAL_MS = 120;
-const RAMP_UP_DISCARD_MS = 1200;
+const RAMP_UP_DISCARD_MS = 1400;
 
-// Pre-allocated 64KB chunk of incompressible pseudo-random bytes for realistic upload testing
-const UPLOAD_CHUNK = crypto.randomBytes(64 * 1024);
+const MODE_CONFIG = {
+  multi: {
+    downloadStreams: 8,
+    uploadStreams: 6,
+    initialDownBytes: 25_000_000,
+    steadyDownBytes: 50_000_000,
+    uploadPostBytes: 25 * 1024 * 1024, // 25 MB continuous streaming POST per stream
+  },
+  single: {
+    downloadStreams: 1,
+    uploadStreams: 1,
+    initialDownBytes: 25_000_000,
+    steadyDownBytes: 50_000_000,
+    uploadPostBytes: 25 * 1024 * 1024, // 25 MB continuous streaming POST
+  },
+};
+
+// Pre-allocated 128 KB chunk of incompressible pseudo-random bytes for realistic gigabit+ upload streaming
+const UPLOAD_CHUNK = crypto.randomBytes(128 * 1024);
 
 let activeRun = null;
+
+function normalizeMode(raw) {
+  return raw === 'single' ? 'single' : 'multi';
+}
+
+function createHighThroughputAgent(maxSockets) {
+  const agent = new https.Agent({
+    keepAlive: true,
+    keepAliveMsecs: 15000,
+    maxSockets,
+    maxFreeSockets: maxSockets,
+  });
+  const origCreateConnection = agent.createConnection.bind(agent);
+  agent.createConnection = (options, cb) => {
+    const socket = origCreateConnection(
+      {
+        ...options,
+        highWaterMark: 512 * 1024,
+      },
+      cb
+    );
+    if (socket && typeof socket.setNoDelay === 'function') {
+      socket.setNoDelay(true);
+    }
+    return socket;
+  };
+  return agent;
+}
 
 function round1(n) {
   return Math.round(n * 10) / 10;
@@ -53,7 +97,7 @@ function fetchJson(hostname, pathName, timeoutMs, signal) {
         method: 'GET',
         timeout: timeoutMs,
         headers: {
-          'User-Agent': 'GlassShark-SpeedTest/1.0',
+          'User-Agent': 'GlassShark-SpeedTest/1.1',
           'Cache-Control': 'no-store',
         },
       },
@@ -106,7 +150,7 @@ function singlePingProbe(agent, signal, timeoutMs = 2500) {
         agent,
         timeout: timeoutMs,
         headers: {
-          'User-Agent': 'GlassShark-SpeedTest/1.0',
+          'User-Agent': 'GlassShark-SpeedTest/1.1',
           'Cache-Control': 'no-store',
         },
       },
@@ -163,7 +207,7 @@ async function fetchConnectionMeta(signal) {
   }
 }
 
-async function runPingPhase(signal, onProgress) {
+async function runPingPhase(signal, mode, onProgress) {
   const agent = new https.Agent({ keepAlive: true, maxSockets: 2 });
   const rtts = [];
   let failures = 0;
@@ -189,6 +233,7 @@ async function runPingPhase(signal, onProgress) {
       const currentJitter = rtts.length >= 2 ? round1(computeJitter(rtts)) : 0;
       onProgress({
         phase: 'ping',
+        mode,
         progressPct: Math.round(((i + 1) / PING_PROBES) * 14),
         liveMbps: 0,
         pingMs: currentPing,
@@ -212,8 +257,9 @@ async function runPingPhase(signal, onProgress) {
   };
 }
 
-async function runDownloadPhase(signal, onSample) {
-  const agent = new https.Agent({ keepAlive: true, maxSockets: DOWNLOAD_STREAMS + 2 });
+async function runDownloadPhase(signal, mode, onSample) {
+  const cfg = MODE_CONFIG[mode];
+  const agent = createHighThroughputAgent(cfg.downloadStreams + 2);
   const pingAgent = new https.Agent({ keepAlive: true, maxSockets: 2 });
   const activeRequests = new Set();
   const samples = [];
@@ -263,23 +309,25 @@ async function runDownloadPhase(signal, onSample) {
 
   const spawnStream = (streamIdx) =>
     new Promise((resolve) => {
+      let wave = 0;
       const nextChunk = () => {
         if (signal.aborted || performance.now() >= endTime) {
           resolve();
           return;
         }
-        // Progressive chunk size: first wave 10MB, subsequent waves 25MB to saturate gigabit+ links
-        const chunkBytes = totalBytes > 8 * 1024 * 1024 ? 25_000_000 : 10_000_000;
+        wave++;
+        // Large continuous payloads avoid HTTP round-trip stalls on gigabit+ lines while cleanly aborting at endTime on slower lines
+        const chunkBytes = wave === 1 ? cfg.initialDownBytes : cfg.steadyDownBytes;
         const req = https.request(
           {
             hostname: SPEED_HOST,
             port: 443,
-            path: `/__down?bytes=${chunkBytes}&s=${streamIdx}&r=${Math.floor(Math.random() * 1e9)}`,
+            path: `/__down?bytes=${chunkBytes}&s=${streamIdx}&w=${wave}&r=${Math.floor(Math.random() * 1e9)}`,
             method: 'GET',
             agent,
-            timeout: 8000,
+            timeout: 10000,
             headers: {
-              'User-Agent': 'GlassShark-SpeedTest/1.0',
+              'User-Agent': 'GlassShark-SpeedTest/1.1',
               'Cache-Control': 'no-store',
             },
           },
@@ -332,7 +380,7 @@ async function runDownloadPhase(signal, onSample) {
 
     const instantMbps = (deltaBytes * 8) / (dtSec * 1_000_000);
     emaMbps = emaMbps === 0 ? instantMbps : emaMbps * 0.6 + instantMbps * 0.4;
-    if (elapsedMs >= 600 && emaMbps > peakMbps) {
+    if (elapsedMs >= 800 && emaMbps > peakMbps) {
       peakMbps = emaMbps;
     }
 
@@ -346,6 +394,7 @@ async function runDownloadPhase(signal, onSample) {
     const frac = Math.min(1, elapsedMs / DOWNLOAD_DURATION_MS);
     onSample({
       phase: 'download',
+      mode,
       progressPct: Math.round(14 + frac * 43),
       liveMbps: round1(emaMbps),
       downloadMbps: round1(emaMbps),
@@ -366,7 +415,7 @@ async function runDownloadPhase(signal, onSample) {
   }, SAMPLE_INTERVAL_MS);
 
   try {
-    await Promise.all(Array.from({ length: DOWNLOAD_STREAMS }, (_, i) => spawnStream(i)));
+    await Promise.all(Array.from({ length: cfg.downloadStreams }, (_, i) => spawnStream(i)));
   } finally {
     loadedPingStopped = true;
     clearInterval(ticker);
@@ -392,8 +441,9 @@ async function runDownloadPhase(signal, onSample) {
   };
 }
 
-async function runUploadPhase(signal, onSample) {
-  const agent = new https.Agent({ keepAlive: true, maxSockets: UPLOAD_STREAMS + 2 });
+async function runUploadPhase(signal, mode, onSample) {
+  const cfg = MODE_CONFIG[mode];
+  const agent = createHighThroughputAgent(cfg.uploadStreams + 2);
   const pingAgent = new https.Agent({ keepAlive: true, maxSockets: 2 });
   const activeRequests = new Set();
   const samples = [];
@@ -441,27 +491,29 @@ async function runUploadPhase(signal, onSample) {
     }
   })();
 
+  const chunksPerPost = Math.max(16, Math.round(cfg.uploadPostBytes / UPLOAD_CHUNK.length));
+  const contentLength = chunksPerPost * UPLOAD_CHUNK.length;
+
   const spawnUploadStream = (streamIdx) =>
     new Promise((resolve) => {
+      let wave = 0;
       const nextUpload = () => {
         if (signal.aborted || performance.now() >= endTime) {
           resolve();
           return;
         }
-        // 4MB payload per POST, pumped in 64KB chunks with real backpressure so bytesSent reflects actual wire speed
-        const chunksPerPost = 64; // 64 * 64KB = 4MB
-        const contentLength = chunksPerPost * UPLOAD_CHUNK.length;
+        wave++;
 
         const req = https.request(
           {
             hostname: SPEED_HOST,
             port: 443,
-            path: `/__up?s=${streamIdx}&r=${Math.floor(Math.random() * 1e9)}`,
+            path: `/__up?s=${streamIdx}&w=${wave}&r=${Math.floor(Math.random() * 1e9)}`,
             method: 'POST',
             agent,
-            timeout: 8000,
+            timeout: 12000,
             headers: {
-              'User-Agent': 'GlassShark-SpeedTest/1.0',
+              'User-Agent': 'GlassShark-SpeedTest/1.1',
               'Content-Type': 'application/octet-stream',
               'Content-Length': contentLength,
             },
@@ -542,7 +594,7 @@ async function runUploadPhase(signal, onSample) {
 
     const instantMbps = (deltaBytes * 8) / (dtSec * 1_000_000);
     emaMbps = emaMbps === 0 ? instantMbps : emaMbps * 0.6 + instantMbps * 0.4;
-    if (elapsedMs >= 600 && emaMbps > peakMbps) {
+    if (elapsedMs >= 800 && emaMbps > peakMbps) {
       peakMbps = emaMbps;
     }
 
@@ -556,6 +608,7 @@ async function runUploadPhase(signal, onSample) {
     const frac = Math.min(1, elapsedMs / UPLOAD_DURATION_MS);
     onSample({
       phase: 'upload',
+      mode,
       progressPct: Math.round(57 + frac * 41),
       liveMbps: round1(emaMbps),
       uploadMbps: round1(emaMbps),
@@ -576,7 +629,7 @@ async function runUploadPhase(signal, onSample) {
   }, SAMPLE_INTERVAL_MS);
 
   try {
-    await Promise.all(Array.from({ length: UPLOAD_STREAMS }, (_, i) => spawnUploadStream(i)));
+    await Promise.all(Array.from({ length: cfg.uploadStreams }, (_, i) => spawnUploadStream(i)));
   } finally {
     loadedPingStopped = true;
     clearInterval(ticker);
@@ -611,7 +664,8 @@ function cancelSpeedTest() {
   return false;
 }
 
-async function runSpeedTest(emitProgress) {
+async function runSpeedTest(emitProgress, options = {}) {
+  const mode = normalizeMode(options && options.mode);
   if (activeRun) {
     activeRun.abort();
   }
@@ -632,6 +686,7 @@ async function runSpeedTest(emitProgress) {
   try {
     safeEmit({
       phase: 'connecting',
+      mode,
       progressPct: 2,
       liveMbps: 0,
     });
@@ -639,16 +694,17 @@ async function runSpeedTest(emitProgress) {
     const meta = await fetchConnectionMeta(signal);
     safeEmit({
       phase: 'ping',
+      mode,
       progressPct: 5,
       liveMbps: 0,
       meta,
     });
 
-    const pingRes = await runPingPhase(signal, (p) => {
+    const pingRes = await runPingPhase(signal, mode, (p) => {
       safeEmit({ ...p, meta });
     });
 
-    const downRes = await runDownloadPhase(signal, (p) => {
+    const downRes = await runDownloadPhase(signal, mode, (p) => {
       safeEmit({
         ...p,
         meta,
@@ -657,7 +713,7 @@ async function runSpeedTest(emitProgress) {
       });
     });
 
-    const upRes = await runUploadPhase(signal, (p) => {
+    const upRes = await runUploadPhase(signal, mode, (p) => {
       safeEmit({
         ...p,
         meta,
@@ -673,6 +729,7 @@ async function runSpeedTest(emitProgress) {
       ok: true,
       id: `st-${Date.now()}`,
       timestamp: Date.now(),
+      mode,
       meta,
       pingMs: pingRes.pingMs,
       minPingMs: pingRes.minPingMs,
@@ -693,6 +750,7 @@ async function runSpeedTest(emitProgress) {
 
     safeEmit({
       phase: 'complete',
+      mode,
       progressPct: 100,
       liveMbps: result.downloadMbps,
       meta,

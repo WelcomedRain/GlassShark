@@ -7,6 +7,8 @@ export type SpeedTestPhase =
   | 'complete'
   | 'error';
 
+export type SpeedTestMode = 'multi' | 'single';
+
 export interface SpeedTestMeta {
   clientIp: string;
   isp: string;
@@ -26,6 +28,7 @@ export interface SpeedTestSample {
 
 export interface SpeedTestProgress {
   phase: SpeedTestPhase;
+  mode?: SpeedTestMode;
   progressPct: number;
   liveMbps: number;
   meta?: SpeedTestMeta;
@@ -43,6 +46,7 @@ export interface SpeedTestProgress {
 export interface SpeedTestRecord {
   id: string;
   timestamp: number;
+  mode?: SpeedTestMode;
   meta: SpeedTestMeta;
   localLinkLabel?: string;
   pingMs: number;
@@ -219,12 +223,14 @@ function computeJitter(values: number[]): number {
  */
 export async function runBrowserSpeedTest(
   signal: AbortSignal,
-  onProgress: (p: SpeedTestProgress) => void
+  onProgress: (p: SpeedTestProgress) => void,
+  mode: SpeedTestMode = 'multi'
 ): Promise<SpeedTestRunResult> {
   const BASE = 'https://speed.cloudflare.com';
+  const testMode: SpeedTestMode = mode === 'single' ? 'single' : 'multi';
 
   try {
-    onProgress({ phase: 'connecting', progressPct: 2, liveMbps: 0 });
+    onProgress({ phase: 'connecting', mode: testMode, progressPct: 2, liveMbps: 0 });
 
     let meta: SpeedTestMeta = {
       clientIp: '',
@@ -259,7 +265,7 @@ export async function runBrowserSpeedTest(
       if (signal.aborted) throw err;
     }
 
-    onProgress({ phase: 'ping', progressPct: 5, liveMbps: 0, meta });
+    onProgress({ phase: 'ping', mode: testMode, progressPct: 5, liveMbps: 0, meta });
 
     // Ping phase (warmup + 8 probes)
     const pingRtts: number[] = [];
@@ -287,6 +293,7 @@ export async function runBrowserSpeedTest(
       }
       onProgress({
         phase: 'ping',
+        mode: testMode,
         progressPct: Math.round(5 + ((i + 1) / totalProbes) * 10),
         liveMbps: 0,
         meta,
@@ -307,8 +314,10 @@ export async function runBrowserSpeedTest(
     const jitterMs = round1(computeJitter(pingRtts));
     const packetLossPct = round1((pingFails / totalProbes) * 100);
 
-    // Download phase (3 concurrent streams for 6.5s)
-    const downDurationMs = 6500;
+    // Download phase (6 concurrent streams in multi mode, 1 in single mode)
+    const downStreamCount = testMode === 'single' ? 1 : 6;
+    const downDurationMs = 7500;
+    const downRampMs = 1200;
     const downStart = performance.now();
     const downEnd = downStart + downDurationMs;
     const downSamples: SpeedTestSample[] = [];
@@ -333,7 +342,7 @@ export async function runBrowserSpeedTest(
       downLastBytes = downBytes;
       downLastTick = now;
 
-      if (!downRampDone && elapsed >= 1000) {
+      if (!downRampDone && elapsed >= downRampMs) {
         downRampBytes = downBytes;
         downRampDone = true;
       }
@@ -350,6 +359,7 @@ export async function runBrowserSpeedTest(
       downSamples.push(sample);
       onProgress({
         phase: 'download',
+        mode: testMode,
         progressPct: Math.round(15 + Math.min(1, elapsed / downDurationMs) * 42),
         liveMbps: round1(downEma),
         meta,
@@ -369,7 +379,7 @@ export async function runBrowserSpeedTest(
     const runDownStream = async (idx: number) => {
       while (!signal.aborted && !downCtrl.signal.aborted && performance.now() < downEnd) {
         try {
-          const chunkSize = downBytes > 6_000_000 ? 15_000_000 : 5_000_000;
+          const chunkSize = downBytes > 10_000_000 ? 25_000_000 : 8_000_000;
           const res = await fetch(
             `${BASE}/__down?bytes=${chunkSize}&s=${idx}&r=${Math.random()}`,
             { cache: 'no-store', signal: downCtrl.signal }
@@ -414,7 +424,8 @@ export async function runBrowserSpeedTest(
     };
 
     try {
-      await Promise.all([runDownStream(0), runDownStream(1), runDownStream(2), runDownLoadedPing()]);
+      const downWorkers = Array.from({ length: downStreamCount }, (_, i) => runDownStream(i));
+      await Promise.all([...downWorkers, runDownLoadedPing()]);
     } finally {
       window.clearInterval(downTicker);
       signal.removeEventListener('abort', relayAbort);
@@ -423,14 +434,16 @@ export async function runBrowserSpeedTest(
     if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
 
     const downElapsed = Math.max(250, performance.now() - downStart);
-    const downSteadyMs = downRampDone ? Math.max(500, downElapsed - 1000) : downElapsed;
+    const downSteadyMs = downRampDone ? Math.max(500, downElapsed - downRampMs) : downElapsed;
     const downSteadyBytes = downRampDone ? Math.max(0, downBytes - downRampBytes) : downBytes;
     const downloadMbps = round1((downSteadyBytes * 8) / ((downSteadyMs / 1000) * 1_000_000) || downEma);
     const downloadPeakMbps = round1(Math.max(downPeak, downloadMbps));
     const loadedDownloadPingMs = loadedDownPings.length ? round1(median(loadedDownPings)) : pingMs;
 
-    // Upload phase (2 concurrent POST streams with progressive chunks for 6s)
-    const upDurationMs = 6000;
+    // Upload phase (4 concurrent streams in multi mode, 1 in single mode)
+    const upStreamCount = testMode === 'single' ? 1 : 4;
+    const upDurationMs = 7500;
+    const upRampMs = 1200;
     const upStart = performance.now();
     const upEnd = upStart + upDurationMs;
     const upSamples: SpeedTestSample[] = [];
@@ -443,8 +456,9 @@ export async function runBrowserSpeedTest(
     let upEma = 0;
     let upPeak = 0;
 
-    // Pre-allocate 1MB payload (crypto.getRandomValues caps at 64KB per call)
-    const uploadBuf = new Uint8Array(1024 * 1024);
+    // Pre-allocate upload payload (4 MB for multi-stream, 2 MB for single-stream)
+    const uploadSize = testMode === 'single' ? 2 * 1024 * 1024 : 4 * 1024 * 1024;
+    const uploadBuf = new Uint8Array(uploadSize);
     for (let offset = 0; offset < uploadBuf.length; offset += 65536) {
       crypto.getRandomValues(uploadBuf.subarray(offset, offset + 65536));
     }
@@ -461,7 +475,7 @@ export async function runBrowserSpeedTest(
       upLastBytes = upBytes;
       upLastTick = now;
 
-      if (!upRampDone && elapsed >= 1000) {
+      if (!upRampDone && elapsed >= upRampMs) {
         upRampBytes = upBytes;
         upRampDone = true;
       }
@@ -478,6 +492,7 @@ export async function runBrowserSpeedTest(
       upSamples.push(sample);
       onProgress({
         phase: 'upload',
+        mode: testMode,
         progressPct: Math.round(57 + Math.min(1, elapsed / upDurationMs) * 41),
         liveMbps: round1(upEma),
         meta,
@@ -533,7 +548,8 @@ export async function runBrowserSpeedTest(
     };
 
     try {
-      await Promise.all([runUpStream(0), runUpStream(1), runUpLoadedPing()]);
+      const upWorkers = Array.from({ length: upStreamCount }, (_, i) => runUpStream(i));
+      await Promise.all([...upWorkers, runUpLoadedPing()]);
     } finally {
       window.clearInterval(upTicker);
       signal.removeEventListener('abort', relayUpAbort);
@@ -542,7 +558,7 @@ export async function runBrowserSpeedTest(
     if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
 
     const upElapsed = Math.max(250, performance.now() - upStart);
-    const upSteadyMs = upRampDone ? Math.max(500, upElapsed - 1000) : upElapsed;
+    const upSteadyMs = upRampDone ? Math.max(500, upElapsed - upRampMs) : upElapsed;
     const upSteadyBytes = upRampDone ? Math.max(0, upBytes - upRampBytes) : upBytes;
     const uploadMbps = round1((upSteadyBytes * 8) / ((upSteadyMs / 1000) * 1_000_000) || upEma);
     const uploadPeakMbps = round1(Math.max(upPeak, uploadMbps));
@@ -552,6 +568,7 @@ export async function runBrowserSpeedTest(
       ok: true,
       id: `st-${Date.now()}`,
       timestamp: Date.now(),
+      mode: testMode,
       meta,
       pingMs,
       minPingMs,
@@ -572,6 +589,7 @@ export async function runBrowserSpeedTest(
 
     onProgress({
       phase: 'complete',
+      mode: testMode,
       progressPct: 100,
       liveMbps: downloadMbps,
       meta,

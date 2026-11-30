@@ -553,13 +553,17 @@ function registerIpcHandlers() {
     return bridge.scanLanNeighbors();
   });
 
-  ipcMain.handle('glassshark:speedtest-start', async (event) => {
+  ipcMain.handle('glassshark:speedtest-start', async (event, payload) => {
     if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
-    return speedTest.runSpeedTest((progress) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('glassshark:speedtest-progress', progress);
-      }
-    });
+    const mode = payload && payload.mode === 'single' ? 'single' : 'multi';
+    return speedTest.runSpeedTest(
+      (progress) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('glassshark:speedtest-progress', progress);
+        }
+      },
+      { mode }
+    );
   });
 
   ipcMain.handle('glassshark:speedtest-cancel', (event) => {

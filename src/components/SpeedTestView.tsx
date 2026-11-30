@@ -13,6 +13,8 @@ import {
   Globe,
   HardDriveDownload,
   History,
+  Info,
+  Layers,
   Play,
   RotateCcw,
   Server,
@@ -29,6 +31,7 @@ import {
   maskIpAddress,
   runBrowserSpeedTest,
   SpeedTestMeta,
+  SpeedTestMode,
   SpeedTestPhase,
   SpeedTestProgress,
   SpeedTestRecord,
@@ -44,6 +47,7 @@ interface SpeedTestViewProps {
 }
 
 const HISTORY_STORAGE_KEY = 'glassshark_speedtest_history_v1';
+const MODE_STORAGE_KEY = 'glassshark_speedtest_mode_v1';
 const MAX_HISTORY_ITEMS = 40;
 
 // Non-linear scale anchors across the 270-degree dial (-135deg to +135deg)
@@ -123,6 +127,15 @@ function saveHistory(records: SpeedTestRecord[]) {
   }
 }
 
+function loadSavedMode(): SpeedTestMode {
+  try {
+    const raw = localStorage.getItem(MODE_STORAGE_KEY);
+    return raw === 'single' ? 'single' : 'multi';
+  } catch {
+    return 'multi';
+  }
+}
+
 function formatRunDate(ts: number): string {
   const d = new Date(ts);
   return d.toLocaleString([], {
@@ -145,6 +158,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
 }) => {
   const [history, setHistory] = useState<SpeedTestRecord[]>(() => loadHistory());
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
+  const [testMode, setTestMode] = useState<SpeedTestMode>(() => loadSavedMode());
   const [phase, setPhase] = useState<SpeedTestPhase>('idle');
   const [progressPct, setProgressPct] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -282,6 +296,16 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     };
   }, []);
 
+  const handleSelectMode = (next: SpeedTestMode) => {
+    if (isRunning) return;
+    setTestMode(next);
+    try {
+      localStorage.setItem(MODE_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const handleStartTest = async () => {
     if (isRunning) return;
     setErrorMessage(null);
@@ -303,11 +327,11 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     const api = window.glasssharkDesktop;
     let res;
     if (api?.isDesktop && typeof api.runSpeedTest === 'function') {
-      res = await api.runSpeedTest();
+      res = await api.runSpeedTest(testMode);
     } else {
       const controller = new AbortController();
       browserAbortRef.current = controller;
-      res = await runBrowserSpeedTest(controller.signal, applyProgress);
+      res = await runBrowserSpeedTest(controller.signal, applyProgress, testMode);
       browserAbortRef.current = null;
     }
 
@@ -315,6 +339,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
       const record: SpeedTestRecord = {
         id: res.id || `st-${Date.now()}`,
         timestamp: res.timestamp || Date.now(),
+        mode: res.mode ?? testMode,
         meta: res.meta ||
           liveMeta || {
             clientIp: '',
@@ -395,6 +420,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     if (!history.length) return;
     const headers = [
       'Timestamp',
+      'Mode',
       'Local Link',
       'ISP',
       'Edge Server',
@@ -414,6 +440,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     const rows = history.map((r) =>
       [
         new Date(r.timestamp).toISOString(),
+        r.mode === 'single' ? 'Single-Stream' : 'Multi-Stream',
         r.localLinkLabel || 'Local Network',
         r.meta.isp,
         formatColoName(r.meta.serverColo),
@@ -503,21 +530,33 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
   const arcGradientId = isUploadPhase ? 'speedArcUpload' : 'speedArcDownload';
   const formattedCenterSpeed = formatSpeedValue(displayMbps);
 
+  const displayedMode: SpeedTestMode = isRunning
+    ? testMode
+    : inspectedRecord?.mode ?? testMode;
+
+  const multiStreamSpec = isWindowsDesktop
+    ? '8 down / 6 up parallel streams'
+    : '6 down / 4 up parallel streams';
+
   const phaseHeadline =
     phase === 'connecting'
       ? 'Connecting to nearest edge server'
       : phase === 'ping'
         ? 'Measuring idle ping and jitter'
         : phase === 'download'
-          ? 'Measuring multi-stream download'
+          ? testMode === 'single'
+            ? 'Measuring single-stream download'
+            : 'Measuring multi-stream download'
           : phase === 'upload'
-            ? 'Measuring multi-stream upload'
+            ? testMode === 'single'
+              ? 'Measuring single-stream upload'
+              : 'Measuring multi-stream upload'
             : phase === 'error'
               ? 'Test interrupted'
               : inspectedRecord
                 ? selectedRecordId && history[0]?.id !== selectedRecordId
-                  ? `Saved test · ${formatRunDate(inspectedRecord.timestamp)}`
-                  : `Completed · ${formatRunDate(inspectedRecord.timestamp)}`
+                  ? `Saved ${displayedMode === 'single' ? 'single-stream' : 'multi-stream'} test · ${formatRunDate(inspectedRecord.timestamp)}`
+                  : `Completed (${displayedMode === 'single' ? 'Single-Stream' : 'Multi-Stream'}) · ${formatRunDate(inspectedRecord.timestamp)}`
                 : 'Ready to measure your connection';
 
   // Build SVG paths for the live/recorded waveform chart
@@ -669,7 +708,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
         <div>
           <h2 className="text-lg font-semibold tracking-tight">Internet Speed Test</h2>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Multi-stream throughput, idle latency, jitter, and loaded bufferbloat via Cloudflare Global Edge
+            Throughput, idle latency, jitter, and loaded bufferbloat via Cloudflare Global Edge
             {isWindowsDesktop ? ' · Native Desktop Engine' : ' · Live Browser Engine'}
           </p>
         </div>
@@ -706,6 +745,67 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
               </>
             )}
           </button>
+        </div>
+      </div>
+
+      {/* Stream Mode Selector & Live Explanation Strip */}
+      <div
+        className={`flex flex-col gap-3 rounded-xl border px-4 py-3 lg:flex-row lg:items-center lg:gap-5 ${tokens.surface}`}
+      >
+        <div className="flex items-center gap-3 shrink-0">
+          <div
+            role="radiogroup"
+            aria-label="Speed test stream mode"
+            className={`inline-flex items-center rounded-lg p-1 ${tokens.segmentedBg}`}
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={testMode === 'multi'}
+              disabled={isRunning}
+              onClick={() => handleSelectMode('multi')}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                testMode === 'multi'
+                  ? tokens.segmentedActive
+                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              } ${isRunning ? 'cursor-not-allowed opacity-60' : ''}`}
+            >
+              Multi-Stream
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={testMode === 'single'}
+              disabled={isRunning}
+              onClick={() => handleSelectMode('single')}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                testMode === 'single'
+                  ? tokens.segmentedActive
+                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              } ${isRunning ? 'cursor-not-allowed opacity-60' : ''}`}
+            >
+              Single-Stream
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-start gap-2.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300 lg:border-l lg:border-slate-200/80 lg:pl-5 dark:lg:border-white/[0.08]">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-500" />
+          {testMode === 'multi' ? (
+            <p>
+              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                Line Capacity ({multiStreamSpec}):
+              </span>{' '}
+              Opens parallel continuous HTTPS transfers and excludes TCP warm-up to fully saturate your connection. Shows the maximum total speed your PC, router, and ISP line can deliver across simultaneous downloads and uploads.
+            </p>
+          ) : (
+            <p>
+              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                Real-World Transfer (1 down / 1 up stream):
+              </span>{' '}
+              Uses a single continuous HTTPS connection end-to-end. Shows what a single file download, cloud backup, or video stream actually achieves—and exposes latency limits or per-connection ISP throttling.
+            </p>
+          )}
         </div>
       </div>
 
@@ -1141,6 +1241,18 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
 
               <div className="flex items-center justify-between gap-3 py-2.5">
                 <dt className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
+                  <Layers className="h-3.5 w-3.5 shrink-0" />
+                  Test Mode
+                </dt>
+                <dd className="font-medium text-right">
+                  {displayedMode === 'single'
+                    ? 'Single-Stream (1 down / 1 up)'
+                    : `Multi-Stream (${isWindowsDesktop ? '8 down / 6 up' : '6 down / 4 up'})`}
+                </dd>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 py-2.5">
+                <dt className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
                   {localLinkLabel.startsWith('Wi-Fi') ? (
                     <Wifi className="h-3.5 w-3.5 shrink-0" />
                   ) : (
@@ -1289,7 +1401,11 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
             {shownDownload !== null
               ? `${(shownDownload / 8).toFixed(1)} MB/s sustained`
-              : '4 parallel HTTPS streams'}
+              : testMode === 'single'
+                ? '1 continuous HTTPS stream'
+                : isWindowsDesktop
+                  ? '8 parallel HTTPS streams'
+                  : '6 parallel HTTPS streams'}
           </div>
         </div>
 
@@ -1313,7 +1429,11 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
             {shownUpload !== null
               ? `${(shownUpload / 8).toFixed(1)} MB/s sustained`
-              : '3 parallel upload streams'}
+              : testMode === 'single'
+                ? '1 continuous upload stream'
+                : isWindowsDesktop
+                  ? '6 parallel upload streams'
+                  : '4 parallel upload streams'}
           </div>
         </div>
 
@@ -1451,7 +1571,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                             ? 'bg-sky-500/12 ring-1 ring-sky-500/40'
                             : 'hover:bg-slate-200/50 dark:hover:bg-white/[0.04]'
                         }`}
-                        title={`${formatRunDate(run.timestamp)} · Down ${run.downloadMbps} Mbps · Up ${run.uploadMbps} Mbps · Ping ${run.pingMs} ms`}
+                        title={`${formatRunDate(run.timestamp)} · ${run.mode === 'single' ? 'Single-Stream' : 'Multi-Stream'} · Down ${run.downloadMbps} Mbps · Up ${run.uploadMbps} Mbps · Ping ${run.pingMs} ms`}
                       >
                         <div className="flex h-24 w-full items-end justify-center gap-1">
                           <div
@@ -1479,6 +1599,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                 <thead>
                   <tr className={`border-b text-[11px] font-medium text-slate-500 dark:text-slate-400 ${tokens.border}`}>
                     <th className="py-2 pr-3">Date &amp; Time</th>
+                    <th className="py-2 px-3">Mode</th>
                     <th className="py-2 px-3">Interface</th>
                     <th className="py-2 px-3">Edge Server</th>
                     <th className="py-2 px-3 text-right">Download</th>
@@ -1507,6 +1628,9 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                       >
                         <td className="py-2.5 pr-3 font-mono tabular-nums whitespace-nowrap">
                           {formatRunDate(run.timestamp)}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          {run.mode === 'single' ? 'Single' : 'Multi'}
                         </td>
                         <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
                           {run.localLinkLabel || 'Local Network'}

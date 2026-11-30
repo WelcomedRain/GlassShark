@@ -79,7 +79,8 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
     return () => ipcRenderer.removeListener('glassshark:tray-action', listener);
   },
 
-  runSpeedTest: () => ipcRenderer.invoke('glassshark:speedtest-start'),
+  runSpeedTest: (mode) =>
+    ipcRenderer.invoke('glassshark:speedtest-start', { mode: mode === 'single' ? 'single' : 'multi' }),
   cancelSpeedTest: () => ipcRenderer.invoke('glassshark:speedtest-cancel'),
   onSpeedTestProgress: (callback) => {
     if (typeof callback !== 'function') return () => {};

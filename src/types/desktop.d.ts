@@ -1,4 +1,8 @@
-import type { SpeedTestProgress, SpeedTestRunResult } from '../engine/speedTestEngine';
+import type {
+  SpeedTestMode,
+  SpeedTestProgress,
+  SpeedTestRunResult,
+} from '../engine/speedTestEngine';
 
 export interface WindowsBridgeConnection {
   pid: number;
@@ -286,7 +290,7 @@ export interface GlassSharkDesktopApi {
   onUpdateProgress: (callback: (progress: UpdateProgress) => void) => () => void;
   onUpdateStatus?: (callback: (status: UpdateStatusEvent) => void) => () => void;
   onTrayAction: (callback: (action: string) => void) => () => void;
-  runSpeedTest: () => Promise<SpeedTestRunResult>;
+  runSpeedTest: (mode?: SpeedTestMode) => Promise<SpeedTestRunResult>;
   cancelSpeedTest: () => Promise<boolean>;
   onSpeedTestProgress: (callback: (progress: SpeedTestProgress) => void) => () => void;
   eeroGetStatus: () => Promise<EeroStatus>;
