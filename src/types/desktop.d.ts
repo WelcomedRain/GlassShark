@@ -159,6 +159,78 @@ export interface UpdateProgress {
   sha256?: string;
 }
 
+export interface EeroStatus {
+  connected: boolean;
+  pendingVerification: boolean;
+  identifier: string;
+  networkName: string;
+  lastSyncedAt: number | null;
+  eeroNodesCount: number;
+  deviceCount: number;
+  encryptionAvailable: boolean;
+}
+
+export interface EeroNodeInfo {
+  id: string;
+  location: string;
+  model: string;
+  isGateway: boolean;
+  ip: string;
+  mac: string;
+  status: string;
+  connectedClientsCount: number;
+  wired: boolean;
+}
+
+export interface EeroDeviceInfo {
+  mac: string;
+  ip: string;
+  nickname: string;
+  hostname: string;
+  displayName: string;
+  manufacturer: string;
+  deviceType:
+    | 'Router'
+    | 'Workstation'
+    | 'Laptop'
+    | 'Phone'
+    | 'NAS'
+    | 'Media'
+    | 'IoT'
+    | 'Printer'
+    | 'Unknown';
+  rawDeviceType?: string;
+  connected: boolean;
+  wireless: boolean;
+  connectionType: 'Ethernet' | 'Wi-Fi 6E' | 'Wi-Fi 6' | 'Wi-Fi 5' | 'Wi-Fi';
+  wifiBand?: '6 GHz' | '5 GHz' | '2.4 GHz';
+  signalDbm?: number;
+  scoreBars?: number;
+  eeroNodeName?: string;
+  isGuest: boolean;
+  isPrivate: boolean;
+  paused: boolean;
+  downMbps?: number;
+  upMbps?: number;
+  rxBitrate?: string;
+  txBitrate?: string;
+  lastActive?: string;
+}
+
+export interface EeroSyncResult {
+  ok: boolean;
+  verified?: boolean;
+  sessionExpired?: boolean;
+  networkName?: string;
+  wanIp?: string;
+  syncedAt?: number;
+  eeroNodes?: EeroNodeInfo[];
+  devices?: EeroDeviceInfo[];
+  status?: EeroStatus;
+  message?: string;
+  error?: string;
+}
+
 export interface GlassSharkDesktopApi {
   isDesktop: boolean;
   isWindows: boolean;
@@ -199,6 +271,11 @@ export interface GlassSharkDesktopApi {
   runSpeedTest: () => Promise<SpeedTestRunResult>;
   cancelSpeedTest: () => Promise<boolean>;
   onSpeedTestProgress: (callback: (progress: SpeedTestProgress) => void) => () => void;
+  eeroGetStatus: () => Promise<EeroStatus>;
+  eeroStartLogin: (identifier: string) => Promise<EeroSyncResult>;
+  eeroVerifyLogin: (code: string) => Promise<EeroSyncResult>;
+  eeroSyncDevices: () => Promise<EeroSyncResult>;
+  eeroDisconnect: () => Promise<{ ok: boolean; status?: EeroStatus }>;
 }
 
 declare global {

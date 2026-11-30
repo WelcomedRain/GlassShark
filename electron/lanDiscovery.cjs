@@ -725,9 +725,14 @@ const FINGERPRINT_PORTS = [
   { port: 3389, label: 'Windows RDP' },
   { port: 548, label: 'Apple AFP' },
   { port: 5000, label: 'NAS / Web' },
+  { port: 5900, label: 'VNC' },
+  { port: 23, label: 'Telnet' },
+  { port: 21, label: 'FTP' },
   { port: 22, label: 'SSH' },
   { port: 80, label: 'HTTP' },
+  { port: 8080, label: 'HTTP-Alt' },
   { port: 443, label: 'HTTPS' },
+  { port: 8443, label: 'HTTPS-Alt' },
 ];
 
 function checkTcpPort(ip, port, timeoutMs = 260) {
@@ -871,7 +876,7 @@ async function runDeepLanDiscovery() {
       ssdpManufacturer,
       ssdpModel,
       netbiosName,
-      openServices: Array.from(openServices).slice(0, 6),
+      openServices: Array.from(openServices).slice(0, 12),
       discoverySources,
     };
   });

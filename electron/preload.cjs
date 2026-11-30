@@ -80,4 +80,12 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
     ipcRenderer.on('glassshark:speedtest-progress', listener);
     return () => ipcRenderer.removeListener('glassshark:speedtest-progress', listener);
   },
+
+  eeroGetStatus: () => ipcRenderer.invoke('glassshark:eero-status'),
+  eeroStartLogin: (identifier) =>
+    ipcRenderer.invoke('glassshark:eero-login-start', { identifier }),
+  eeroVerifyLogin: (code) =>
+    ipcRenderer.invoke('glassshark:eero-login-verify', { code }),
+  eeroSyncDevices: () => ipcRenderer.invoke('glassshark:eero-sync'),
+  eeroDisconnect: () => ipcRenderer.invoke('glassshark:eero-disconnect'),
 });

@@ -20,12 +20,14 @@ import {
   TrafficEventMarker,
   TrafficPoint,
 } from '../types/network';
+import type { EeroNodeInfo, EeroStatus, EeroSyncResult } from '../types/desktop';
 import {
   buildWindowsRuleId,
   getDeviceMetaKey,
   getTrustedAppKey,
   getWindowsAppKey,
   isWindowsCoreSystemBinary,
+  mergeEeroDevicesIntoLan,
   mergeWindowsLanNeighbors,
   mergeWindowsNetworkSnapshot,
   PersistedDeviceMeta,
@@ -626,6 +628,11 @@ export function useNetworkMonitor() {
     return Math.max(0, Math.ceil((initial - Date.now()) / 1000));
   });
   const [isScanningLan, setIsScanningLan] = useState(false);
+  const [eeroStatus, setEeroStatus] = useState<EeroStatus | null>(null);
+  const [eeroNodes, setEeroNodes] = useState<EeroNodeInfo[]>([]);
+  const [eeroSyncing, setEeroSyncing] = useState(false);
+  const [eeroError, setEeroError] = useState<string | null>(null);
+  const eeroResultRef = useRef<EeroSyncResult | null>(null);
   const [threatScenarioIdx, setThreatScenarioIdx] = useState(0);
   const [alertRetentionDays, setAlertRetentionDaysState] = useState<AlertRetentionDays>(() =>
     loadRetentionDays()
@@ -654,6 +661,119 @@ export function useNetworkMonitor() {
       active = false;
     };
   }, [desktopApi]);
+
+  const applyEeroSyncResult = useCallback((res: EeroSyncResult) => {
+    if (res.status) {
+      setEeroStatus(res.status);
+    }
+    if (res.ok) {
+      eeroResultRef.current = res;
+      setEeroNodes(Array.isArray(res.eeroNodes) ? res.eeroNodes : []);
+      setEeroError(null);
+      setDevices((prev) =>
+        mergeEeroDevicesIntoLan(prev, res, deviceMetaRef.current, res.syncedAt || Date.now())
+      );
+    } else if (res.sessionExpired) {
+      eeroResultRef.current = null;
+      setEeroNodes([]);
+      setEeroError(res.error || 'eero session expired. Sign in again.');
+    } else if (res.error) {
+      setEeroError(res.error);
+    }
+  }, []);
+
+  const syncEeroNow = useCallback(async (): Promise<EeroSyncResult> => {
+    if (!desktopApi) {
+      return { ok: false, error: 'eero sync is available in the Windows desktop app.' };
+    }
+    setEeroSyncing(true);
+    try {
+      const res = await desktopApi.eeroSyncDevices();
+      applyEeroSyncResult(res);
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to sync with eero Cloud.';
+      setEeroError(msg);
+      return { ok: false, error: msg };
+    } finally {
+      setEeroSyncing(false);
+    }
+  }, [desktopApi, applyEeroSyncResult]);
+
+  const startEeroLogin = useCallback(
+    async (identifier: string): Promise<EeroSyncResult> => {
+      if (!desktopApi) {
+        return { ok: false, error: 'eero sync is available in the Windows desktop app.' };
+      }
+      setEeroError(null);
+      const res = await desktopApi.eeroStartLogin(identifier);
+      if (res.status) setEeroStatus(res.status);
+      if (!res.ok && res.error) setEeroError(res.error);
+      return res;
+    },
+    [desktopApi]
+  );
+
+  const verifyEeroLogin = useCallback(
+    async (code: string): Promise<EeroSyncResult> => {
+      if (!desktopApi) {
+        return { ok: false, error: 'eero sync is available in the Windows desktop app.' };
+      }
+      setEeroSyncing(true);
+      setEeroError(null);
+      try {
+        const res = await desktopApi.eeroVerifyLogin(code);
+        applyEeroSyncResult(res);
+        return res;
+      } finally {
+        setEeroSyncing(false);
+      }
+    },
+    [desktopApi, applyEeroSyncResult]
+  );
+
+  const disconnectEero = useCallback(async () => {
+    if (!desktopApi) return;
+    const res = await desktopApi.eeroDisconnect();
+    eeroResultRef.current = null;
+    setEeroNodes([]);
+    setEeroError(null);
+    if (res.status) {
+      setEeroStatus(res.status);
+    }
+  }, [desktopApi]);
+
+  const clearEeroError = useCallback(() => {
+    setEeroError(null);
+  }, []);
+
+  // Load saved eero DPAPI status on startup and refresh every 45s while connected
+  useEffect(() => {
+    if (!desktopApi) return;
+    let active = true;
+    desktopApi
+      .eeroGetStatus()
+      .then((status) => {
+        if (!active) return;
+        setEeroStatus(status);
+        if (status.connected) {
+          syncEeroNow();
+        }
+      })
+      .catch(() => {});
+
+    const interval = window.setInterval(() => {
+      if (!active || isSnoozedRef.current) return;
+      if (eeroResultRef.current?.ok) {
+        syncEeroNow();
+      }
+    }, 45_000);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [desktopApi, syncEeroNow]);
 
   useEffect(() => {
     threatPolicyRef.current = threatPolicy;
@@ -1048,7 +1168,16 @@ export function useNetworkMonitor() {
 
         const markers = pendingMarkersRef.current.splice(0, pendingMarkersRef.current.length);
         setApps(merged.apps);
-        setDevices(merged.devices);
+        setDevices(
+          eeroResultRef.current?.ok
+            ? mergeEeroDevicesIntoLan(
+                merged.devices,
+                eeroResultRef.current,
+                deviceMetaRef.current,
+                now
+              )
+            : merged.devices
+        );
         setDnsQueries(merged.dnsQueries);
         if (merged.frames.length > 0) {
           setCapturedFrames((prev) =>
@@ -2043,7 +2172,16 @@ export function useNetworkMonitor() {
             now,
             deviceMetaRef.current
           );
-          setDevices(mergedDevices);
+          setDevices(
+            eeroResultRef.current?.ok
+              ? mergeEeroDevicesIntoLan(
+                  mergedDevices,
+                  eeroResultRef.current,
+                  deviceMetaRef.current,
+                  now
+                )
+              : mergedDevices
+          );
           setDesktopError(null);
         })
         .catch((err) => {
@@ -2424,5 +2562,14 @@ export function useNetworkMonitor() {
     desktopError,
     relaunchAsAdmin,
     clearDesktopError,
+    eeroStatus,
+    eeroNodes,
+    eeroSyncing,
+    eeroError,
+    startEeroLogin,
+    verifyEeroLogin,
+    syncEeroNow,
+    disconnectEero,
+    clearEeroError,
   };
 }

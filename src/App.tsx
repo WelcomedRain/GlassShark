@@ -918,6 +918,15 @@ export default function App() {
           onTrustAllDevices={monitor.trustAllDevices}
           isWindowsDesktop={monitor.isWindowsDesktop}
           onBlockIpInFirewall={handleAddIpRuleFromAction}
+          eeroStatus={monitor.eeroStatus}
+          eeroNodes={monitor.eeroNodes}
+          eeroSyncing={monitor.eeroSyncing}
+          eeroError={monitor.eeroError}
+          onStartEeroLogin={monitor.startEeroLogin}
+          onVerifyEeroLogin={monitor.verifyEeroLogin}
+          onSyncEeroNow={monitor.syncEeroNow}
+          onDisconnectEero={monitor.disconnectEero}
+          onClearEeroError={monitor.clearEeroError}
         />
       )}
 

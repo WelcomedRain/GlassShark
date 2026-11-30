@@ -1,11 +1,12 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, screen } = require('electron');
+const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, safeStorage, screen } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const bridge = require('./windowsBridge.cjs');
 const speedTest = require('./speedTest.cjs');
 const { createUpdater } = require('./updater.cjs');
+const { createEeroClient } = require('./eeroClient.cjs');
 
 const IS_DEV = Boolean(process.env.GLASSSHARK_DEV_URL);
 const DEV_URL = process.env.GLASSSHARK_DEV_URL || 'http://127.0.0.1:3000';
@@ -26,6 +27,7 @@ let tray = null;
 let isQuitting = false;
 let shownTrayBalloon = false;
 let updater = null;
+let eeroClient = null;
 let currentViewMode = 'expanded';
 let isApplyingBounds = false;
 let modeBoundsStore = null;
@@ -713,6 +715,33 @@ function registerIpcHandlers() {
     }
     return res;
   });
+  // eero Cloud Integration IPC Handlers (token stays encrypted in main process only)
+  ipcMain.handle('glassshark:eero-status', (event) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    return eeroClient.getStatus();
+  });
+
+  ipcMain.handle('glassshark:eero-login-start', async (event, payload) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    const identifier = payload && typeof payload.identifier === 'string' ? payload.identifier : '';
+    return eeroClient.startLogin(identifier);
+  });
+
+  ipcMain.handle('glassshark:eero-login-verify', async (event, payload) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    const code = payload && typeof payload.code === 'string' ? payload.code : '';
+    return eeroClient.verifyLogin(code);
+  });
+
+  ipcMain.handle('glassshark:eero-sync', async (event) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    return eeroClient.syncDevices();
+  });
+
+  ipcMain.handle('glassshark:eero-disconnect', async (event) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    return eeroClient.disconnect();
+  });
 }
 
 // Enforce single desktop instance
@@ -730,6 +759,7 @@ if (!gotLock) {
       app,
       getCurrentVersion: () => app.getVersion(),
     });
+    eeroClient = createEeroClient({ app, safeStorage });
     registerIpcHandlers();
     createTray();
     createMainWindow();

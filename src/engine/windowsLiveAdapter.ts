@@ -8,6 +8,7 @@ import {
   RiskLevel,
 } from '../types/network';
 import type {
+  EeroSyncResult,
   WindowsBridgeNeighbor,
   WindowsNetworkSnapshot,
 } from '../types/desktop';
@@ -725,8 +726,15 @@ export function mergeWindowsLanNeighbors(
       localInBps + localOutBps,
     ],
     activeDestinations: selfPrev?.activeDestinations || [],
-    discoverySources: ['Windows NIC'],
+    discoverySources: selfPrev?.discoverySources?.includes('eero Cloud')
+      ? selfPrev.discoverySources
+      : ['Windows NIC'],
     isCustomNamed: Boolean(selfMeta?.name),
+    eeroNodeName: selfPrev?.eeroNodeName,
+    wifiBand: selfPrev?.wifiBand,
+    eeroSource: selfPrev?.eeroSource,
+    isGuest: selfPrev?.isGuest,
+    eeroPaused: selfPrev?.eeroPaused,
   });
 
   for (const n of neighbors) {
@@ -845,6 +853,12 @@ export function mergeWindowsLanNeighbors(
       openServices: openServices.length > 0 ? openServices : undefined,
       discoverySources,
       isCustomNamed: Boolean(savedMeta?.name),
+      signalDbm: prev?.signalDbm,
+      eeroNodeName: prev?.eeroNodeName,
+      wifiBand: prev?.wifiBand,
+      eeroSource: prev?.eeroSource,
+      isGuest: prev?.isGuest,
+      eeroPaused: prev?.eeroPaused,
     };
     seenIds.add(device.id);
     nextDevices.push(device);
@@ -875,4 +889,188 @@ export function mergeWindowsLanNeighbors(
   }
 
   return { devices: nextDevices, newDevices };
+}
+
+export function mergeEeroDevicesIntoLan(
+  prevDevices: NetworkDevice[],
+  eeroResult: EeroSyncResult | null,
+  savedDeviceMeta?: Record<string, PersistedDeviceMeta>,
+  now = Date.now()
+): NetworkDevice[] {
+  if (!eeroResult?.ok || !Array.isArray(eeroResult.devices)) {
+    return prevDevices;
+  }
+
+  const eeroByMac = new Map<string, NonNullable<EeroSyncResult['devices']>[number]>();
+  const eeroByIp = new Map<string, NonNullable<EeroSyncResult['devices']>[number]>();
+  for (const ed of eeroResult.devices) {
+    const mac = normalizeMacAddress(ed.mac || '');
+    if (mac && mac !== '00:00:00:00:00:00') {
+      eeroByMac.set(mac, ed);
+    }
+    if (ed.ip) {
+      eeroByIp.set(ed.ip, ed);
+    }
+  }
+
+  const gatewayNode = (eeroResult.eeroNodes || []).find((n) => n.isGateway) || eeroResult.eeroNodes?.[0];
+  const matchedEeroKeys = new Set<string>();
+  const updated: NetworkDevice[] = [];
+
+  for (const dev of prevDevices) {
+    const normMac = normalizeMacAddress(dev.mac);
+    const ed = eeroByMac.get(normMac) || eeroByIp.get(dev.ip);
+
+    // Enrich gateway router node with eero network / model details
+    if (dev.type === 'Router' && gatewayNode && (!ed || dev.ip === gatewayNode.ip)) {
+      const metaKey = getDeviceMetaKey(dev.mac, dev.ip, dev.id);
+      const savedMeta = savedDeviceMeta?.[metaKey];
+      const sources = Array.from(new Set([...(dev.discoverySources || ['ARP']), 'eero Cloud']));
+      updated.push({
+        ...dev,
+        name:
+          savedMeta?.name ||
+          (gatewayNode.location ? `${gatewayNode.location} (${gatewayNode.model})` : dev.name),
+        vendor: 'eero (Amazon)',
+        modelName: gatewayNode.model || dev.modelName,
+        eeroNodeName: gatewayNode.location || 'Gateway',
+        eeroSource: true,
+        discoverySources: sources,
+      });
+      continue;
+    }
+
+    if (!ed) {
+      updated.push(dev);
+      continue;
+    }
+
+    const matchKey = ed.mac || ed.ip;
+    if (matchKey) matchedEeroKeys.add(matchKey);
+
+    const metaKey = getDeviceMetaKey(normMac || ed.mac, dev.ip || ed.ip, dev.id);
+    const savedMeta = savedDeviceMeta?.[metaKey] || savedDeviceMeta?.[`ip:${dev.ip}`];
+    const isLocalHost = dev.id === 'win-local-host';
+
+    const eeroName = (ed.nickname || ed.displayName || ed.hostname || '').trim();
+    const nextName = savedMeta?.name
+      ? savedMeta.name
+      : isLocalHost
+        ? dev.name
+        : eeroName || dev.name;
+
+    const nextType: NetworkDevice['type'] =
+      savedMeta?.type ||
+      (isLocalHost
+        ? dev.type
+        : ed.deviceType && ed.deviceType !== 'Unknown'
+          ? ed.deviceType
+          : dev.type);
+
+    const nextConn: NetworkDevice['connectionType'] =
+      savedMeta?.connectionType || ed.connectionType || dev.connectionType;
+
+    const eeroInBps =
+      typeof ed.downMbps === 'number' ? Math.round(ed.downMbps * 125_000) : undefined;
+    const eeroOutBps =
+      typeof ed.upMbps === 'number' ? Math.round(ed.upMbps * 125_000) : undefined;
+
+    const nextInBps = isLocalHost ? dev.inBps : (eeroInBps ?? dev.inBps);
+    const nextOutBps = isLocalHost ? dev.outBps : (eeroOutBps ?? dev.outBps);
+    const nextHistory =
+      !isLocalHost && (eeroInBps !== undefined || eeroOutBps !== undefined)
+        ? [...dev.historyBps.slice(-29), nextInBps + nextOutBps]
+        : dev.historyBps;
+
+    const sources = Array.from(new Set([...(dev.discoverySources || ['ARP']), 'eero Cloud']));
+
+    updated.push({
+      ...dev,
+      name: nextName,
+      ip: dev.ip || ed.ip,
+      mac: normMac && normMac !== '00:00:00:00:00:00' ? normMac : ed.mac || dev.mac,
+      vendor: ed.manufacturer || dev.vendor,
+      type: nextType,
+      connectionType: nextConn,
+      connectionConfidence: savedMeta?.connectionType ? 'manual' : 'confirmed',
+      signalDbm: ed.signalDbm ?? dev.signalDbm,
+      online: isLocalHost ? true : ed.connected,
+      inBps: nextInBps,
+      outBps: nextOutBps,
+      totalInBytes: !isLocalHost && eeroInBps ? dev.totalInBytes + eeroInBps * 2 : dev.totalInBytes,
+      totalOutBytes:
+        !isLocalHost && eeroOutBps ? dev.totalOutBytes + eeroOutBps * 2 : dev.totalOutBytes,
+      historyBps: nextHistory,
+      discoveredName: eeroName || dev.discoveredName,
+      discoverySources: sources,
+      eeroNodeName: ed.eeroNodeName || dev.eeroNodeName,
+      wifiBand: nextConn === 'Ethernet' ? undefined : ed.wifiBand || dev.wifiBand,
+      eeroSource: true,
+      isGuest: ed.isGuest,
+      eeroPaused: ed.paused,
+      lastSeen: ed.connected ? now : dev.lastSeen,
+    });
+  }
+
+  // Add connected eero devices not currently visible in Windows' local ARP cache
+  const existingIps = new Set(updated.map((d) => d.ip));
+  const existingMacs = new Set(updated.map((d) => normalizeMacAddress(d.mac)));
+
+  for (const ed of eeroResult.devices) {
+    if (!ed.connected) continue;
+    const normMac = normalizeMacAddress(ed.mac || '');
+    const key = ed.mac || ed.ip;
+    if ((key && matchedEeroKeys.has(key)) || (normMac && existingMacs.has(normMac)) || (ed.ip && existingIps.has(ed.ip))) {
+      continue;
+    }
+    if (!ed.ip && !normMac) continue;
+
+    const id = `eero-${(normMac || ed.ip).replace(/[^0-9a-z]/gi, '-').toLowerCase()}`;
+    const metaKey = getDeviceMetaKey(normMac, ed.ip, id);
+    const savedMeta = savedDeviceMeta?.[metaKey] || (ed.ip ? savedDeviceMeta?.[`ip:${ed.ip}`] : undefined);
+    const oui = lookupMacOui(normMac, 'eero Connected Device');
+    const inBps = typeof ed.downMbps === 'number' ? Math.round(ed.downMbps * 125_000) : 0;
+    const outBps = typeof ed.upMbps === 'number' ? Math.round(ed.upMbps * 125_000) : 0;
+
+    updated.push({
+      id,
+      name:
+        savedMeta?.name ||
+        ed.nickname ||
+        ed.displayName ||
+        ed.hostname ||
+        (ed.manufacturer ? `${ed.manufacturer} Device` : `eero Host (${ed.ip || normMac.slice(-5)})`),
+      ip: ed.ip || 'DHCP Pending',
+      mac: normMac || '00:00:00:00:00:00',
+      vendor: ed.manufacturer || oui.vendor,
+      type: savedMeta?.type || (ed.deviceType !== 'Unknown' ? ed.deviceType : oui.likelyType || 'Unknown'),
+      connectionType: savedMeta?.connectionType || ed.connectionType,
+      connectionConfidence: savedMeta?.connectionType ? 'manual' : 'confirmed',
+      signalDbm: ed.signalDbm,
+      online: true,
+      trusted: typeof savedMeta?.trusted === 'boolean' ? savedMeta.trusted : true,
+      blocked: false,
+      firstSeen: now,
+      lastSeen: now,
+      latencyMs: ed.wireless ? 8 : 2,
+      inBps,
+      outBps,
+      baselineInBps: inBps,
+      baselineOutBps: outBps,
+      totalInBytes: 0,
+      totalOutBytes: 0,
+      historyBps: [...Array(29).fill(0), inBps + outBps],
+      activeDestinations: [],
+      discoveredName: ed.nickname || ed.displayName || ed.hostname || undefined,
+      discoverySources: ['eero Cloud'],
+      isCustomNamed: Boolean(savedMeta?.name),
+      eeroNodeName: ed.eeroNodeName,
+      wifiBand: ed.connectionType === 'Ethernet' ? undefined : ed.wifiBand,
+      eeroSource: true,
+      isGuest: ed.isGuest,
+      eeroPaused: ed.paused,
+    });
+  }
+
+  return updated;
 }

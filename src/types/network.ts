@@ -159,6 +159,11 @@ export interface NetworkDevice {
   openServices?: string[];
   discoverySources?: string[];
   isCustomNamed?: boolean;
+  eeroNodeName?: string;
+  wifiBand?: string;
+  eeroSource?: boolean;
+  isGuest?: boolean;
+  eeroPaused?: boolean;
 }
 
 export interface CustomFirewallRule {

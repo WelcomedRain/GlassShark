@@ -15,8 +15,10 @@ import {
   DISCOVERABLE_SCAN_HOST,
   INITIAL_SCAN_RESULTS,
   ScannedHost,
+  ScannedPort,
 } from '../data/scannerData';
 import { usePersistentState } from '../hooks/usePersistentState';
+import type { EeroNodeInfo, EeroStatus, EeroSyncResult } from '../types/desktop';
 import { CustomFirewallRule, NetworkDevice } from '../types/network';
 import { ThemeTokens } from '../types/theme';
 import { downloadCsv, formatRelativeTime } from '../utils/format';
@@ -39,10 +41,202 @@ interface ScannerViewProps {
   onTrustAllDevices: () => void;
   isWindowsDesktop?: boolean;
   onBlockIpInFirewall: (ip: string, note: string) => void;
+  eeroStatus?: EeroStatus | null;
+  eeroNodes?: EeroNodeInfo[];
+  eeroSyncing?: boolean;
+  eeroError?: string | null;
+  onStartEeroLogin?: (identifier: string) => Promise<EeroSyncResult>;
+  onVerifyEeroLogin?: (code: string) => Promise<EeroSyncResult>;
+  onSyncEeroNow?: () => Promise<EeroSyncResult>;
+  onDisconnectEero?: () => Promise<void>;
+  onClearEeroError?: () => void;
 }
 
 type ScannerSubTab = 'lan-devices' | 'port-scan';
 type ScanProfile = 'common' | 'audit' | 'ping';
+
+const SERVICE_PORT_CATALOG: Record<
+  string,
+  { port: number; service: string; banner: string; risk: ScannedPort['risk'] }
+> = {
+  Telnet: {
+    port: 23,
+    service: 'Telnet',
+    banner: 'Open TCP/23 Telnet service detected on local LAN',
+    risk: 'exposed',
+  },
+  FTP: {
+    port: 21,
+    service: 'FTP',
+    banner: 'Open TCP/21 plaintext FTP server detected on local LAN',
+    risk: 'exposed',
+  },
+  VNC: {
+    port: 5900,
+    service: 'VNC',
+    banner: 'Open TCP/5900 remote desktop (VNC) listener',
+    risk: 'exposed',
+  },
+  'RTSP Camera': {
+    port: 554,
+    service: 'RTSP',
+    banner: 'RTSP video streaming endpoint',
+    risk: 'caution',
+  },
+  'SMB Share': {
+    port: 445,
+    service: 'SMB',
+    banner: 'Windows / Samba file sharing service',
+    risk: 'caution',
+  },
+  'Windows RDP': {
+    port: 3389,
+    service: 'RDP',
+    banner: 'Microsoft Remote Desktop Protocol listener',
+    risk: 'caution',
+  },
+  'HTTP-Alt': {
+    port: 8080,
+    service: 'HTTP-Alt',
+    banner: 'Alternate unencrypted HTTP web or management port',
+    risk: 'caution',
+  },
+  HTTP: {
+    port: 80,
+    service: 'HTTP',
+    banner: 'Local HTTP web interface',
+    risk: 'caution',
+  },
+  HTTPS: {
+    port: 443,
+    service: 'HTTPS',
+    banner: 'TLS-encrypted HTTPS web service',
+    risk: 'normal',
+  },
+  'HTTPS-Alt': {
+    port: 8443,
+    service: 'HTTPS-Alt',
+    banner: 'Alternate TLS-encrypted web interface',
+    risk: 'normal',
+  },
+  SSH: {
+    port: 22,
+    service: 'SSH',
+    banner: 'OpenSSH encrypted administration shell',
+    risk: 'normal',
+  },
+  'IPP Printer': {
+    port: 631,
+    service: 'IPP',
+    banner: 'Internet Printing Protocol (AirPrint / CUPS)',
+    risk: 'normal',
+  },
+  Printer: {
+    port: 9100,
+    service: 'JetDirect',
+    banner: 'Raw TCP network print spooler',
+    risk: 'normal',
+  },
+  'Apple iOS': {
+    port: 62078,
+    service: 'Apple Lockdownd',
+    banner: 'Apple iOS / iPadOS local Wi-Fi sync daemon',
+    risk: 'normal',
+  },
+  Roku: {
+    port: 8060,
+    service: 'Roku ECP',
+    banner: 'Roku External Control Protocol (local remote control)',
+    risk: 'normal',
+  },
+  Chromecast: {
+    port: 8008,
+    service: 'Google Cast',
+    banner: 'Google Cast / Android TV local casting receiver',
+    risk: 'normal',
+  },
+  Sonos: {
+    port: 1400,
+    service: 'Sonos UPnP',
+    banner: 'Sonos local speaker control endpoint',
+    risk: 'normal',
+  },
+  'Apple AFP': {
+    port: 548,
+    service: 'AFP',
+    banner: 'Apple Filing Protocol share',
+    risk: 'normal',
+  },
+  'NAS / Web': {
+    port: 5000,
+    service: 'NAS Web / UPnP',
+    banner: 'Local NAS management or UPnP HTTP service',
+    risk: 'normal',
+  },
+  'Windows WSD': {
+    port: 5357,
+    service: 'WSDAPI',
+    banner: 'Windows Web Services for Devices discovery',
+    risk: 'normal',
+  },
+};
+
+function buildLiveScannedHostsFromDevices(
+  devices: NetworkDevice[],
+  profile: ScanProfile
+): ScannedHost[] {
+  return devices
+    .filter((d) => /^\d+\.\d+\.\d+\.\d+$/.test(d.ip))
+    .map((d) => {
+      const ports: ScannedPort[] = [];
+      if (profile !== 'ping' && Array.isArray(d.openServices)) {
+        const seenPorts = new Set<number>();
+        for (const label of d.openServices) {
+          const entry = SERVICE_PORT_CATALOG[label];
+          if (!entry || seenPorts.has(entry.port)) continue;
+          seenPorts.add(entry.port);
+          ports.push({
+            port: entry.port,
+            protocol: 'TCP',
+            service: entry.service,
+            banner: entry.banner,
+            risk: entry.risk,
+          });
+        }
+        ports.sort((a, b) => a.port - b.port);
+      }
+
+      const hasExposed = ports.some((p) => p.risk === 'exposed');
+      const hasCaution = ports.some((p) => p.risk === 'caution');
+      const exposureLevel: ScannedHost['exposureLevel'] = hasExposed
+        ? 'exposed'
+        : hasCaution
+          ? 'review'
+          : 'nominal';
+
+      const osFingerprint =
+        d.id === 'win-local-host'
+          ? 'Windows 11 (This PC)'
+          : d.modelName
+            ? `${d.type} · ${d.modelName}`
+            : d.eeroNodeName
+              ? `${d.type} · via ${d.eeroNodeName}`
+              : `${d.type} (${d.connectionType})`;
+
+      return {
+        id: d.id,
+        ip: d.ip,
+        hostname: d.discoveredName || d.name,
+        mac: d.mac,
+        vendor: d.vendor,
+        osFingerprint,
+        rttMs: d.latencyMs === 0 ? 0.2 : d.latencyMs,
+        exposureLevel,
+        lastScanned: d.lastSeen,
+        ports,
+      };
+    });
+}
 
 export const ScannerView: React.FC<ScannerViewProps> = ({
   devices,
@@ -59,6 +253,15 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   onTrustAllDevices,
   isWindowsDesktop,
   onBlockIpInFirewall,
+  eeroStatus,
+  eeroNodes = [],
+  eeroSyncing = false,
+  eeroError = null,
+  onStartEeroLogin,
+  onVerifyEeroLogin,
+  onSyncEeroNow,
+  onDisconnectEero,
+  onClearEeroError,
 }) => {
   const [subTab, setSubTab] = usePersistentState<ScannerSubTab>(
     'prismwire_scanner_subTab_v2',
@@ -78,17 +281,52 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     false
   );
 
-  const [scanResults, setScanResults] = useState<ScannedHost[]>(INITIAL_SCAN_RESULTS);
-  const [isPortScanning, setIsPortScanning] = useState(false);
+  // Web preview uses sample scan results; Windows Desktop ALWAYS renders real scanned devices only
+  const [demoScanResults, setDemoScanResults] = useState<ScannedHost[]>(() =>
+    isWindowsDesktop ? [] : INITIAL_SCAN_RESULTS
+  );
+  const [isDemoPortScanning, setIsDemoPortScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState(100);
-  const [expandedHostId, setExpandedHostId] = useState<string | null>('scan-5');
+  const [expandedHostId, setExpandedHostId] = useState<string | null>(() =>
+    isWindowsDesktop ? null : 'scan-5'
+  );
   const timerRef = useRef<number | null>(null);
+
+  const localHostIp = useMemo(
+    () => devices.find((d) => d.id === 'win-local-host')?.ip || '192.168.1.104',
+    [devices]
+  );
+
+  // On Windows Desktop, automatically keep target CIDR aligned with the real local subnet (e.g. 192.168.4.0/24)
+  useEffect(() => {
+    if (!isWindowsDesktop) return;
+    const sampleIp =
+      devices.find((d) => d.id === 'win-local-host' && /^\d+\.\d+\.\d+\.\d+$/.test(d.ip))?.ip ||
+      devices.find((d) => /^\d+\.\d+\.\d+\.\d+$/.test(d.ip))?.ip;
+    if (sampleIp) {
+      const m = /^(\d+\.\d+\.\d+)\.\d+$/.exec(sampleIp);
+      if (m) {
+        const realCidr = `${m[1]}.0/24`;
+        if (targetCidr === '192.168.1.0/24' && realCidr !== '192.168.1.0/24') {
+          setTargetCidr(realCidr);
+        }
+      }
+    }
+  }, [isWindowsDesktop, devices, targetCidr, setTargetCidr]);
 
   useEffect(() => {
     return () => {
       if (timerRef.current) window.clearInterval(timerRef.current);
     };
   }, []);
+
+  const liveWindowsScanResults = useMemo(
+    () => (isWindowsDesktop ? buildLiveScannedHostsFromDevices(devices, profile) : []),
+    [isWindowsDesktop, devices, profile]
+  );
+
+  const scanResults = isWindowsDesktop ? liveWindowsScanResults : demoScanResults;
+  const isPortScanning = isWindowsDesktop ? isScanningLan : isDemoPortScanning;
 
   const blockedIpSet = useMemo(() => {
     const s = new Set<string>();
@@ -102,13 +340,19 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
 
   const startPortScan = () => {
     if (isPortScanning) return;
-    setIsPortScanning(true);
+
+    if (isWindowsDesktop) {
+      onScanLan();
+      return;
+    }
+
+    setIsDemoPortScanning(true);
     setScanProgress(4);
 
     const allHosts = [...INITIAL_SCAN_RESULTS, DISCOVERABLE_SCAN_HOST];
     let step = 0;
 
-    setScanResults([]);
+    setDemoScanResults([]);
     timerRef.current = window.setInterval(() => {
       step += 1;
       const pct = Math.min(100, Math.round((step / 12) * 100));
@@ -116,7 +360,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
 
       const revealCount = Math.min(allHosts.length, Math.ceil((step / 10) * allHosts.length));
       const now = Date.now();
-      setScanResults(
+      setDemoScanResults(
         allHosts.slice(0, revealCount).map((h) => ({
           ...h,
           lastScanned: now,
@@ -128,7 +372,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       if (step >= 12) {
         if (timerRef.current) window.clearInterval(timerRef.current);
         timerRef.current = null;
-        setIsPortScanning(false);
+        setIsDemoPortScanning(false);
         setScanProgress(100);
       }
     }, 210);
@@ -139,7 +383,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
-    setIsPortScanning(false);
+    setIsDemoPortScanning(false);
   };
 
   const filteredHosts = useMemo(() => {
@@ -237,6 +481,15 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           onTrustAllDevices={onTrustAllDevices}
           isWindowsDesktop={isWindowsDesktop}
           onBlockIpInFirewall={onBlockIpInFirewall}
+          eeroStatus={eeroStatus}
+          eeroNodes={eeroNodes}
+          eeroSyncing={eeroSyncing}
+          eeroError={eeroError}
+          onStartEeroLogin={onStartEeroLogin}
+          onVerifyEeroLogin={onVerifyEeroLogin}
+          onSyncEeroNow={onSyncEeroNow}
+          onDisconnectEero={onDisconnectEero}
+          onClearEeroError={onClearEeroError}
         />
       ) : (
         <>
@@ -345,12 +598,16 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               <div className="mt-3.5">
                 <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                   <span>Probing {targetCidr} for active hosts and open services...</span>
-                  <span className="font-mono tabular-nums">{scanProgress}%</span>
+                  <span className="font-mono tabular-nums">
+                    {isWindowsDesktop ? 'Live scan' : `${scanProgress}%`}
+                  </span>
                 </div>
                 <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
                   <div
-                    className="h-full bg-sky-500 transition-all duration-200"
-                    style={{ width: `${scanProgress}%` }}
+                    className={`h-full bg-sky-500 transition-all duration-200 ${
+                      isWindowsDesktop ? 'w-2/3 animate-pulse' : ''
+                    }`}
+                    style={isWindowsDesktop ? undefined : { width: `${scanProgress}%` }}
                   />
                 </div>
               </div>
@@ -457,7 +714,11 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
 
                             <td className="px-3 py-3 font-mono text-[11px]">
                               {host.ports.length === 0 ? (
-                                <span className="text-slate-400">Not probed (Ping only)</span>
+                                <span className="text-slate-400">
+                                  {profile === 'ping'
+                                    ? 'Not probed (Ping only)'
+                                    : 'No common ports open'}
+                                </span>
                               ) : (
                                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                   {host.ports.map((p, i) => (
@@ -508,7 +769,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                             </td>
 
                             <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
-                              {host.ip === '192.168.1.104' ? (
+                              {host.ip === localHostIp || host.id === 'win-local-host' ? (
                                 <span className="text-[11px] text-slate-400">Local host</span>
                               ) : (
                                 <button

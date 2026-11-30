@@ -27,9 +27,11 @@ import {
   X,
 } from 'lucide-react';
 import { usePersistentState } from '../hooks/usePersistentState';
+import type { EeroNodeInfo, EeroStatus, EeroSyncResult } from '../types/desktop';
 import { NetworkDevice } from '../types/network';
 import { ThemeTokens } from '../types/theme';
 import { formatBytes, formatRelativeTime, formatSpeed } from '../utils/format';
+import { EeroConnectModal } from './EeroConnectModal';
 
 interface LanActivityMapViewProps {
   devices: NetworkDevice[];
@@ -48,6 +50,15 @@ interface LanActivityMapViewProps {
   ) => void;
   onTrustAllDevices?: () => void;
   onBlockIpInFirewall: (ip: string, note: string) => void;
+  eeroStatus?: EeroStatus | null;
+  eeroNodes?: EeroNodeInfo[];
+  eeroSyncing?: boolean;
+  eeroError?: string | null;
+  onStartEeroLogin?: (identifier: string) => Promise<EeroSyncResult>;
+  onVerifyEeroLogin?: (code: string) => Promise<EeroSyncResult>;
+  onSyncEeroNow?: () => Promise<EeroSyncResult>;
+  onDisconnectEero?: () => Promise<void>;
+  onClearEeroError?: () => void;
 }
 
 const DEVICE_TYPES: NetworkDevice['type'][] = [
@@ -199,7 +210,12 @@ function isGenericDeviceName(dev: NetworkDevice): boolean {
 }
 
 function formatLinkLabel(dev: NetworkDevice): string {
-  const base = dev.connectionType === 'Ethernet' ? 'Ethernet' : dev.connectionType;
+  const base =
+    dev.connectionType === 'Ethernet'
+      ? 'Ethernet'
+      : dev.wifiBand
+        ? `${dev.connectionType} (${dev.wifiBand})`
+        : dev.connectionType;
   if (dev.connectionConfidence === 'estimated') return `${base} (Est.)`;
   return base;
 }
@@ -218,9 +234,19 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
   onSetDeviceConnectionType,
   onTrustAllDevices,
   onBlockIpInFirewall,
+  eeroStatus = null,
+  eeroNodes = [],
+  eeroSyncing = false,
+  eeroError = null,
+  onStartEeroLogin,
+  onVerifyEeroLogin,
+  onSyncEeroNow,
+  onDisconnectEero,
+  onClearEeroError,
 }) => {
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
   const [hoveredDeviceId, setHoveredDeviceId] = useState<string | null>(null);
+  const [eeroModalOpen, setEeroModalOpen] = useState(false);
   const [displayMode, setDisplayMode] = usePersistentState<TopologyDisplayMode>(
     'glassshark_lan_displayMode_v1',
     'radial'
@@ -579,6 +605,28 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
 
               <button
                 type="button"
+                onClick={() => setEeroModalOpen(true)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                  eeroStatus?.connected
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300'
+                    : `${tokens.border} text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/5`
+                }`}
+                title={
+                  eeroStatus?.connected
+                    ? `Connected to eero${eeroStatus.networkName ? ` (${eeroStatus.networkName})` : ''}`
+                    : 'Connect your eero router account to import device names, Wired/Wi-Fi bands, and mesh nodes'
+                }
+              >
+                <Router className="h-3.5 w-3.5" />
+                {eeroStatus?.connected
+                  ? eeroSyncing
+                    ? 'Syncing eero...'
+                    : `eero${eeroNodes.length > 0 ? ` (${eeroNodes.length} nodes)` : ' Synced'}`
+                  : 'Connect eero'}
+              </button>
+
+              <button
+                type="button"
                 onClick={onScanNetwork}
                 disabled={isScanning}
                 className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white whitespace-nowrap hover:bg-slate-800 disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
@@ -602,6 +650,14 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                     <span>{hoveredDevice.vendor}</span>
                     <span>·</span>
                     <span>{formatLinkLabel(hoveredDevice)}</span>
+                    {hoveredDevice.eeroNodeName && (
+                      <>
+                        <span>·</span>
+                        <span className="text-sky-600 dark:text-sky-400">
+                          via {hoveredDevice.eeroNodeName}
+                        </span>
+                      </>
+                    )}
                     <span>·</span>
                     <span className="font-mono tabular-nums">
                       {hoveredDevice.latencyMs === 0 ? '<1' : hoveredDevice.latencyMs} ms
@@ -1071,16 +1127,19 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                             </button>
                           </div>
 
-                          <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                            <span className="inline-flex items-center gap-1">
+                          <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="inline-flex items-center gap-1 truncate">
                               {wireless ? (
-                                <Wifi className="h-3 w-3 text-indigo-500" />
+                                <Wifi className="h-3 w-3 shrink-0 text-indigo-500" />
                               ) : (
-                                <Cable className="h-3 w-3 text-emerald-500" />
+                                <Cable className="h-3 w-3 shrink-0 text-emerald-500" />
                               )}
-                              {formatLinkLabel(dev)}
+                              <span className="truncate">
+                                {formatLinkLabel(dev)}
+                                {dev.eeroNodeName ? ` · ${dev.eeroNodeName}` : ''}
+                              </span>
                             </span>
-                            <span className="font-mono tabular-nums">
+                            <span className="font-mono tabular-nums shrink-0">
                               {dev.latencyMs === 0 ? '<1 ms' : `${dev.latencyMs} ms`}
                             </span>
                           </div>
@@ -1269,6 +1328,18 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                       {selectedDevice.signalDbm ? ` · ${selectedDevice.signalDbm} dBm` : ''}
                     </span>
                   </div>
+                  {selectedDevice.eeroNodeName && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        eero Mesh Node
+                      </span>
+                      <span className="font-medium text-sky-600 dark:text-sky-400">
+                        {selectedDevice.eeroNodeName}
+                        {selectedDevice.wifiBand ? ` · ${selectedDevice.wifiBand}` : ''}
+                        {selectedDevice.isGuest ? ' · Guest' : ''}
+                      </span>
+                    </div>
+                  )}
                   {selectedDevice.discoveredName && (
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-slate-500 dark:text-slate-400">
@@ -1707,9 +1778,15 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                             <Cable className="h-3.5 w-3.5 text-emerald-500" />
                           )}
                           {formatLinkLabel(dev)}
+                          {dev.eeroNodeName && (
+                            <span className="font-normal text-sky-600 dark:text-sky-400">
+                              · {dev.eeroNodeName}
+                            </span>
+                          )}
                         </div>
                         <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                           {dev.latencyMs === 0 ? '<1 ms' : `${dev.latencyMs} ms RTT`}
+                          {dev.signalDbm ? ` · ${dev.signalDbm} dBm` : ''}
                           {' · '}
                           Seen {formatRelativeTime(dev.lastSeen)}
                         </div>
@@ -1834,6 +1911,31 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
           </table>
         </div>
       </section>
+
+      <EeroConnectModal
+        open={eeroModalOpen}
+        tokens={tokens}
+        isWindowsDesktop={isWindowsDesktop}
+        eeroStatus={eeroStatus}
+        eeroNodes={eeroNodes}
+        eeroSyncing={eeroSyncing}
+        eeroError={eeroError}
+        onClose={() => setEeroModalOpen(false)}
+        onStartLogin={
+          onStartEeroLogin ||
+          (async () => ({ ok: false, error: 'eero sync requires Windows Desktop.' }))
+        }
+        onVerifyLogin={
+          onVerifyEeroLogin ||
+          (async () => ({ ok: false, error: 'eero sync requires Windows Desktop.' }))
+        }
+        onSyncNow={
+          onSyncEeroNow ||
+          (async () => ({ ok: false, error: 'eero sync requires Windows Desktop.' }))
+        }
+        onDisconnect={onDisconnectEero || (async () => {})}
+        onClearError={onClearEeroError || (() => {})}
+      />
     </div>
   );
 };
