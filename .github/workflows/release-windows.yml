@@ -2,14 +2,22 @@ name: Build & Release Windows 11 App
 
 on:
   push:
+    branches:
+      - main
+    paths:
+      - 'package.json'
     tags:
       - 'v*.*.*'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag (e.g. v1.0.1). Leave blank to use package.json version.'
+        description: 'Release tag (e.g. v1.0.10). Leave blank to use package.json version.'
         required: false
         default: ''
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -26,17 +34,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Install dependencies
-        run: npm install --legacy-peer-deps --no-audit --no-fund
-
-      - name: Determine release tag
+      - name: Determine release tag & check if publish needed
         id: meta
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $pkg = Get-Content package.json -Raw | ConvertFrom-Json
           if ("${{ github.ref_type }}" -eq "tag") {
@@ -47,12 +49,41 @@ jobs:
           if (-not $tag) { $tag = "v$($pkg.version)" }
           echo "tag=$tag" >> $env:GITHUB_OUTPUT
 
+          $shouldBuild = "true"
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_type }}" -eq "branch") {
+            try {
+              $headers = @{
+                Authorization = "Bearer $env:GH_TOKEN"
+                Accept = "application/vnd.github+json"
+                "User-Agent" = "GlassShark-Actions"
+              }
+              $null = Invoke-RestMethod -Uri "https://api.github.com/repos/${{ github.repository }}/releases/tags/$tag" -Headers $headers -Method Get -ErrorAction Stop
+              Write-Host "Release $tag already exists on GitHub. Skipping automatic build on branch push."
+              $shouldBuild = "false"
+            } catch {
+              Write-Host "Release $tag does not exist yet. Proceeding with automatic Windows build and publish."
+            }
+          }
+          echo "should_build=$shouldBuild" >> $env:GITHUB_OUTPUT
+
+      - name: Setup Node.js 22
+        if: steps.meta.outputs.should_build == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        if: steps.meta.outputs.should_build == 'true'
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
       - name: Build Electron web bundle and Windows packages
+        if: steps.meta.outputs.should_build == 'true'
         run: |
           node electron/build-web.cjs
           npx electron-builder --win zip nsis --x64 --publish never
 
       - name: Generate SHA256SUMS.txt
+        if: steps.meta.outputs.should_build == 'true'
         shell: pwsh
         run: |
           $files = Get-ChildItem -Path release -File | Where-Object { $_.Extension -in '.exe', '.zip' }
@@ -63,6 +94,7 @@ jobs:
           $lines | Set-Content -Path release/SHA256SUMS.txt -Encoding ascii
 
       - name: Publish GitHub Release
+        if: steps.meta.outputs.should_build == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}

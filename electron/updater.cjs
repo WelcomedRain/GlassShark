@@ -20,26 +20,24 @@ const SAFE_ASSET_RE = /^[A-Za-z0-9._ -]{1,128}\.(exe|zip)$/i;
 const UNSAFE_BATCH_CHARS_RE = /[\r\n&|<>%!^"]/;
 
 // Pure native Windows batch updater (zero PowerShell, zero .NET cold start, zero %TEMP% scripts).
-// Reads validated paths from %~dp0update-config.txt so it works identically whether launched
-// via explorer.exe (outside Task Scheduler Job Objects) or direct cmd.exe.
+// Launched hidden via run-update.vbs (zero visible Command Prompt window) and relaunches GlassShark
+// via relaunch.vbs (GUI subsystem, zero inherited console handles) so nothing lingers or kills the app.
 const APPLY_ZIP_UPDATE_CMD_LINES = [
   '@echo off',
   'setlocal EnableExtensions',
-  'title GlassShark Updater',
-  'echo Updating GlassShark. Please wait - GlassShark will reopen automatically...',
   'set "CFG_FILE=%~dp0update-config.txt"',
-  'if not exist "%CFG_FILE%" exit /b 1',
+  'if not exist "%CFG_FILE%" exit 1',
   'for /f "usebackq tokens=1* delims==" %%A in ("%CFG_FILE%") do set "%%A=%%B"',
   'if not defined LOG_FILE set "LOG_FILE=%~dp0last-update.log"',
   'if defined FLAG_FILE echo started>"%FLAG_FILE%"',
-  'call :log "Helper started (native cmd). appDir=%APP_DIR%"',
+  'call :log "Helper started (silent native cmd). appDir=%APP_DIR%"',
   'if not exist "%STAGE_ROOT%\\GlassShark.exe" (',
   '  call :log "ERROR: Staged GlassShark.exe missing in %STAGE_ROOT%"',
-  '  exit /b 1',
+  '  exit 1',
   ')',
   'if not exist "%APP_DIR%\\GlassShark.exe" (',
   '  call :log "ERROR: Target GlassShark.exe missing in %APP_DIR%"',
-  '  exit /b 1',
+  '  exit 1',
   ')',
   'set WAIT_COUNT=0',
   ':wait_loop',
@@ -76,23 +74,111 @@ const APPLY_ZIP_UPDATE_CMD_LINES = [
   ')',
   'if defined STAGE_DIR rmdir /S /Q "%STAGE_DIR%" >nul 2>&1',
   'if defined ZIP_PATH del /F /Q "%ZIP_PATH%" >nul 2>&1',
-  'call :log "Relaunching %APP_EXE% (copyOk=%COPY_OK%)..."',
-  'start "" /D "%APP_DIR%" "%APP_EXE%"',
+  'call :log "Relaunching %APP_EXE% detached (copyOk=%COPY_OK%)..."',
+  'if exist "%RELAUNCH_VBS%" (',
+  '  "%SystemRoot%\\System32\\wscript.exe" //B //NoLogo "%RELAUNCH_VBS%" <nul >nul 2>&1',
+  ') else (',
+  '  explorer.exe "%APP_EXE%"',
+  ')',
   'ping -n 4 127.0.0.1 >nul',
   'tasklist /FI "IMAGENAME eq GlassShark.exe" 2>nul | find /I "GlassShark.exe" >nul',
   'if errorlevel 1 (',
-  '  call :log "Not detected after start; launching via explorer.exe..."',
+  '  call :log "Not detected after wscript relaunch; launching via explorer.exe..."',
   '  explorer.exe "%APP_EXE%"',
   ') else (',
   '  call :log "Relaunch confirmed."',
   ')',
-  'exit /b 0',
+  'if defined CLEANUP_TASK (',
+  '  "%SystemRoot%\\System32\\schtasks.exe" /Delete /TN "%CLEANUP_TASK%" /F >nul 2>&1',
+  ')',
+  'exit 0',
   ':log',
   'echo [%DATE% %TIME%] %~1>>"%LOG_FILE%"',
   'exit /b 0',
 ];
 
 const APPLY_ZIP_UPDATE_CMD = APPLY_ZIP_UPDATE_CMD_LINES.join('\r\n') + '\r\n';
+
+// Runs apply-update.cmd completely hidden (window style 0) with zero visible Command Prompt window.
+const RUN_UPDATE_VBS = [
+  'Set fso = CreateObject("Scripting.FileSystemObject")',
+  'Set sh = CreateObject("WScript.Shell")',
+  'dir = fso.GetParentFolderName(WScript.ScriptFullName)',
+  'cmd = """" & sh.ExpandEnvironmentStrings("%ComSpec%") & """ /d /c """ & dir & "\\apply-update.cmd"""',
+  'sh.Run cmd, 0, False',
+].join('\r\n') + '\r\n';
+
+// Reads APP_DIR and APP_EXE from update-config.txt and launches GlassShark via Windows GUI subsystem
+// with zero console attachment (preventing lingering cmd.exe or kill-on-close coupling).
+const RELAUNCH_VBS = [
+  'Set fso = CreateObject("Scripting.FileSystemObject")',
+  'Set sh = CreateObject("WScript.Shell")',
+  'dir = fso.GetParentFolderName(WScript.ScriptFullName)',
+  'cfgPath = dir & "\\update-config.txt"',
+  'appDir = ""',
+  'appExe = ""',
+  'If fso.FileExists(cfgPath) Then',
+  '  Set ts = fso.OpenTextFile(cfgPath, 1)',
+  '  Do Until ts.AtEndOfStream',
+  '    line = ts.ReadLine',
+  '    If Left(line, 8) = "APP_DIR=" Then appDir = Mid(line, 9)',
+  '    If Left(line, 8) = "APP_EXE=" Then appExe = Mid(line, 9)',
+  '  Loop',
+  '  ts.Close',
+  'End If',
+  'If appDir <> "" Then sh.CurrentDirectory = appDir',
+  'If appExe <> "" Then sh.Run """" & appExe & """", 1, False',
+].join('\r\n') + '\r\n';
+
+const ALLOWED_INTERVAL_MINUTES = new Set([0, 60, 120, 360, 1440]);
+const UPDATER_TASK_NAME = 'GlassSharkAutoUpdater';
+
+function normalizeIntervalMinutes(raw) {
+  const n = Number(raw);
+  if (ALLOWED_INTERVAL_MINUTES.has(n)) return n;
+  return 120;
+}
+
+function escapeXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function buildUpdaterTaskXml(wscriptExe, runVbsPath, workingDir) {
+  return [
+    '<?xml version="1.0" encoding="UTF-16"?>',
+    '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
+    '  <Principals>',
+    '    <Principal id="Author">',
+    '      <LogonType>InteractiveToken</LogonType>',
+    '      <RunLevel>HighestAvailable</RunLevel>',
+    '    </Principal>',
+    '  </Principals>',
+    '  <Settings>',
+    '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>',
+    '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>',
+    '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>',
+    '    <AllowHardTerminate>true</AllowHardTerminate>',
+    '    <StartWhenAvailable>false</StartWhenAvailable>',
+    '    <AllowStartOnDemand>true</AllowStartOnDemand>',
+    '    <Enabled>true</Enabled>',
+    '    <Hidden>true</Hidden>',
+    '    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>',
+    '  </Settings>',
+    '  <Actions Context="Author">',
+    '    <Exec>',
+    `      <Command>${escapeXml(wscriptExe)}</Command>`,
+    `      <Arguments>//B //NoLogo "${escapeXml(runVbsPath)}"</Arguments>`,
+    `      <WorkingDirectory>${escapeXml(workingDir)}</WorkingDirectory>`,
+    '    </Exec>',
+    '  </Actions>',
+    '</Task>',
+  ].join('\r\n');
+}
 
 function normalizeRepo(rawRepo) {
   const cleaned = String(rawRepo || '')
@@ -340,7 +426,7 @@ function assertSafeBatchValue(name, value) {
   return value;
 }
 
-function createUpdater({ app, getCurrentVersion }) {
+function createUpdater({ app, getCurrentVersion, checkIsAdmin }) {
   const configPath = path.join(app.getPath('userData'), 'updater-config.json');
   const updatesRootDir = path.join(app.getPath('userData'), 'updates');
   const logFilePath = path.join(updatesRootDir, 'last-update.log');
@@ -396,6 +482,9 @@ function createUpdater({ app, getCurrentVersion }) {
         branch: typeof parsed.branch === 'string' && parsed.branch ? parsed.branch : 'main',
         autoCheckOnStartup:
           typeof parsed.autoCheckOnStartup === 'boolean' ? parsed.autoCheckOnStartup : true,
+        checkIntervalMinutes: normalizeIntervalMinutes(parsed.checkIntervalMinutes),
+        autoInstallUpdates:
+          typeof parsed.autoInstallUpdates === 'boolean' ? parsed.autoInstallUpdates : false,
         lastCheckedAt: typeof parsed.lastCheckedAt === 'number' ? parsed.lastCheckedAt : null,
         ...diag,
       };
@@ -404,6 +493,8 @@ function createUpdater({ app, getCurrentVersion }) {
         repo: '',
         branch: 'main',
         autoCheckOnStartup: true,
+        checkIntervalMinutes: 120,
+        autoInstallUpdates: false,
         lastCheckedAt: null,
         ...diag,
       };
@@ -419,6 +510,14 @@ function createUpdater({ app, getCurrentVersion }) {
         patch.autoCheckOnStartup !== undefined
           ? Boolean(patch.autoCheckOnStartup)
           : prev.autoCheckOnStartup,
+      checkIntervalMinutes:
+        patch.checkIntervalMinutes !== undefined
+          ? normalizeIntervalMinutes(patch.checkIntervalMinutes)
+          : prev.checkIntervalMinutes,
+      autoInstallUpdates:
+        patch.autoInstallUpdates !== undefined
+          ? Boolean(patch.autoInstallUpdates)
+          : prev.autoInstallUpdates,
       lastCheckedAt:
         patch.lastCheckedAt !== undefined ? patch.lastCheckedAt : prev.lastCheckedAt,
     };
@@ -792,9 +891,27 @@ function createUpdater({ app, getCurrentVersion }) {
     }
 
     const scriptPath = path.resolve(updatesRootDir, 'apply-update.cmd');
+    const runVbsPath = path.resolve(updatesRootDir, 'run-update.vbs');
+    const relaunchVbsPath = path.resolve(updatesRootDir, 'relaunch.vbs');
+    const taskXmlPath = path.resolve(updatesRootDir, 'updater-task.xml');
     const configFilePath = path.resolve(updatesRootDir, 'update-config.txt');
     const flagFilePath = path.resolve(updatesRootDir, 'started.flag');
     fs.rmSync(flagFilePath, { force: true });
+
+    const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+    const explorerExe = path.join(sysRoot, 'explorer.exe');
+    const wscriptExe = path.join(sysRoot, 'System32', 'wscript.exe');
+    const schtasksExe = path.join(sysRoot, 'System32', 'schtasks.exe');
+    const cmdExe = path.join(sysRoot, 'System32', 'cmd.exe');
+
+    let isAdmin = false;
+    if (typeof checkIsAdmin === 'function') {
+      try {
+        isAdmin = Boolean(await checkIsAdmin());
+      } catch {
+        isAdmin = false;
+      }
+    }
 
     const configLines = [
       `STAGE_DIR=${assertSafeBatchValue('STAGE_DIR', stageDir)}`,
@@ -804,27 +921,48 @@ function createUpdater({ app, getCurrentVersion }) {
       `ZIP_PATH=${assertSafeBatchValue('ZIP_PATH', destPath)}`,
       `LOG_FILE=${assertSafeBatchValue('LOG_FILE', logFilePath)}`,
       `FLAG_FILE=${assertSafeBatchValue('FLAG_FILE', flagFilePath)}`,
+      `RELAUNCH_VBS=${assertSafeBatchValue('RELAUNCH_VBS', relaunchVbsPath)}`,
+      `CLEANUP_TASK=${isAdmin ? UPDATER_TASK_NAME : ''}`,
       `PARENT_PID=${String(process.pid)}`,
     ];
 
     fs.writeFileSync(configFilePath, configLines.join('\r\n') + '\r\n', 'utf8');
     fs.writeFileSync(scriptPath, APPLY_ZIP_UPDATE_CMD, 'utf8');
+    fs.writeFileSync(runVbsPath, RUN_UPDATE_VBS, 'utf8');
+    fs.writeFileSync(relaunchVbsPath, RELAUNCH_VBS, 'utf8');
 
-    const sysRoot = process.env.SystemRoot || 'C:\\Windows';
-    const explorerExe = path.join(sysRoot, 'explorer.exe');
-    const cmdExe = path.join(sysRoot, 'System32', 'cmd.exe');
-
-    // Folders outside Program Files (like C:\GlassShark or %LOCALAPPDATA%) launch via explorer.exe first
-    // so apply-update.cmd runs inside the Windows Desktop Shell completely OUTSIDE Task Scheduler's Job Object!
-    const isProgramFiles = /\\program files( \(x86\))?\\/i.test(appDir + '\\');
-    const launchOrder = isProgramFiles ? ['cmd', 'explorer'] : ['explorer', 'cmd'];
+    // When running elevated (e.g. via Windows Task Scheduler), launching the silent VBScript via a
+    // one-shot interactive HighestAvailable scheduled task runs outside our parent Job Object AND
+    // preserves Administrator privileges on relaunch with ZERO UAC prompt and ZERO Command Prompt!
+    const launchOrder = isAdmin
+      ? ['schtasks', 'wscript', 'explorer-vbs', 'cmd']
+      : ['explorer-vbs', 'wscript', 'cmd'];
     let helperStarted = false;
 
     for (const method of launchOrder) {
       try {
-        if (method === 'explorer') {
-          appendUpdateLog(`Launching apply-update.cmd via explorer.exe (shell-detached)...`);
-          const child = spawn(explorerExe, [scriptPath], {
+        if (method === 'schtasks') {
+          if (!fs.existsSync(schtasksExe) || !fs.existsSync(wscriptExe)) continue;
+          appendUpdateLog('Launching silent elevated updater via Task Scheduler (zero UAC)...');
+          const taskXml = buildUpdaterTaskXml(wscriptExe, runVbsPath, updatesRootDir);
+          const utf16Buf = Buffer.concat([
+            Buffer.from([0xff, 0xfe]),
+            Buffer.from(taskXml, 'utf16le'),
+          ]);
+          fs.writeFileSync(taskXmlPath, utf16Buf);
+          await execFilePromise(
+            schtasksExe,
+            ['/Create', '/F', '/TN', UPDATER_TASK_NAME, '/XML', taskXmlPath],
+            { timeout: 10000, env: buildCleanChildEnv({}) }
+          );
+          await execFilePromise(
+            schtasksExe,
+            ['/Run', '/TN', UPDATER_TASK_NAME],
+            { timeout: 10000, env: buildCleanChildEnv({}) }
+          );
+        } else if (method === 'explorer-vbs') {
+          appendUpdateLog('Launching run-update.vbs via explorer.exe (shell-detached, hidden)...');
+          const child = spawn(explorerExe, [runVbsPath], {
             detached: true,
             cwd: updatesRootDir,
             stdio: 'ignore',
@@ -832,14 +970,26 @@ function createUpdater({ app, getCurrentVersion }) {
             env: buildCleanChildEnv({}),
           });
           child.unref();
+        } else if (method === 'wscript') {
+          if (!fs.existsSync(wscriptExe)) continue;
+          appendUpdateLog('Launching run-update.vbs via wscript.exe (hidden)...');
+          const child = spawn(wscriptExe, ['//B', '//NoLogo', runVbsPath], {
+            detached: true,
+            cwd: updatesRootDir,
+            stdio: 'ignore',
+            shell: false,
+            windowsHide: true,
+            env: buildCleanChildEnv({}),
+          });
+          child.unref();
         } else {
-          appendUpdateLog(`Launching apply-update.cmd via cmd.exe...`);
+          appendUpdateLog('Launching apply-update.cmd via hidden cmd.exe fallback...');
           const child = spawn(cmdExe, ['/d', '/c', scriptPath], {
             detached: true,
             cwd: updatesRootDir,
             stdio: 'ignore',
             shell: false,
-            windowsHide: false,
+            windowsHide: true,
             env: buildCleanChildEnv({}),
           });
           child.unref();

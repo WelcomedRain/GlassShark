@@ -114,10 +114,18 @@ export interface UpdaterConfig {
   repo: string;
   branch: string;
   autoCheckOnStartup: boolean;
+  checkIntervalMinutes: number;
+  autoInstallUpdates: boolean;
   lastCheckedAt: number | null;
   currentVersion: string;
   installDir?: string;
   lastUpdateLog?: string;
+}
+
+export interface UpdateStatusEvent {
+  updateAvailable: boolean;
+  latestVersion: string | null;
+  autoInstalling?: boolean;
 }
 
 export interface UpdateReleaseAsset {
@@ -262,7 +270,12 @@ export interface GlassSharkDesktopApi {
   updateTrayBadge: (unreadAlertsCount: number, isSnoozed: boolean) => Promise<boolean>;
   getUpdaterConfig: () => Promise<UpdaterConfig>;
   saveUpdaterConfig: (
-    patch: Partial<Pick<UpdaterConfig, 'repo' | 'branch' | 'autoCheckOnStartup'>>
+    patch: Partial<
+      Pick<
+        UpdaterConfig,
+        'repo' | 'branch' | 'autoCheckOnStartup' | 'checkIntervalMinutes' | 'autoInstallUpdates'
+      >
+    >
   ) => Promise<UpdaterConfig>;
   checkForUpdates: (repo?: string) => Promise<UpdateCheckResult>;
   downloadAndInstallUpdate: (payload: {
@@ -271,6 +284,7 @@ export interface GlassSharkDesktopApi {
     expectedSha256: string | null;
   }) => Promise<{ ok: boolean; action?: string; sha256?: string; error?: string }>;
   onUpdateProgress: (callback: (progress: UpdateProgress) => void) => () => void;
+  onUpdateStatus?: (callback: (status: UpdateStatusEvent) => void) => () => void;
   onTrayAction: (callback: (action: string) => void) => () => void;
   runSpeedTest: () => Promise<SpeedTestRunResult>;
   cancelSpeedTest: () => Promise<boolean>;

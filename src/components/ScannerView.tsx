@@ -45,6 +45,8 @@ interface ScannerViewProps {
   eeroNodes?: EeroNodeInfo[];
   eeroSyncing?: boolean;
   eeroError?: string | null;
+  routerProvider?: 'none' | 'eero';
+  onOpenRouterSync?: () => void;
   onStartEeroLogin?: (identifier: string) => Promise<EeroSyncResult>;
   onVerifyEeroLogin?: (code: string) => Promise<EeroSyncResult>;
   onSyncEeroNow?: () => Promise<EeroSyncResult>;
@@ -257,6 +259,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
   eeroNodes = [],
   eeroSyncing = false,
   eeroError = null,
+  routerProvider = 'none',
+  onOpenRouterSync,
   onStartEeroLogin,
   onVerifyEeroLogin,
   onSyncEeroNow,
@@ -487,6 +491,8 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
           eeroNodes={eeroNodes}
           eeroSyncing={eeroSyncing}
           eeroError={eeroError}
+          routerProvider={routerProvider}
+          onOpenRouterSync={onOpenRouterSync}
           onStartEeroLogin={onStartEeroLogin}
           onVerifyEeroLogin={onVerifyEeroLogin}
           onSyncEeroNow={onSyncEeroNow}

@@ -57,6 +57,17 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
     return () => ipcRenderer.removeListener('glassshark:updater-progress', listener);
   },
 
+  onUpdateStatus: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, status) => {
+      if (status && typeof status === 'object') {
+        callback(status);
+      }
+    };
+    ipcRenderer.on('glassshark:updater-status', listener);
+    return () => ipcRenderer.removeListener('glassshark:updater-status', listener);
+  },
+
   onTrayAction: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const listener = (_event, action) => {

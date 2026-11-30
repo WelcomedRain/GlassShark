@@ -19,15 +19,27 @@ interface UpdateModalProps {
   open: boolean;
   onClose: () => void;
   onUpdateAvailabilityChange?: (available: boolean, latestVersion?: string) => void;
+  onConfigChanged?: (cfg: Partial<UpdaterConfig>) => void;
 }
 
 const WEB_PREVIEW_REPO_KEY = 'glassshark_github_repo_v1';
 const WEB_PREVIEW_BRANCH_KEY = 'glassshark_github_branch_v1';
+const WEB_PREVIEW_INTERVAL_KEY = 'glassshark_update_interval_v1';
+const WEB_PREVIEW_AUTOINSTALL_KEY = 'glassshark_update_autoinstall_v1';
+
+const CHECK_INTERVAL_OPTIONS = [
+  { minutes: 60, label: 'Every 1 hour' },
+  { minutes: 120, label: 'Every 2 hours (Recommended)' },
+  { minutes: 360, label: 'Every 6 hours' },
+  { minutes: 1440, label: 'Every 24 hours' },
+  { minutes: 0, label: 'Manual only' },
+] as const;
 
 export const UpdateModal: React.FC<UpdateModalProps> = ({
   open,
   onClose,
   onUpdateAvailabilityChange,
+  onConfigChanged,
 }) => {
   const desktopApi =
     typeof window !== 'undefined' && window.glasssharkDesktop?.isDesktop
@@ -37,7 +49,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const [repo, setRepo] = useState('');
   const [branch, setBranch] = useState('main');
   const [autoCheckOnStartup, setAutoCheckOnStartup] = useState(true);
-  const [currentVersion, setCurrentVersion] = useState('1.0.9');
+  const [checkIntervalMinutes, setCheckIntervalMinutes] = useState(120);
+  const [autoInstallUpdates, setAutoInstallUpdates] = useState(false);
+  const [currentVersion, setCurrentVersion] = useState('1.0.10');
   const [installDir, setInstallDir] = useState('');
   const [lastUpdateLog, setLastUpdateLog] = useState('');
   const [showUpdateLog, setShowUpdateLog] = useState(false);
@@ -60,7 +74,11 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           setRepo(cfg.repo || '');
           setBranch(cfg.branch || 'main');
           setAutoCheckOnStartup(cfg.autoCheckOnStartup);
-          setCurrentVersion(cfg.currentVersion || '1.0.9');
+          setCheckIntervalMinutes(
+            typeof cfg.checkIntervalMinutes === 'number' ? cfg.checkIntervalMinutes : 120
+          );
+          setAutoInstallUpdates(Boolean(cfg.autoInstallUpdates));
+          setCurrentVersion(cfg.currentVersion || '1.0.10');
           setInstallDir(cfg.installDir || '');
           setLastUpdateLog(cfg.lastUpdateLog || '');
         })
@@ -69,6 +87,11 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       try {
         setRepo(localStorage.getItem(WEB_PREVIEW_REPO_KEY) || '');
         setBranch(localStorage.getItem(WEB_PREVIEW_BRANCH_KEY) || 'main');
+        const storedInt = Number(localStorage.getItem(WEB_PREVIEW_INTERVAL_KEY));
+        if ([0, 60, 120, 360, 1440].includes(storedInt)) {
+          setCheckIntervalMinutes(storedInt);
+        }
+        setAutoInstallUpdates(localStorage.getItem(WEB_PREVIEW_AUTOINSTALL_KEY) === 'true');
       } catch {
         // ignore
       }
@@ -91,6 +114,34 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       .replace(/\.git$/i, '')
       .replace(/^\/+|\/+$/g, '');
 
+  const persistAutomationPref = async (
+    patch: Partial<Pick<UpdaterConfig, 'autoCheckOnStartup' | 'checkIntervalMinutes' | 'autoInstallUpdates'>>
+  ) => {
+    setError(null);
+    if (desktopApi) {
+      try {
+        const saved = await desktopApi.saveUpdaterConfig(patch);
+        onConfigChanged?.(saved);
+        setSavedNotice(true);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to save update preference.');
+      }
+    } else {
+      try {
+        if (patch.checkIntervalMinutes !== undefined) {
+          localStorage.setItem(WEB_PREVIEW_INTERVAL_KEY, String(patch.checkIntervalMinutes));
+        }
+        if (patch.autoInstallUpdates !== undefined) {
+          localStorage.setItem(WEB_PREVIEW_AUTOINSTALL_KEY, String(patch.autoInstallUpdates));
+        }
+        onConfigChanged?.(patch);
+        setSavedNotice(true);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -104,9 +155,12 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           repo: normalizedRepo,
           branch: normalizedBranch,
           autoCheckOnStartup,
+          checkIntervalMinutes,
+          autoInstallUpdates,
         });
         setRepo(saved.repo);
         setBranch(saved.branch);
+        onConfigChanged?.(saved);
         setSavedNotice(true);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to save update settings.');
@@ -115,8 +169,17 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       try {
         localStorage.setItem(WEB_PREVIEW_REPO_KEY, normalizedRepo);
         localStorage.setItem(WEB_PREVIEW_BRANCH_KEY, normalizedBranch);
+        localStorage.setItem(WEB_PREVIEW_INTERVAL_KEY, String(checkIntervalMinutes));
+        localStorage.setItem(WEB_PREVIEW_AUTOINSTALL_KEY, String(autoInstallUpdates));
         setRepo(normalizedRepo);
         setBranch(normalizedBranch);
+        onConfigChanged?.({
+          repo: normalizedRepo,
+          branch: normalizedBranch,
+          autoCheckOnStartup,
+          checkIntervalMinutes,
+          autoInstallUpdates,
+        });
         setSavedNotice(true);
       } catch {
         setError('Unable to save settings in browser storage.');
@@ -134,11 +197,14 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     try {
       if (desktopApi) {
         if (normalizedRepo) {
-          await desktopApi.saveUpdaterConfig({
+          const saved = await desktopApi.saveUpdaterConfig({
             repo: normalizedRepo,
             branch: normalizedBranch,
             autoCheckOnStartup,
+            checkIntervalMinutes,
+            autoInstallUpdates,
           });
+          onConfigChanged?.(saved);
         }
         const checkRes = await desktopApi.checkForUpdates(normalizedRepo);
         setResult(checkRes);
@@ -298,16 +364,74 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={autoCheckOnStartup}
-                  onChange={(e) => setAutoCheckOnStartup(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
-                />
-                Automatically check GitHub when GlassShark starts
-              </label>
+            <div className="grid grid-cols-1 gap-3 border-t border-slate-200/80 pt-3.5 sm:grid-cols-12 dark:border-white/10">
+              <div className="sm:col-span-5">
+                <label
+                  htmlFor="updater-check-interval"
+                  className="block text-[11px] font-medium text-slate-600 dark:text-slate-400"
+                >
+                  Background Check Schedule
+                </label>
+                <select
+                  id="updater-check-interval"
+                  value={checkIntervalMinutes}
+                  onChange={(e) => {
+                    const nextVal = Number(e.target.value);
+                    setCheckIntervalMinutes(nextVal);
+                    persistAutomationPref({ checkIntervalMinutes: nextVal });
+                  }}
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-white/15 dark:bg-slate-900 dark:text-slate-100"
+                >
+                  {CHECK_INTERVAL_OPTIONS.map((opt) => (
+                    <option key={opt.minutes} value={opt.minutes}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-7 flex flex-col justify-center gap-2 pt-1 sm:pt-4">
+                <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoCheckOnStartup}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setAutoCheckOnStartup(next);
+                      persistAutomationPref({ autoCheckOnStartup: next });
+                    }}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                  />
+                  Check GitHub automatically when GlassShark starts
+                </label>
+
+                <label className="inline-flex items-start gap-2 text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoInstallUpdates}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setAutoInstallUpdates(next);
+                      persistAutomationPref({ autoInstallUpdates: next });
+                    }}
+                    className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                  />
+                  <span>
+                    <span className="font-medium text-slate-900 dark:text-slate-100">
+                      Install verified updates automatically
+                    </span>
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      Downloads, checks SHA-256, updates in place, and silently relaunches GlassShark
+                    </span>
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                {savedNotice ? 'Update preferences saved.' : ''}
+              </div>
 
               <div className="flex items-center gap-2">
                 <button
@@ -327,12 +451,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 </button>
               </div>
             </div>
-
-            {savedNotice && (
-              <div className="text-emerald-600 dark:text-emerald-400">
-                GitHub repository settings saved.
-              </div>
-            )}
           </form>
 
           {error && (
@@ -483,9 +601,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               How Automatic GitHub Updates Work
             </div>
             <p>
-              GlassShark updates your exact active install folder in place from your GitHub Release{' '}
-              <span className="font-mono">.zip</span> package (works in any custom folder), verifies the
-              SHA-256 checksum, and automatically restarts GlassShark once replacement finishes.
+              GlassShark updates your exact active install folder silently in place from your GitHub Release{' '}
+              <span className="font-mono">.zip</span> package, verifies the SHA-256 checksum, and automatically
+              relaunches with no lingering Command Prompt. When GlassShark is started elevated (for example via
+              Windows Task Scheduler), updates also apply and relaunch with no Windows UAC prompt.
             </p>
           </div>
         </div>

@@ -31,6 +31,11 @@ let eeroClient = null;
 let currentViewMode = 'expanded';
 let isApplyingBounds = false;
 let modeBoundsStore = null;
+let updateCheckStartupTimer = null;
+let updateCheckIntervalTimer = null;
+let updateCheckInFlight = false;
+let updateInstallInFlight = false;
+let attemptedAutoInstallVersion = null;
 
 function loadNativeImageFromCandidates(candidates, resizeSize) {
   for (const filePath of candidates) {
@@ -671,50 +676,36 @@ function registerIpcHandlers() {
   ipcMain.handle('glassshark:updater-save-config', (event, patch) => {
     if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
     if (!patch || typeof patch !== 'object') throw new Error('Invalid config.');
-    return {
+    const saved = {
       ...updater.saveConfig(patch),
       currentVersion: app.getVersion(),
     };
+    scheduleBackgroundUpdateChecks();
+    return saved;
   });
 
   ipcMain.handle('glassshark:updater-check', async (event, payload) => {
     if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
     const overrideRepo = payload && typeof payload.repo === 'string' ? payload.repo : undefined;
-    return updater.checkForUpdates(overrideRepo);
+    const res = await updater.checkForUpdates(overrideRepo);
+    if (mainWindow && !mainWindow.isDestroyed() && res.ok) {
+      mainWindow.webContents.send('glassshark:updater-status', {
+        updateAvailable: Boolean(res.updateAvailable),
+        latestVersion: res.latestVersion || null,
+        autoInstalling: false,
+      });
+    }
+    return res;
   });
 
   ipcMain.handle('glassshark:updater-install', async (event, payload) => {
     if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
     if (!payload || typeof payload !== 'object') throw new Error('Invalid update payload.');
-    const res = await updater.downloadAndInstallUpdate(
-      {
-        downloadUrl: payload.downloadUrl,
-        assetName: payload.assetName,
-        expectedSha256: payload.expectedSha256,
-      },
-      (progress) => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('glassshark:updater-progress', progress);
-        }
-      }
-    );
-    if (res.ok) {
-      isQuitting = true;
-      saveWindowBounds(mainWindow);
-      writeModeBoundsStore(true);
-      setTimeout(() => {
-        try {
-          if (tray && !tray.isDestroyed()) {
-            tray.destroy();
-          }
-          app.releaseSingleInstanceLock();
-        } catch {
-          // ignore cleanup failure
-        }
-        app.exit(0);
-      }, 650);
-    }
-    return res;
+    return triggerUpdateInstallAndExit({
+      downloadUrl: payload.downloadUrl,
+      assetName: payload.assetName,
+      expectedSha256: payload.expectedSha256,
+    });
   });
   // eero Cloud Integration IPC Handlers (token stays encrypted in main process only)
   ipcMain.handle('glassshark:eero-status', (event) => {
@@ -745,6 +736,111 @@ function registerIpcHandlers() {
   });
 }
 
+async function triggerUpdateInstallAndExit(payload) {
+  if (!updater || updateInstallInFlight) {
+    return { ok: false, error: 'An update installation is already in progress.' };
+  }
+  updateInstallInFlight = true;
+  try {
+    const res = await updater.downloadAndInstallUpdate(payload, (progress) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('glassshark:updater-progress', progress);
+      }
+    });
+    if (res.ok) {
+      isQuitting = true;
+      saveWindowBounds(mainWindow);
+      writeModeBoundsStore(true);
+      setTimeout(() => {
+        try {
+          if (tray && !tray.isDestroyed()) {
+            tray.destroy();
+          }
+          app.releaseSingleInstanceLock();
+        } catch {
+          // ignore cleanup failure
+        }
+        app.exit(0);
+      }, 650);
+    } else {
+      updateInstallInFlight = false;
+    }
+    return res;
+  } catch (err) {
+    updateInstallInFlight = false;
+    throw err;
+  }
+}
+
+async function runBackgroundUpdateCheck() {
+  if (!updater || isQuitting || updateCheckInFlight || updateInstallInFlight) return;
+  const cfg = updater.getConfig();
+  if (!cfg.repo) return;
+
+  updateCheckInFlight = true;
+  try {
+    const res = await updater.checkForUpdates();
+    if (!res || !res.ok) return;
+
+    const latestVersion = res.latestVersion || null;
+    const updateAvailable = Boolean(res.updateAvailable && latestVersion);
+    const shouldAutoInstall =
+      updateAvailable &&
+      cfg.autoInstallUpdates &&
+      process.platform === 'win32' &&
+      res.asset &&
+      res.asset.kind === 'zip' &&
+      attemptedAutoInstallVersion !== latestVersion;
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('glassshark:updater-status', {
+        updateAvailable,
+        latestVersion,
+        autoInstalling: Boolean(shouldAutoInstall),
+      });
+    }
+
+    if (shouldAutoInstall) {
+      attemptedAutoInstallVersion = latestVersion;
+      try {
+        await triggerUpdateInstallAndExit({
+          downloadUrl: res.asset.downloadUrl,
+          assetName: res.asset.name,
+          expectedSha256: res.asset.expectedSha256,
+        });
+      } catch {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('glassshark:updater-status', {
+            updateAvailable: true,
+            latestVersion,
+            autoInstalling: false,
+          });
+        }
+      }
+    }
+  } catch {
+    // Silent background check failure
+  } finally {
+    updateCheckInFlight = false;
+  }
+}
+
+function scheduleBackgroundUpdateChecks() {
+  if (updateCheckIntervalTimer) {
+    clearInterval(updateCheckIntervalTimer);
+    updateCheckIntervalTimer = null;
+  }
+  if (!updater) return;
+  const cfg = updater.getConfig();
+  const intervalMin = Number(cfg.checkIntervalMinutes) || 0;
+  if (!cfg.repo || intervalMin <= 0) return;
+
+  const intervalMs = Math.max(15, intervalMin) * 60 * 1000;
+  updateCheckIntervalTimer = setInterval(() => {
+    runBackgroundUpdateCheck();
+  }, intervalMs);
+}
+
 // Enforce single desktop instance
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -759,15 +855,27 @@ if (!gotLock) {
     updater = createUpdater({
       app,
       getCurrentVersion: () => app.getVersion(),
+      checkIsAdmin: () => bridge.checkAdminPrivileges(),
     });
     eeroClient = createEeroClient({ app, safeStorage });
     registerIpcHandlers();
     createTray();
     createMainWindow();
+
+    // Schedule periodic background update checks and optional startup check
+    scheduleBackgroundUpdateChecks();
+    const initialCfg = updater.getConfig();
+    if (initialCfg.repo && initialCfg.autoCheckOnStartup) {
+      updateCheckStartupTimer = setTimeout(() => {
+        runBackgroundUpdateCheck();
+      }, 10000);
+    }
   });
 
   app.on('before-quit', () => {
     isQuitting = true;
+    if (updateCheckStartupTimer) clearTimeout(updateCheckStartupTimer);
+    if (updateCheckIntervalTimer) clearInterval(updateCheckIntervalTimer);
     speedTest.cancelSpeedTest();
     saveWindowBounds(mainWindow);
     writeModeBoundsStore(true);

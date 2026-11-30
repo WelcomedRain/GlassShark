@@ -11,6 +11,7 @@ import {
   Download,
   Gauge,
   Globe,
+  Info,
   Layers,
   Maximize2,
   Menu,
@@ -18,15 +19,18 @@ import {
   Palette,
   Play,
   Radar,
+  Router,
   Settings,
   Shield,
   X,
   Zap,
 } from 'lucide-react';
+import { AboutModal, RouterSyncProvider } from './components/AboutModal';
 import { AlertsView } from './components/AlertsView';
 import { AppInspectorDrawer } from './components/AppInspectorDrawer';
 import { CompactTrafficBar } from './components/CompactTrafficBar';
 import { DesignGalleryModal } from './components/DesignGalleryModal';
+import { EeroConnectModal } from './components/EeroConnectModal';
 import { FirewallView } from './components/FirewallView';
 import { GraphView } from './components/GraphView';
 import { HardwareView } from './components/HardwareView';
@@ -109,7 +113,19 @@ export default function App() {
   const [isMinimized, setIsMinimized] = useState(false);
   const [designModalOpen, setDesignModalOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [aboutModalOpen, setAboutModalOpen] = useState(false);
+  const [routerSyncModalOpen, setRouterSyncModalOpen] = useState(false);
+  const [routerProvider, setRouterProvider] = usePersistentState<RouterSyncProvider>(
+    'glassshark_router_provider_v1',
+    'none'
+  );
+  const autoSelectedEeroRef = useRef(false);
+  const [currentAppVersion, setCurrentAppVersion] = useState('1.0.10');
   const [updateBadgeVersion, setUpdateBadgeVersion] = useState<string | null>(null);
+  const [autoInstallingVersion, setAutoInstallingVersion] = useState<string | null>(null);
+  const [updaterCheckInterval, setUpdaterCheckInterval] = useState<number>(120);
+  const [updaterAutoInstall, setUpdaterAutoInstall] = useState<boolean>(false);
+  const [updaterRepoConfigured, setUpdaterRepoConfigured] = useState<boolean>(false);
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const settingsMenuRef = useRef<HTMLDivElement | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -137,28 +153,93 @@ export default function App() {
     );
   }, [monitor.unreadAlertsCount, monitor.isSnoozed]);
 
-  // Background GitHub update check on startup in Electron (when repo configured & auto-check enabled)
+  // Sync updater config & listen for background update checks / auto-install status from Electron main process
   useEffect(() => {
     const api = window.glasssharkDesktop;
-    if (!api?.isDesktop) return;
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
+    if (!api?.isDesktop) {
       try {
-        const cfg = await api.getUpdaterConfig();
-        if (cancelled || !cfg.repo || !cfg.autoCheckOnStartup) return;
-        const res = await api.checkForUpdates();
-        if (!cancelled && res.ok && res.updateAvailable && res.latestVersion) {
-          setUpdateBadgeVersion(res.latestVersion);
-        }
+        const storedInt = Number(localStorage.getItem('glassshark_update_interval_v1'));
+        if ([0, 60, 120, 360, 1440].includes(storedInt)) setUpdaterCheckInterval(storedInt);
+        setUpdaterAutoInstall(localStorage.getItem('glassshark_update_autoinstall_v1') === 'true');
+        setUpdaterRepoConfigured(Boolean(localStorage.getItem('glassshark_github_repo_v1')));
       } catch {
-        // Silent background check failure
+        // ignore
       }
-    }, 8000);
+      return;
+    }
+
+    let cancelled = false;
+    api
+      .getUpdaterConfig()
+      .then((cfg) => {
+        if (cancelled) return;
+        if (cfg.currentVersion) setCurrentAppVersion(cfg.currentVersion);
+        setUpdaterRepoConfigured(Boolean(cfg.repo));
+        setUpdaterCheckInterval(
+          typeof cfg.checkIntervalMinutes === 'number' ? cfg.checkIntervalMinutes : 120
+        );
+        setUpdaterAutoInstall(Boolean(cfg.autoInstallUpdates));
+      })
+      .catch(() => {});
+
+    const unsubscribeStatus = api.onUpdateStatus?.((status) => {
+      if (cancelled) return;
+      if (status.updateAvailable && status.latestVersion) {
+        setUpdateBadgeVersion(status.latestVersion);
+        setAutoInstallingVersion(status.autoInstalling ? status.latestVersion : null);
+      } else {
+        setUpdateBadgeVersion(null);
+        setAutoInstallingVersion(null);
+      }
+    });
+
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      unsubscribeStatus?.();
     };
   }, []);
+
+  const handleQuickUpdaterPrefChange = async (patch: {
+    checkIntervalMinutes?: number;
+    autoInstallUpdates?: boolean;
+  }) => {
+    if (patch.checkIntervalMinutes !== undefined) {
+      setUpdaterCheckInterval(patch.checkIntervalMinutes);
+    }
+    if (patch.autoInstallUpdates !== undefined) {
+      setUpdaterAutoInstall(patch.autoInstallUpdates);
+    }
+    const api = window.glasssharkDesktop;
+    if (api?.isDesktop) {
+      try {
+        const saved = await api.saveUpdaterConfig(patch);
+        setUpdaterCheckInterval(saved.checkIntervalMinutes);
+        setUpdaterAutoInstall(saved.autoInstallUpdates);
+        setUpdaterRepoConfigured(Boolean(saved.repo));
+      } catch {
+        // ignore
+      }
+    } else {
+      try {
+        if (patch.checkIntervalMinutes !== undefined) {
+          localStorage.setItem('glassshark_update_interval_v1', String(patch.checkIntervalMinutes));
+        }
+        if (patch.autoInstallUpdates !== undefined) {
+          localStorage.setItem('glassshark_update_autoinstall_v1', String(patch.autoInstallUpdates));
+        }
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  // Keep existing connected eero accounts seamlessly enabled under the optional Router Sync selector
+  useEffect(() => {
+    if (monitor.eeroStatus?.connected && !autoSelectedEeroRef.current) {
+      autoSelectedEeroRef.current = true;
+      setRouterProvider('eero');
+    }
+  }, [monitor.eeroStatus?.connected, setRouterProvider]);
 
   // Sync Expanded / Focus view mode with native Electron window size & placement memory
   useEffect(() => {
@@ -220,6 +301,10 @@ export default function App() {
       if (e.key === 'Escape') {
         if (settingsMenuOpen) {
           setSettingsMenuOpen(false);
+        } else if (aboutModalOpen) {
+          setAboutModalOpen(false);
+        } else if (routerSyncModalOpen) {
+          setRouterSyncModalOpen(false);
         } else if (updateModalOpen) {
           setUpdateModalOpen(false);
         } else if (designModalOpen) {
@@ -235,7 +320,16 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewDensity, settingsMenuOpen, designModalOpen, updateModalOpen, inspectedAppId, monitor]);
+  }, [
+    viewDensity,
+    settingsMenuOpen,
+    aboutModalOpen,
+    routerSyncModalOpen,
+    designModalOpen,
+    updateModalOpen,
+    inspectedAppId,
+    monitor,
+  ]);
 
   const inspectedApp = inspectedAppId
     ? monitor.apps.find((a) => a.id === inspectedAppId) ?? null
@@ -508,9 +602,11 @@ export default function App() {
             : `${tokens.border} hover:bg-slate-100 dark:hover:bg-white/5`
         }`}
         title={
-          updateBadgeVersion
-            ? `Update v${updateBadgeVersion} available on GitHub`
-            : 'Check GitHub for GlassShark updates'
+          autoInstallingVersion
+            ? `Automatically installing GlassShark v${autoInstallingVersion}...`
+            : updateBadgeVersion
+              ? `Update v${updateBadgeVersion} available on GitHub`
+              : 'Check GitHub for GlassShark updates'
         }
       >
         <Download
@@ -519,7 +615,11 @@ export default function App() {
           }`}
         />
         <span className="hidden xl:inline">
-          {updateBadgeVersion ? `Update v${updateBadgeVersion}` : 'Updates'}
+          {autoInstallingVersion
+            ? `Installing v${autoInstallingVersion}...`
+            : updateBadgeVersion
+              ? `Update v${updateBadgeVersion}`
+              : 'Updates'}
         </span>
       </button>
 
@@ -533,7 +633,7 @@ export default function App() {
               ? 'border-amber-500/50 bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300'
               : `${tokens.border} hover:bg-slate-100 dark:hover:bg-white/5`
           }`}
-          title="Settings: Designs, Snooze Monitoring, and Threat Drills"
+          title="Settings: Appearance, Router Sync, Updates, Snooze, Drills & About"
           aria-expanded={settingsMenuOpen}
         >
           <Settings
@@ -554,7 +654,7 @@ export default function App() {
 
         {settingsMenuOpen && (
           <div
-            className={`absolute right-0 mt-2 w-72 rounded-xl border shadow-xl backdrop-blur-md z-50 divide-y ${tokens.surface} ${tokens.divider}`}
+            className={`absolute right-0 mt-2 w-76 max-h-[82vh] overflow-y-auto rounded-xl border shadow-xl backdrop-blur-md z-50 divide-y ${tokens.surface} ${tokens.divider}`}
           >
             {/* Section 1: Designs & Themes */}
             <div className="p-2">
@@ -582,6 +682,153 @@ export default function App() {
                 </span>
                 <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
               </button>
+            </div>
+
+            {/* Section 1B: Optional Router Sync */}
+            <div className="p-2.5 space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <span className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <Router className="h-3.5 w-3.5" />
+                  Router Sync (Optional)
+                </span>
+                {monitor.eeroStatus?.connected && (
+                  <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                    Connected
+                  </span>
+                )}
+              </div>
+
+              <div className="px-1">
+                <label htmlFor="settings-router-provider" className="sr-only">
+                  Router Sync Provider
+                </label>
+                <select
+                  id="settings-router-provider"
+                  value={routerProvider}
+                  onChange={(e) => {
+                    const next = e.target.value as RouterSyncProvider;
+                    setRouterProvider(next);
+                    if (next === 'eero' && !monitor.eeroStatus?.connected) {
+                      setSettingsMenuOpen(false);
+                      setRouterSyncModalOpen(true);
+                    }
+                  }}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-sky-500 focus:outline-none dark:border-white/15 dark:bg-slate-900 dark:text-slate-100"
+                >
+                  <option value="none">Standard LAN Only (Any Router)</option>
+                  <option value="eero">eero Mesh Router</option>
+                </select>
+              </div>
+
+              {routerProvider === 'eero' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsMenuOpen(false);
+                    setRouterSyncModalOpen(true);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                >
+                  <span className="min-w-0">
+                    <span className="block font-medium text-slate-900 dark:text-slate-100">
+                      {monitor.eeroStatus?.connected
+                        ? `Manage eero${monitor.eeroStatus.networkName ? ` · ${monitor.eeroStatus.networkName}` : ''}`
+                        : 'Sign in to eero Mesh'}
+                    </span>
+                    <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">
+                      {monitor.eeroStatus?.connected
+                        ? `${monitor.eeroNodes.length} mesh nodes · ${monitor.eeroStatus.deviceCount} devices`
+                        : 'Import names, Wi-Fi bands & mesh nodes'}
+                    </span>
+                  </span>
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                </button>
+              ) : (
+                <div className="px-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                  Works on any network via local LAN discovery. Choose a router integration if supported.
+                </div>
+              )}
+            </div>
+
+            {/* Section 1C: Updates (Automatic vs Manual) */}
+            <div className="p-2.5 space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <span className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <Download className="h-3.5 w-3.5" />
+                  Updates
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsMenuOpen(false);
+                    setUpdateModalOpen(true);
+                  }}
+                  className="text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400"
+                >
+                  {updaterRepoConfigured ? 'Check / Details' : 'Set GitHub Repo'}
+                </button>
+              </div>
+
+              <div
+                className={`grid grid-cols-2 gap-1 rounded-md p-0.5 ${tokens.segmentedBg}`}
+                role="group"
+                aria-label="Update mode"
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleQuickUpdaterPrefChange({
+                      autoInstallUpdates: true,
+                      checkIntervalMinutes: updaterCheckInterval > 0 ? updaterCheckInterval : 120,
+                    })
+                  }
+                  className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
+                    updaterAutoInstall
+                      ? tokens.segmentedActive
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Automatic
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleQuickUpdaterPrefChange({
+                      autoInstallUpdates: false,
+                    })
+                  }
+                  className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
+                    !updaterAutoInstall
+                      ? tokens.segmentedActive
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Manual
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 px-1">
+                <label
+                  htmlFor="settings-update-interval"
+                  className="text-xs text-slate-700 dark:text-slate-200"
+                >
+                  Check schedule
+                </label>
+                <select
+                  id="settings-update-interval"
+                  value={updaterCheckInterval}
+                  onChange={(e) =>
+                    handleQuickUpdaterPrefChange({ checkIntervalMinutes: Number(e.target.value) })
+                  }
+                  className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 focus:border-sky-500 focus:outline-none dark:border-white/15 dark:bg-slate-900 dark:text-slate-100"
+                >
+                  <option value={60}>Every 1 hr</option>
+                  <option value={120}>Every 2 hrs</option>
+                  <option value={360}>Every 6 hrs</option>
+                  <option value={1440}>Every 24 hrs</option>
+                  <option value={0}>Manual only</option>
+                </select>
+              </div>
             </div>
 
             {/* Section 2: Snooze Monitoring */}
@@ -686,6 +933,32 @@ export default function App() {
                   Tier 2 Anomaly
                 </button>
               </div>
+            </div>
+
+            {/* Section 4: About GlassShark */}
+            <div className="p-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsMenuOpen(false);
+                  setAboutModalOpen(true);
+                }}
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Info className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+                  <span className="min-w-0">
+                    <span className="block font-medium text-slate-900 dark:text-slate-100">
+                      About GlassShark
+                    </span>
+                    <span className="block font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      v{currentAppVersion}
+                      {updateBadgeVersion ? ` · v${updateBadgeVersion} available` : ' · GitHub & Build Info'}
+                    </span>
+                  </span>
+                </span>
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              </button>
             </div>
           </div>
         )}
@@ -922,6 +1195,8 @@ export default function App() {
           eeroNodes={monitor.eeroNodes}
           eeroSyncing={monitor.eeroSyncing}
           eeroError={monitor.eeroError}
+          routerProvider={routerProvider}
+          onOpenRouterSync={() => setRouterSyncModalOpen(true)}
           onStartEeroLogin={monitor.startEeroLogin}
           onVerifyEeroLogin={monitor.verifyEeroLogin}
           onSyncEeroNow={monitor.syncEeroNow}
@@ -1352,6 +1627,50 @@ export default function App() {
         onUpdateAvailabilityChange={(available, latestVersion) => {
           setUpdateBadgeVersion(available && latestVersion ? latestVersion : null);
         }}
+        onConfigChanged={(cfg) => {
+          if (typeof cfg.currentVersion === 'string' && cfg.currentVersion) {
+            setCurrentAppVersion(cfg.currentVersion);
+          }
+          if (typeof cfg.checkIntervalMinutes === 'number') {
+            setUpdaterCheckInterval(cfg.checkIntervalMinutes);
+          }
+          if (typeof cfg.autoInstallUpdates === 'boolean') {
+            setUpdaterAutoInstall(cfg.autoInstallUpdates);
+          }
+          if (typeof cfg.repo === 'string') {
+            setUpdaterRepoConfigured(Boolean(cfg.repo));
+          }
+        }}
+      />
+
+      <EeroConnectModal
+        open={routerSyncModalOpen}
+        tokens={tokens}
+        isWindowsDesktop={monitor.isWindowsDesktop}
+        eeroStatus={monitor.eeroStatus}
+        eeroNodes={monitor.eeroNodes}
+        eeroSyncing={monitor.eeroSyncing}
+        eeroError={monitor.eeroError}
+        onClose={() => setRouterSyncModalOpen(false)}
+        onStartLogin={monitor.startEeroLogin}
+        onVerifyLogin={monitor.verifyEeroLogin}
+        onSyncNow={monitor.syncEeroNow}
+        onDisconnect={monitor.disconnectEero}
+        onClearError={monitor.clearEeroError}
+      />
+
+      <AboutModal
+        open={aboutModalOpen}
+        onClose={() => setAboutModalOpen(false)}
+        tokens={tokens}
+        isWindowsDesktop={monitor.isWindowsDesktop}
+        isAdmin={monitor.isAdmin}
+        updateBadgeVersion={updateBadgeVersion}
+        routerProvider={routerProvider}
+        eeroStatus={monitor.eeroStatus}
+        eeroNodes={monitor.eeroNodes}
+        onOpenUpdates={() => setUpdateModalOpen(true)}
+        onOpenRouterSync={() => setRouterSyncModalOpen(true)}
       />
 
       <ThreatInterventionPopup

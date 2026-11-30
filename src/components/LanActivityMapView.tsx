@@ -55,6 +55,8 @@ interface LanActivityMapViewProps {
   eeroNodes?: EeroNodeInfo[];
   eeroSyncing?: boolean;
   eeroError?: string | null;
+  routerProvider?: 'none' | 'eero';
+  onOpenRouterSync?: () => void;
   onStartEeroLogin?: (identifier: string) => Promise<EeroSyncResult>;
   onVerifyEeroLogin?: (code: string) => Promise<EeroSyncResult>;
   onSyncEeroNow?: () => Promise<EeroSyncResult>;
@@ -240,6 +242,8 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
   eeroNodes = [],
   eeroSyncing = false,
   eeroError = null,
+  routerProvider = 'none',
+  onOpenRouterSync,
   onStartEeroLogin,
   onVerifyEeroLogin,
   onSyncEeroNow,
@@ -611,27 +615,35 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setEeroModalOpen(true)}
-                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                  eeroStatus?.connected
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300'
-                    : `${tokens.border} text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/5`
-                }`}
-                title={
-                  eeroStatus?.connected
-                    ? `Connected to eero${eeroStatus.networkName ? ` (${eeroStatus.networkName})` : ''}`
-                    : 'Connect your eero router account to import device names, Wired/Wi-Fi bands, and mesh nodes'
-                }
-              >
-                <Router className="h-3.5 w-3.5" />
-                {eeroStatus?.connected
-                  ? eeroSyncing
-                    ? 'Syncing eero...'
-                    : `eero${eeroNodes.length > 0 ? ` (${eeroNodes.length} nodes)` : ' Synced'}`
-                  : 'Connect eero'}
-              </button>
+              {(routerProvider === 'eero' || eeroStatus?.connected) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOpenRouterSync) {
+                      onOpenRouterSync();
+                    } else {
+                      setEeroModalOpen(true);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                    eeroStatus?.connected
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300'
+                      : `${tokens.border} text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/5`
+                  }`}
+                  title={
+                    eeroStatus?.connected
+                      ? `Connected to eero${eeroStatus.networkName ? ` (${eeroStatus.networkName})` : ''}`
+                      : 'Connect your eero router account to import device names, Wired/Wi-Fi bands, and mesh nodes'
+                  }
+                >
+                  <Router className="h-3.5 w-3.5" />
+                  {eeroStatus?.connected
+                    ? eeroSyncing
+                      ? 'Syncing eero...'
+                      : `eero${eeroNodes.length > 0 ? ` (${eeroNodes.length} nodes)` : ' Synced'}`
+                    : 'Connect eero'}
+                </button>
+              )}
 
               <button
                 type="button"
