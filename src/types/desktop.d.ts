@@ -152,7 +152,7 @@ export interface UpdateCheckResult {
 }
 
 export interface UpdateProgress {
-  phase: 'downloading' | 'installing';
+  phase: 'downloading' | 'extracting' | 'installing';
   percent: number;
   receivedBytes: number;
   totalBytes: number;

@@ -37,7 +37,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const [repo, setRepo] = useState('');
   const [branch, setBranch] = useState('main');
   const [autoCheckOnStartup, setAutoCheckOnStartup] = useState(true);
-  const [currentVersion, setCurrentVersion] = useState('1.0.5');
+  const [currentVersion, setCurrentVersion] = useState('1.0.7');
   const [installDir, setInstallDir] = useState('');
   const [lastUpdateLog, setLastUpdateLog] = useState('');
   const [showUpdateLog, setShowUpdateLog] = useState(false);
@@ -60,7 +60,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           setRepo(cfg.repo || '');
           setBranch(cfg.branch || 'main');
           setAutoCheckOnStartup(cfg.autoCheckOnStartup);
-          setCurrentVersion(cfg.currentVersion || '1.0.5');
+          setCurrentVersion(cfg.currentVersion || '1.0.7');
           setInstallDir(cfg.installDir || '');
           setLastUpdateLog(cfg.lastUpdateLog || '');
         })
@@ -212,10 +212,22 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       if (!res.ok) {
         setError(res.error || 'Update installation failed.');
         setInstalling(false);
+        desktopApi
+          .getUpdaterConfig()
+          .then((cfg: UpdaterConfig) => {
+            if (cfg.lastUpdateLog) setLastUpdateLog(cfg.lastUpdateLog);
+          })
+          .catch(() => {});
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to download or install update.');
       setInstalling(false);
+      desktopApi
+        .getUpdaterConfig()
+        .then((cfg: UpdaterConfig) => {
+          if (cfg.lastUpdateLog) setLastUpdateLog(cfg.lastUpdateLog);
+        })
+        .catch(() => {});
     }
   };
 
@@ -400,7 +412,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                         <span>
                           {progress.phase === 'installing'
                             ? 'Applying update and restarting GlassShark...'
-                            : 'Downloading update from GitHub...'}
+                            : progress.phase === 'extracting'
+                              ? 'Extracting verified update package...'
+                              : 'Downloading update from GitHub...'}
                         </span>
                         <span>{progress.percent}%</span>
                       </div>

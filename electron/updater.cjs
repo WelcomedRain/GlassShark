@@ -1,7 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const fs = require('fs');
 const https = require('https');
 const path = require('path');
@@ -17,181 +17,82 @@ const ALLOWED_GITHUB_HOSTS = new Set([
 const REPO_RE = /^[A-Za-z0-9_.-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/;
 const BRANCH_RE = /^[A-Za-z0-9._/-]{1,64}$/;
 const SAFE_ASSET_RE = /^[A-Za-z0-9._ -]{1,128}\.(exe|zip)$/i;
+const UNSAFE_BATCH_CHARS_RE = /[\r\n&|<>%!^"]/;
 
-// Written to %TEMP%\GlassShark-Updates\apply-update.ps1 and invoked via -File
-// (avoids Windows 8,191-char command-line limits and AMSI blocks on large -EncodedCommand blobs).
-const APPLY_ZIP_UPDATE_PS = `$ErrorActionPreference = 'Continue'
-$zipPath = $env:GLASSSHARK_UPDATE_ZIP
-$appDir = $env:GLASSSHARK_APP_DIR
-$appExe = $env:GLASSSHARK_APP_EXE
-$parentPid = 0
-[void][int]::TryParse($env:GLASSSHARK_PARENT_PID, [ref]$parentPid)
+// Pure native Windows batch updater (zero PowerShell, zero .NET cold start, zero %TEMP% scripts).
+// Reads validated paths from %~dp0update-config.txt so it works identically whether launched
+// via explorer.exe (outside Task Scheduler Job Objects) or direct cmd.exe.
+const APPLY_ZIP_UPDATE_CMD_LINES = [
+  '@echo off',
+  'setlocal EnableExtensions',
+  'title GlassShark Updater',
+  'echo Updating GlassShark. Please wait - GlassShark will reopen automatically...',
+  'set "CFG_FILE=%~dp0update-config.txt"',
+  'if not exist "%CFG_FILE%" exit /b 1',
+  'for /f "usebackq tokens=1* delims==" %%A in ("%CFG_FILE%") do set "%%A=%%B"',
+  'if not defined LOG_FILE set "LOG_FILE=%~dp0last-update.log"',
+  'if defined FLAG_FILE echo started>"%FLAG_FILE%"',
+  'call :log "Helper started (native cmd). appDir=%APP_DIR%"',
+  'if not exist "%STAGE_ROOT%\\GlassShark.exe" (',
+  '  call :log "ERROR: Staged GlassShark.exe missing in %STAGE_ROOT%"',
+  '  exit /b 1',
+  ')',
+  'if not exist "%APP_DIR%\\GlassShark.exe" (',
+  '  call :log "ERROR: Target GlassShark.exe missing in %APP_DIR%"',
+  '  exit /b 1',
+  ')',
+  'set WAIT_COUNT=0',
+  ':wait_loop',
+  'tasklist /FI "IMAGENAME eq GlassShark.exe" 2>nul | find /I "GlassShark.exe" >nul',
+  'if errorlevel 1 goto app_closed',
+  'set /a WAIT_COUNT+=1',
+  'if %WAIT_COUNT% EQU 4 (',
+  '  call :log "Stopping lingering GlassShark processes..."',
+  '  taskkill /F /IM GlassShark.exe >nul 2>&1',
+  ')',
+  'if %WAIT_COUNT% GEQ 18 goto app_closed',
+  'ping -n 2 127.0.0.1 >nul',
+  'goto wait_loop',
+  ':app_closed',
+  'call :log "GlassShark exited (checks=%WAIT_COUNT%). Waiting for file handles..."',
+  'ping -n 2 127.0.0.1 >nul',
+  'set "COPY_OK=0"',
+  'set "ROBOCOPY_EXE=%SystemRoot%\\System32\\robocopy.exe"',
+  'if not exist "%ROBOCOPY_EXE%" goto try_xcopy',
+  '"%ROBOCOPY_EXE%" "%STAGE_ROOT%" "%APP_DIR%" /E /IS /IT /R:20 /W:1 /NP /NFL /NDL /NJH /NJS >nul 2>&1',
+  'set "RC=%ERRORLEVEL%"',
+  'if %RC% LSS 8 set "COPY_OK=1"',
+  'call :log "Robocopy finished with exit code %RC% (copyOk=%COPY_OK%)"',
+  'if "%COPY_OK%"=="1" goto after_copy',
+  ':try_xcopy',
+  'call :log "Falling back to xcopy..."',
+  'xcopy "%STAGE_ROOT%\\*" "%APP_DIR%\\" /E /Y /I /H /R >nul 2>&1',
+  'set "XC=%ERRORLEVEL%"',
+  'if "%XC%"=="0" set "COPY_OK=1"',
+  'call :log "xcopy finished with exit code %XC% (copyOk=%COPY_OK%)"',
+  ':after_copy',
+  'if exist "%APP_DIR%\\resources\\app.asar" (',
+  '  for %%F in ("%APP_DIR%\\resources\\app.asar") do call :log "Verified app.asar size=%%~zF modified=%%~tF"',
+  ')',
+  'if defined STAGE_DIR rmdir /S /Q "%STAGE_DIR%" >nul 2>&1',
+  'if defined ZIP_PATH del /F /Q "%ZIP_PATH%" >nul 2>&1',
+  'call :log "Relaunching %APP_EXE% (copyOk=%COPY_OK%)..."',
+  'start "" /D "%APP_DIR%" "%APP_EXE%"',
+  'ping -n 4 127.0.0.1 >nul',
+  'tasklist /FI "IMAGENAME eq GlassShark.exe" 2>nul | find /I "GlassShark.exe" >nul',
+  'if errorlevel 1 (',
+  '  call :log "Not detected after start; launching via explorer.exe..."',
+  '  explorer.exe "%APP_EXE%"',
+  ') else (',
+  '  call :log "Relaunch confirmed."',
+  ')',
+  'exit /b 0',
+  ':log',
+  'echo [%DATE% %TIME%] %~1>>"%LOG_FILE%"',
+  'exit /b 0',
+];
 
-$logDir = Join-Path ([System.IO.Path]::GetTempPath()) 'GlassShark-Updates'
-New-Item -ItemType Directory -Path $logDir -Force -ErrorAction SilentlyContinue | Out-Null
-$logFile = Join-Path $logDir 'last-update.log'
-
-# Reset log for this update run
-try { Set-Content -LiteralPath $logFile -Value '' -Encoding utf8 -ErrorAction SilentlyContinue } catch {}
-
-function Write-UpdateLog([string]$msg) {
-  try {
-    $ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
-    Add-Content -LiteralPath $logFile -Value "[$ts] $msg" -Encoding utf8 -ErrorAction SilentlyContinue
-  } catch {}
-}
-
-Write-UpdateLog "Updater started. appDir=$appDir parentPid=$parentPid"
-
-if (-not $zipPath -or -not (Test-Path -LiteralPath $zipPath)) {
-  Write-UpdateLog "ERROR: Missing update archive: $zipPath"
-  exit 1
-}
-if (-not $appDir -or -not (Test-Path -LiteralPath $appDir)) {
-  Write-UpdateLog "ERROR: Missing app directory: $appDir"
-  exit 1
-}
-if (-not (Test-Path -LiteralPath (Join-Path $appDir 'GlassShark.exe'))) {
-  Write-UpdateLog "ERROR: GlassShark.exe not found in $appDir"
-  exit 1
-}
-
-$appDirNorm = ([System.IO.Path]::GetFullPath($appDir)).TrimEnd('\\')
-
-function Get-RemainingAppProcesses {
-  $list = @()
-  try {
-    $all = Get-Process -Name 'GlassShark' -ErrorAction SilentlyContinue
-    foreach ($p in $all) {
-      $pPath = $null
-      try { $pPath = $p.Path } catch {}
-      if ($p.Id -eq $parentPid -or (-not $pPath) -or $pPath.StartsWith($appDirNorm, [System.StringComparison]::OrdinalIgnoreCase)) {
-        $list += $p
-      }
-    }
-  } catch {}
-  return $list
-}
-
-# Wait up to 15 seconds for main process and all Electron child processes (GPU/renderer/network) to exit
-for ($i = 0; $i -lt 30; $i++) {
-  $remaining = @(Get-RemainingAppProcesses)
-  $parentAlive = ($parentPid -gt 0) -and (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)
-  if ($remaining.Count -eq 0 -and -not $parentAlive) {
-    Write-UpdateLog "All GlassShark processes exited cleanly after $($i * 500)ms."
-    break
-  }
-  if ($i -ge 6 -and $remaining.Count -gt 0) {
-    Write-UpdateLog "Force-stopping $($remaining.Count) lingering GlassShark process(es)..."
-    foreach ($p in $remaining) {
-      try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {}
-    }
-  }
-  Start-Sleep -Milliseconds 500
-}
-
-# Brief grace pause so Windows kernel releases file handles on app.asar and native DLLs
-Start-Sleep -Milliseconds 800
-
-$stageDir = Join-Path ([System.IO.Path]::GetTempPath()) ('GlassShark-Stage-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
-$copySucceeded = $false
-
-try {
-  try { Unblock-File -LiteralPath $zipPath -ErrorAction SilentlyContinue } catch {}
-  New-Item -ItemType Directory -Path $stageDir -Force -ErrorAction Stop | Out-Null
-  Write-UpdateLog "Extracting archive to $stageDir"
-
-  $extracted = $false
-  try {
-    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $stageDir)
-    $extracted = $true
-    Write-UpdateLog "Extracted archive via .NET ZipFile."
-  } catch {
-    Write-UpdateLog "ZipFile extract failed, falling back to Expand-Archive: $($_.Exception.Message)"
-  }
-
-  if (-not $extracted) {
-    Expand-Archive -LiteralPath $zipPath -DestinationPath $stageDir -Force -ErrorAction Stop
-    Write-UpdateLog "Extracted archive via Expand-Archive."
-  }
-
-  $sourceRoot = $stageDir
-  $foundExe = Get-ChildItem -Path $stageDir -Filter 'GlassShark.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($foundExe) {
-    $sourceRoot = $foundExe.DirectoryName
-  }
-  Write-UpdateLog "Staging root: $sourceRoot"
-
-  # Use robocopy with retries for any transiently locked DLLs (exit codes 0..7 = success)
-  $robocopyExe = Join-Path ($env:SystemRoot) 'System32\\robocopy.exe'
-  if (Test-Path -LiteralPath $robocopyExe) {
-    & $robocopyExe $sourceRoot $appDirNorm /E /IS /IT /R:20 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
-    $rc = $LASTEXITCODE
-    Write-UpdateLog "Robocopy exit code: $rc"
-    if ($rc -lt 8) {
-      $copySucceeded = $true
-    }
-  }
-
-  # Fallback Copy-Item retry loop if robocopy was unavailable or reported an error
-  if (-not $copySucceeded) {
-    for ($attempt = 1; $attempt -le 6; $attempt++) {
-      try {
-        Copy-Item -Path (Join-Path $sourceRoot '*') -Destination $appDirNorm -Recurse -Force -ErrorAction Stop
-        $copySucceeded = $true
-        Write-UpdateLog "Copy-Item fallback succeeded on attempt $attempt"
-        break
-      } catch {
-        Write-UpdateLog "Copy-Item attempt $attempt failed: $($_.Exception.Message)"
-        Start-Sleep -Seconds 1
-      }
-    }
-  }
-
-  if ($copySucceeded) {
-    $asarPath = Join-Path $appDirNorm 'resources\\app.asar'
-    if (Test-Path -LiteralPath $asarPath) {
-      $asarInfo = Get-Item -LiteralPath $asarPath -ErrorAction SilentlyContinue
-      Write-UpdateLog "Verified updated app.asar ($($asarInfo.Length) bytes, modified $($asarInfo.LastWriteTime.ToString('s')))"
-    }
-    try { Unblock-File -LiteralPath (Join-Path $appDirNorm 'GlassShark.exe') -ErrorAction SilentlyContinue } catch {}
-  }
-} catch {
-  Write-UpdateLog "ERROR during update: $($_.Exception.Message)"
-} finally {
-  try { Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}
-  try { Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue } catch {}
-}
-
-# Always relaunch GlassShark into the interactive desktop session
-$targetExe = if ($appExe -and (Test-Path -LiteralPath $appExe)) { $appExe } else { Join-Path $appDirNorm 'GlassShark.exe' }
-if (Test-Path -LiteralPath $targetExe) {
-  Write-UpdateLog "Relaunching $targetExe (copySucceeded=$copySucceeded)"
-  Start-Sleep -Milliseconds 500
-  try {
-    Start-Process -FilePath $targetExe -WorkingDirectory $appDirNorm
-  } catch {
-    Write-UpdateLog "Start-Process failed: $($_.Exception.Message)"
-  }
-
-  # Verify GlassShark actually launched; if not, fall back to Explorer shell launch
-  Start-Sleep -Milliseconds 1800
-  $restarted = @(Get-RemainingAppProcesses)
-  if ($restarted.Count -eq 0) {
-    Write-UpdateLog "Process not detected after Start-Process; launching via explorer.exe..."
-    try {
-      Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $targetExe + '"')
-    } catch {
-      Write-UpdateLog "explorer.exe launch failed: $($_.Exception.Message)"
-    }
-  } else {
-    Write-UpdateLog "Relaunch confirmed ($($restarted.Count) running GlassShark process(es))."
-  }
-} else {
-  Write-UpdateLog "ERROR: Target executable not found for relaunch: $targetExe"
-}
-`;
+const APPLY_ZIP_UPDATE_CMD = APPLY_ZIP_UPDATE_CMD_LINES.join('\r\n') + '\r\n';
 
 function normalizeRepo(rawRepo) {
   const cleaned = String(rawRepo || '')
@@ -373,21 +274,114 @@ function buildCleanChildEnv(extraEnv) {
   return { ...clean, ...extraEnv };
 }
 
+function execFilePromise(file, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      file,
+      args,
+      {
+        windowsHide: true,
+        maxBuffer: 4 * 1024 * 1024,
+        timeout: options.timeout || 90000,
+        cwd: options.cwd,
+        env: options.env,
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          reject(new Error((stderr && stderr.trim()) || err.message || 'Command failed'));
+          return;
+        }
+        resolve({ stdout: stdout || '', stderr: stderr || '' });
+      }
+    );
+  });
+}
+
+function findStagedAppRoot(dir, depth = 0) {
+  if (depth > 3) return null;
+  try {
+    if (fs.existsSync(path.join(dir, 'GlassShark.exe'))) {
+      return dir;
+    }
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (ent.isDirectory()) {
+        const found = findStagedAppRoot(path.join(dir, ent.name), depth + 1);
+        if (found) return found;
+      }
+    }
+  } catch {
+    // ignore unreadable directory
+  }
+  return null;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForFile(filePath, timeoutMs = 4000, pollMs = 150) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(filePath)) return true;
+    await sleep(pollMs);
+  }
+  return fs.existsSync(filePath);
+}
+
+function stripTrailingSlash(p) {
+  return String(p || '').replace(/[\\/]+$/, '');
+}
+
+function assertSafeBatchValue(name, value) {
+  if (typeof value !== 'string' || !value || UNSAFE_BATCH_CHARS_RE.test(value)) {
+    throw new Error(`Unsafe characters in updater path (${name}).`);
+  }
+  return value;
+}
+
 function createUpdater({ app, getCurrentVersion }) {
   const configPath = path.join(app.getPath('userData'), 'updater-config.json');
+  const updatesRootDir = path.join(app.getPath('userData'), 'updates');
+  const logFilePath = path.join(updatesRootDir, 'last-update.log');
   let lastVerifiedAsset = null;
+
+  function appendUpdateLog(line) {
+    try {
+      fs.mkdirSync(updatesRootDir, { recursive: true });
+      const ts = new Date().toISOString().replace('T', ' ').slice(0, 19);
+      fs.appendFileSync(logFilePath, `[${ts}] [app] ${line}\r\n`, 'utf8');
+    } catch {
+      // Ignore logging failure
+    }
+  }
+
+  function resetUpdateLog() {
+    try {
+      fs.mkdirSync(updatesRootDir, { recursive: true });
+      fs.writeFileSync(logFilePath, '', 'utf8');
+    } catch {
+      // Ignore logging failure
+    }
+  }
 
   function getInstallDiagnostics() {
     const installDir = path.dirname(process.execPath);
-    const logPath = path.resolve(app.getPath('temp'), 'GlassShark-Updates', 'last-update.log');
+    const legacyLogPath = path.resolve(app.getPath('temp'), 'GlassShark-Updates', 'last-update.log');
     let lastUpdateLog = '';
-    try {
-      if (fs.existsSync(logPath)) {
-        const lines = fs.readFileSync(logPath, 'utf8').trim().split(/\r?\n/);
-        lastUpdateLog = lines.slice(-12).join('\n');
+    for (const candidate of [logFilePath, legacyLogPath]) {
+      try {
+        if (fs.existsSync(candidate)) {
+          const content = fs.readFileSync(candidate, 'utf8').trim();
+          if (content) {
+            const lines = content.split(/\r?\n/);
+            lastUpdateLog = lines.slice(-18).join('\n');
+            break;
+          }
+        }
+      } catch {
+        // try next
       }
-    } catch {
-      lastUpdateLog = '';
     }
     return { installDir, lastUpdateLog };
   }
@@ -463,6 +457,39 @@ function createUpdater({ app, getCurrentVersion }) {
     return match ? match[1].toLowerCase() : null;
   }
 
+  async function extractZipInsideNode(zipPath, stageDir) {
+    fs.mkdirSync(stageDir, { recursive: true });
+    const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+    const tarExe = path.join(sysRoot, 'System32', 'tar.exe');
+
+    // Primary: native Windows 10/11 tar.exe (fast C binary, zero PowerShell)
+    if (fs.existsSync(tarExe)) {
+      try {
+        appendUpdateLog(`Extracting archive with native tar.exe to ${stageDir}`);
+        await execFilePromise(tarExe, ['-xf', zipPath, '-C', stageDir], { timeout: 90000 });
+        return;
+      } catch (err) {
+        appendUpdateLog(
+          `tar.exe extraction failed (${err instanceof Error ? err.message : 'unknown'}); trying PowerShell fallback.`
+        );
+      }
+    }
+
+    // Fallback: PowerShell Expand-Archive executed synchronously while GlassShark is still open
+    const psExe = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const psCmd =
+      'Add-Type -AssemblyName System.IO.Compression.FileSystem; ' +
+      '[System.IO.Compression.ZipFile]::ExtractToDirectory($env:GS_ZIP, $env:GS_STAGE)';
+    await execFilePromise(
+      psExe,
+      ['-NoProfile', '-NonInteractive', '-Command', psCmd],
+      {
+        timeout: 90000,
+        env: buildCleanChildEnv({ GS_ZIP: zipPath, GS_STAGE: stageDir }),
+      }
+    );
+  }
+
   async function checkForUpdates(overrideRepo) {
     const cfg = getConfig();
     const repo = overrideRepo !== undefined ? normalizeRepo(overrideRepo) : cfg.repo;
@@ -479,9 +506,6 @@ function createUpdater({ app, getCurrentVersion }) {
       };
     }
 
-    // Always prefer the in-place .zip archive when running packaged GlassShark.exe on Windows.
-    // This updates ANY custom install folder directly in place without an interactive NSIS wizard
-    // or SmartScreen blocking a freshly downloaded unsigned Setup.exe.
     const appDir = path.dirname(process.execPath);
     const preferInPlaceZip =
       process.platform === 'win32' && fs.existsSync(path.join(appDir, 'GlassShark.exe'));
@@ -614,10 +638,14 @@ function createUpdater({ app, getCurrentVersion }) {
     }
     assertAllowedGitHubUrl(verifiedUrl);
 
-    const updateDir = path.resolve(app.getPath('temp'), 'GlassShark-Updates');
-    fs.mkdirSync(updateDir, { recursive: true });
-    const destPath = path.resolve(updateDir, baseName);
-    if (!destPath.startsWith(updateDir + path.sep)) {
+    resetUpdateLog();
+    fs.mkdirSync(updatesRootDir, { recursive: true });
+    appendUpdateLog(
+      `Starting update from v${getCurrentVersion()} using ${baseName} in ${path.dirname(process.execPath)}`
+    );
+
+    const destPath = path.resolve(updatesRootDir, baseName);
+    if (!destPath.startsWith(updatesRootDir + path.sep)) {
       throw new Error('Blocked unsafe update destination path.');
     }
 
@@ -632,6 +660,7 @@ function createUpdater({ app, getCurrentVersion }) {
 
     if ((res.statusCode || 0) < 200 || (res.statusCode || 0) >= 300) {
       res.resume();
+      appendUpdateLog(`ERROR: Download HTTP ${res.statusCode}`);
       throw new Error(`Failed to download update (HTTP ${res.statusCode}).`);
     }
 
@@ -660,13 +689,13 @@ function createUpdater({ app, getCurrentVersion }) {
         });
         res.on('error', reject);
         outStream.on('error', reject);
-        // Wait for 'close' (not just 'finish') so the Windows file handle is 100% released
         outStream.on('close', resolve);
         res.pipe(outStream);
       });
     } catch (err) {
       outStream.destroy();
       fs.rmSync(destPath, { force: true });
+      appendUpdateLog(`ERROR: Download failed: ${err instanceof Error ? err.message : 'unknown'}`);
       throw err;
     }
 
@@ -674,8 +703,82 @@ function createUpdater({ app, getCurrentVersion }) {
     if (expectedSha256 && /^[a-f0-9]{64}$/i.test(expectedSha256)) {
       if (actualSha256 !== expectedSha256.toLowerCase()) {
         fs.rmSync(destPath, { force: true });
+        appendUpdateLog(`ERROR: SHA-256 mismatch (expected ${expectedSha256}, got ${actualSha256})`);
         throw new Error('Update checksum verification failed. The download was discarded.');
       }
+      appendUpdateLog(`Download complete (${receivedBytes} bytes). SHA-256 verified.`);
+    } else {
+      appendUpdateLog(`Download complete (${receivedBytes} bytes).`);
+    }
+
+    if (baseName.toLowerCase().endsWith('.exe')) {
+      if (typeof onProgress === 'function') {
+        onProgress({
+          phase: 'installing',
+          percent: 100,
+          receivedBytes,
+          totalBytes: totalBytes || receivedBytes,
+          sha256: actualSha256,
+        });
+      }
+      const child = spawn(destPath, [], {
+        detached: true,
+        cwd: updatesRootDir,
+        stdio: 'ignore',
+        shell: false,
+        env: buildCleanChildEnv({}),
+      });
+      child.unref();
+      appendUpdateLog('Launched Setup .exe installer.');
+      return { ok: true, action: 'launched-installer', sha256: actualSha256 };
+    }
+
+    // In-place ZIP update for ANY install directory (including custom folders launched from Task Scheduler)
+    const appDir = stripTrailingSlash(path.dirname(process.execPath));
+    if (!fs.existsSync(path.join(appDir, 'GlassShark.exe'))) {
+      throw new Error('Cannot apply ZIP update in development mode. Run the packaged GlassShark.exe.');
+    }
+
+    // Verify we can write to appDir before extracting/exiting
+    const probePath = path.join(appDir, `.glassshark-write-test-${Date.now()}.tmp`);
+    try {
+      fs.writeFileSync(probePath, 'ok', 'utf8');
+      fs.rmSync(probePath, { force: true });
+    } catch {
+      appendUpdateLog(`ERROR: No write permission in ${appDir}`);
+      throw new Error(
+        `GlassShark does not have write permission to "${appDir}". Relaunch GlassShark as Administrator and try updating again.`
+      );
+    }
+
+    // Extract the ZIP synchronously inside Node BEFORE exiting GlassShark so any failure surfaces in the UI
+    if (typeof onProgress === 'function') {
+      onProgress({
+        phase: 'extracting',
+        percent: 99,
+        receivedBytes,
+        totalBytes: totalBytes || receivedBytes,
+        sha256: actualSha256,
+      });
+    }
+
+    const stageDir = stripTrailingSlash(path.resolve(updatesRootDir, `stage-${Date.now()}`));
+    let stageRoot = null;
+    try {
+      await extractZipInsideNode(destPath, stageDir);
+      stageRoot = findStagedAppRoot(stageDir);
+      if (!stageRoot || !fs.existsSync(path.join(stageRoot, 'resources', 'app.asar'))) {
+        throw new Error('Extracted archive is missing GlassShark.exe or resources\\app.asar.');
+      }
+      stageRoot = stripTrailingSlash(stageRoot);
+      const stagedAsar = fs.statSync(path.join(stageRoot, 'resources', 'app.asar'));
+      appendUpdateLog(`Extracted cleanly to ${stageRoot} (app.asar ${stagedAsar.size} bytes).`);
+    } catch (err) {
+      fs.rmSync(stageDir, { recursive: true, force: true });
+      appendUpdateLog(`ERROR: Extraction failed: ${err instanceof Error ? err.message : 'unknown'}`);
+      throw new Error(
+        `Failed to extract update package: ${err instanceof Error ? err.message : 'unknown error'}`
+      );
     }
 
     if (typeof onProgress === 'function') {
@@ -688,74 +791,79 @@ function createUpdater({ app, getCurrentVersion }) {
       });
     }
 
-    if (baseName.toLowerCase().endsWith('.exe')) {
-      const child = spawn(destPath, [], {
-        detached: true,
-        cwd: updateDir,
-        stdio: 'ignore',
-        shell: false,
-        env: buildCleanChildEnv({}),
-      });
-      child.unref();
-      return { ok: true, action: 'launched-installer', sha256: actualSha256 };
+    const scriptPath = path.resolve(updatesRootDir, 'apply-update.cmd');
+    const configFilePath = path.resolve(updatesRootDir, 'update-config.txt');
+    const flagFilePath = path.resolve(updatesRootDir, 'started.flag');
+    fs.rmSync(flagFilePath, { force: true });
+
+    const configLines = [
+      `STAGE_DIR=${assertSafeBatchValue('STAGE_DIR', stageDir)}`,
+      `STAGE_ROOT=${assertSafeBatchValue('STAGE_ROOT', stageRoot)}`,
+      `APP_DIR=${assertSafeBatchValue('APP_DIR', appDir)}`,
+      `APP_EXE=${assertSafeBatchValue('APP_EXE', process.execPath)}`,
+      `ZIP_PATH=${assertSafeBatchValue('ZIP_PATH', destPath)}`,
+      `LOG_FILE=${assertSafeBatchValue('LOG_FILE', logFilePath)}`,
+      `FLAG_FILE=${assertSafeBatchValue('FLAG_FILE', flagFilePath)}`,
+      `PARENT_PID=${String(process.pid)}`,
+    ];
+
+    fs.writeFileSync(configFilePath, configLines.join('\r\n') + '\r\n', 'utf8');
+    fs.writeFileSync(scriptPath, APPLY_ZIP_UPDATE_CMD, 'utf8');
+
+    const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+    const explorerExe = path.join(sysRoot, 'explorer.exe');
+    const cmdExe = path.join(sysRoot, 'System32', 'cmd.exe');
+
+    // Folders outside Program Files (like C:\GlassShark or %LOCALAPPDATA%) launch via explorer.exe first
+    // so apply-update.cmd runs inside the Windows Desktop Shell completely OUTSIDE Task Scheduler's Job Object!
+    const isProgramFiles = /\\program files( \(x86\))?\\/i.test(appDir + '\\');
+    const launchOrder = isProgramFiles ? ['cmd', 'explorer'] : ['explorer', 'cmd'];
+    let helperStarted = false;
+
+    for (const method of launchOrder) {
+      try {
+        if (method === 'explorer') {
+          appendUpdateLog(`Launching apply-update.cmd via explorer.exe (shell-detached)...`);
+          const child = spawn(explorerExe, [scriptPath], {
+            detached: true,
+            cwd: updatesRootDir,
+            stdio: 'ignore',
+            shell: false,
+            env: buildCleanChildEnv({}),
+          });
+          child.unref();
+        } else {
+          appendUpdateLog(`Launching apply-update.cmd via cmd.exe...`);
+          const child = spawn(cmdExe, ['/d', '/c', scriptPath], {
+            detached: true,
+            cwd: updatesRootDir,
+            stdio: 'ignore',
+            shell: false,
+            windowsHide: false,
+            env: buildCleanChildEnv({}),
+          });
+          child.unref();
+        }
+
+        helperStarted = await waitForFile(flagFilePath, 4500, 150);
+        if (helperStarted) {
+          appendUpdateLog(`Updater helper confirmed running via ${method}. Exiting GlassShark now...`);
+          break;
+        }
+        appendUpdateLog(`No startup heartbeat from ${method} within 4.5s.`);
+      } catch (err) {
+        appendUpdateLog(
+          `Launch via ${method} failed: ${err instanceof Error ? err.message : 'unknown'}`
+        );
+      }
     }
 
-    // In-place ZIP update for ANY install directory (custom folder or standard location)
-    const appDir = path.dirname(process.execPath);
-    if (!fs.existsSync(path.join(appDir, 'GlassShark.exe'))) {
-      throw new Error('Cannot apply ZIP update in development mode. Run the packaged GlassShark.exe.');
-    }
-
-    // Verify we can write to appDir before exiting so failures surface cleanly
-    const probePath = path.join(appDir, `.glassshark-write-test-${Date.now()}.tmp`);
-    try {
-      fs.writeFileSync(probePath, 'ok', 'utf8');
-      fs.rmSync(probePath, { force: true });
-    } catch {
+    if (!helperStarted) {
+      appendUpdateLog('ERROR: Updater helper failed to confirm startup. Keeping GlassShark open.');
       throw new Error(
-        `GlassShark does not have write permission to "${appDir}". Relaunch GlassShark as Administrator and try updating again.`
+        'Windows blocked the update helper from starting. Click "View last update log" below for details.'
       );
     }
-
-    // Write updater helper to a real .ps1 file inside %TEMP%\GlassShark-Updates
-    const scriptPath = path.resolve(updateDir, 'apply-update.ps1');
-    fs.writeFileSync(scriptPath, APPLY_ZIP_UPDATE_PS, 'utf8');
-
-    const psExe = path.join(
-      process.env.SystemRoot || 'C:\\Windows',
-      'System32',
-      'WindowsPowerShell',
-      'v1.0',
-      'powershell.exe'
-    );
-
-    const child = spawn(
-      psExe,
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-WindowStyle',
-        'Hidden',
-        '-File',
-        scriptPath,
-      ],
-      {
-        detached: true,
-        cwd: updateDir,
-        stdio: 'ignore',
-        shell: false,
-        windowsHide: true,
-        env: buildCleanChildEnv({
-          GLASSSHARK_UPDATE_ZIP: destPath,
-          GLASSSHARK_APP_DIR: appDir,
-          GLASSSHARK_APP_EXE: process.execPath,
-          GLASSSHARK_PARENT_PID: String(process.pid),
-        }),
-      }
-    );
-    child.unref();
 
     return { ok: true, action: 'applying-zip-update', sha256: actualSha256 };
   }
