@@ -37,7 +37,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const [repo, setRepo] = useState('');
   const [branch, setBranch] = useState('main');
   const [autoCheckOnStartup, setAutoCheckOnStartup] = useState(true);
-  const [currentVersion, setCurrentVersion] = useState('1.0.7');
+  const [currentVersion, setCurrentVersion] = useState('1.0.8');
   const [installDir, setInstallDir] = useState('');
   const [lastUpdateLog, setLastUpdateLog] = useState('');
   const [showUpdateLog, setShowUpdateLog] = useState(false);
@@ -60,7 +60,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           setRepo(cfg.repo || '');
           setBranch(cfg.branch || 'main');
           setAutoCheckOnStartup(cfg.autoCheckOnStartup);
-          setCurrentVersion(cfg.currentVersion || '1.0.7');
+          setCurrentVersion(cfg.currentVersion || '1.0.8');
           setInstallDir(cfg.installDir || '');
           setLastUpdateLog(cfg.lastUpdateLog || '');
         })

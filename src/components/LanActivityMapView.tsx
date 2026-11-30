@@ -368,10 +368,9 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
   );
 
   // Zero-overlap Dual-Arc Radial Geometry:
-  // Splits devices evenly across Left and Right arcs with outward horizontal labels in wide side margins.
-  // ViewBox height automatically scales if the network has >14 devices so vertical row gap stays >= 52px.
+  // Tight viewBox proportions with generous side label columns so the graphic fills the display box cleanly.
   const topologyGeometry = useMemo(() => {
-    const width = 960;
+    const width = 860;
     const rightDevs: NetworkDevice[] = [];
     const leftDevs: NetworkDevice[] = [];
 
@@ -381,14 +380,14 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
     });
 
     const maxSide = Math.max(1, rightDevs.length, leftDevs.length);
-    const rowSpacing = Math.max(52, Math.min(82, 410 / Math.max(1, maxSide - 1)));
+    const rowSpacing = Math.max(54, Math.min(84, 460 / Math.max(1, maxSide - 1)));
     const arcSpanY = maxSide === 1 ? 0 : (maxSide - 1) * rowSpacing;
-    const topMargin = 128;
-    const bottomMargin = 62;
-    const height = Math.max(520, Math.round(topMargin + arcSpanY + bottomMargin));
+    const topMargin = 104;
+    const bottomMargin = 44;
+    const height = Math.max(500, Math.round(topMargin + arcSpanY + bottomMargin));
     const cx = width / 2;
     const cy = Math.round(topMargin + arcSpanY / 2);
-    const nodeRadius = maxSide > 9 ? 16 : 19;
+    const nodeRadius = maxSide > 10 ? 19 : 21;
 
     const placeSide = (list: NetworkDevice[], side: 'left' | 'right') => {
       const n = list.length;
@@ -396,9 +395,9 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
         // Normalized vertical slot t in [-1, 1]
         const t = n === 1 ? 0 : -1 + (2 * i) / (n - 1);
         const y = cy + t * (arcSpanY / 2);
-        // Gentle graceful arc curving outward around the router hub (x offset 165..222px from center)
+        // Graceful arc around the router hub leaving wide outer margins for readable labels
         const curveOut = Math.sqrt(Math.max(0.18, 1 - t * t * 0.72));
-        const dx = 158 + curveOut * 66;
+        const dx = 112 + curveOut * 52;
         const x = side === 'right' ? cx + dx : cx - dx;
 
         // Smooth quadratic Bézier control point
@@ -670,13 +669,14 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                 )}
               </div>
 
-              <div className="flex-1 flex items-center justify-center overflow-y-auto">
-                <svg
-                  viewBox={`0 0 ${topologyGeometry.width} ${topologyGeometry.height}`}
-                  className="w-full h-auto max-h-[clamp(360px,58vh,740px)] select-none"
-                  role="img"
-                  aria-label="Local network topology showing router gateway and connected wired and wireless devices"
-                >
+              <div className="flex-1 overflow-y-auto max-h-[78vh]">
+                <div className="min-h-full flex items-center justify-center px-1">
+                  <svg
+                    viewBox={`0 0 ${topologyGeometry.width} ${topologyGeometry.height}`}
+                    className="w-full max-w-[980px] h-auto select-none"
+                    role="img"
+                    aria-label="Local network topology showing router gateway and connected wired and wireless devices"
+                  >
                   <defs>
                     <radialGradient id="routerHalo" cx="50%" cy="50%" r="50%">
                       <stop offset="0%" stopColor="#0EA5E9" stopOpacity="0.22" />
@@ -692,34 +692,34 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                   <circle
                     cx={topologyGeometry.cx}
                     cy={topologyGeometry.cy}
-                    r="118"
+                    r="102"
                     fill="none"
-                    stroke={tokens.isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.06)'}
+                    stroke={tokens.isDark ? 'rgba(148,163,184,0.09)' : 'rgba(15,23,42,0.06)'}
                     strokeDasharray="3 5"
                   />
                   <circle
                     cx={topologyGeometry.cx}
                     cy={topologyGeometry.cy}
-                    r="210"
+                    r="168"
                     fill="none"
-                    stroke={tokens.isDark ? 'rgba(148,163,184,0.07)' : 'rgba(15,23,42,0.05)'}
+                    stroke={tokens.isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.05)'}
                     strokeDasharray="3 6"
                   />
 
                   {/* WAN / Internet Uplink Trunk */}
                   <line
                     x1={topologyGeometry.cx}
-                    y1={64}
+                    y1={58}
                     x2={topologyGeometry.cx}
-                    y2={topologyGeometry.cy - 36}
+                    y2={topologyGeometry.cy - 44}
                     stroke="url(#wanTrunkGrad)"
-                    strokeWidth="2.8"
+                    strokeWidth="3"
                   />
                   {totalLanBps > 1000 && (
-                    <circle r="3" fill="#38BDF8">
+                    <circle r="3.4" fill="#38BDF8">
                       <animate
                         attributeName="cy"
-                        values={`${topologyGeometry.cy - 38};68;${topologyGeometry.cy - 38}`}
+                        values={`${topologyGeometry.cy - 46};62;${topologyGeometry.cy - 46}`}
                         dur="2.8s"
                         repeatCount="indefinite"
                       />
@@ -733,31 +733,34 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                   )}
 
                   {/* Internet / WAN Pill Header */}
-                  <g transform={`translate(${topologyGeometry.cx}, 40)`}>
+                  <g transform={`translate(${topologyGeometry.cx}, 34)`}>
                     <rect
-                      x="-96"
-                      y="-21"
-                      width="192"
-                      height="42"
-                      rx="21"
+                      x="-108"
+                      y="-23"
+                      width="216"
+                      height="46"
+                      rx="23"
                       fill={tokens.isDark ? '#0F172A' : '#FFFFFF'}
                       stroke={tokens.isDark ? 'rgba(56,189,248,0.45)' : 'rgba(2,132,199,0.38)'}
-                      strokeWidth="1.4"
+                      strokeWidth="1.5"
                     />
                     <text
                       x="0"
-                      y="-3"
+                      y="-4"
                       textAnchor="middle"
-                      className="text-[11px] font-semibold"
+                      fontSize="13"
+                      fontWeight="600"
                       fill={tokens.isDark ? '#F1F5F9' : '#0F172A'}
                     >
                       Internet / WAN Uplink
                     </text>
                     <text
                       x="0"
-                      y="12"
+                      y="13"
                       textAnchor="middle"
-                      className="font-mono text-[10.5px] font-medium"
+                      fontSize="12"
+                      fontWeight="600"
+                      className="font-mono"
                       fill={tokens.isDark ? '#38BDF8' : '#0284C7'}
                     >
                       {formatSpeed(totalLanBps)}
@@ -842,9 +845,9 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                       onMouseLeave={() => setHoveredDeviceId(null)}
                       className="cursor-pointer"
                     >
-                      <circle r="54" fill="url(#routerHalo)" />
+                      <circle r="66" fill="url(#routerHalo)" />
                       <circle
-                        r="36"
+                        r="44"
                         fill={tokens.isDark ? '#0F172A' : '#FFFFFF'}
                         stroke={
                           selectedDevice?.id === routerDevice.id
@@ -853,13 +856,14 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                               ? 'rgba(56,189,248,0.55)'
                               : 'rgba(2,132,199,0.4)'
                         }
-                        strokeWidth={selectedDevice?.id === routerDevice.id ? 2.6 : 1.8}
+                        strokeWidth={selectedDevice?.id === routerDevice.id ? 2.8 : 2}
                       />
                       <text
                         x="0"
-                        y="-7"
+                        y="-9"
                         textAnchor="middle"
-                        className="text-[11px] font-bold"
+                        fontSize="13.5"
+                        fontWeight="700"
                         fill={tokens.isDark ? '#F8FAFC' : '#0F172A'}
                       >
                         {routerDevice.name.length > 12
@@ -868,18 +872,20 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                       </text>
                       <text
                         x="0"
-                        y="7"
+                        y="8"
                         textAnchor="middle"
-                        className="font-mono text-[9.5px]"
+                        fontSize="11.5"
+                        className="font-mono"
                         fill={tokens.isDark ? '#94A3B8' : '#475569'}
                       >
                         {routerDevice.ip}
                       </text>
                       <text
                         x="0"
-                        y="20"
+                        y="24"
                         textAnchor="middle"
-                        className="text-[8.5px] font-medium"
+                        fontSize="10.5"
+                        fontWeight="600"
                         fill={tokens.isDark ? '#38BDF8' : '#0284C7'}
                       >
                         {clientDevices.length} clients
@@ -928,11 +934,11 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                               ? '#CBD5E1'
                               : '#334155';
 
-                    const labelX = side === 'right' ? r + 12 : -(r + 12);
+                    const labelX = side === 'right' ? r + 13 : -(r + 13);
                     const anchor = side === 'right' ? 'start' : 'end';
                     const lastOctet = dev.ip.split('.').pop() || '';
                     const cleanTitle =
-                      dev.name.length > 24 ? `${dev.name.slice(0, 22)}…` : dev.name;
+                      dev.name.length > 26 ? `${dev.name.slice(0, 24)}…` : dev.name;
 
                     const secondaryMeta = dev.blocked
                       ? `Isolated · .${lastOctet}`
@@ -960,8 +966,8 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                             r={r + 5.5}
                             fill="none"
                             stroke="#38BDF8"
-                            strokeWidth="2"
-                            strokeOpacity="0.65"
+                            strokeWidth="2.2"
+                            strokeOpacity="0.7"
                           />
                         )}
                         <circle
@@ -976,20 +982,21 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                                 : '#FFFFFF'
                           }
                           stroke={ringColor}
-                          strokeWidth={isSelected || isHovered || isLocalPc ? 2.2 : 1.6}
+                          strokeWidth={isSelected || isHovered || isLocalPc ? 2.4 : 1.75}
                         />
 
                         {/* Device Type Vector Icon Inside Node */}
-                        <g transform={r < 18 ? 'scale(0.85)' : undefined}>
+                        <g transform={r >= 21 ? 'scale(1.12)' : 'scale(1.02)'}>
                           <NodeGlyphSvg type={dev.type} color={iconColor} />
                         </g>
 
                         {/* Outward-Anchored 2-Line Label in Dedicated Margin Space */}
                         <text
                           x={labelX}
-                          y="-2"
+                          y="-3"
                           textAnchor={anchor}
-                          className="text-[11.5px] font-semibold"
+                          fontSize="13"
+                          fontWeight="600"
                           fill={
                             isSelected
                               ? tokens.isDark
@@ -1004,9 +1011,10 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                         </text>
                         <text
                           x={labelX}
-                          y="12"
+                          y="13"
                           textAnchor={anchor}
-                          className="font-mono text-[10px]"
+                          fontSize="11.5"
+                          className="font-mono"
                           fill={
                             dev.blocked || hasSuspicious
                               ? '#EF4444'
@@ -1020,7 +1028,8 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                       </g>
                     );
                   })}
-                </svg>
+                  </svg>
+                </div>
               </div>
 
               {/* Clean Minimal Legend Bar */}
@@ -1208,18 +1217,18 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                           </button>
                         </div>
                       ) : (
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
                           <h3 className="text-sm font-semibold truncate">
                             {selectedDevice.name}
                           </h3>
                           <button
                             type="button"
                             onClick={() => startEdit(selectedDevice)}
-                            className={`inline-flex items-center gap-1 rounded border ${tokens.border} px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:border-sky-500/50 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 shrink-0`}
-                            title="Rename this device label"
+                            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-sky-600 dark:hover:bg-white/5 dark:hover:text-sky-400 shrink-0 transition-colors"
+                            title="Rename device"
+                            aria-label={`Rename ${selectedDevice.name}`}
                           >
-                            <Edit3 className="h-2.5 w-2.5" />
-                            Rename
+                            <Edit3 className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       )}
@@ -1534,8 +1543,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                         : 'LAN neighbor visibility comes directly from ARP, your router’s local DNS, mDNS/Bonjour, UPnP/SSDP, NetBIOS, and local service checks. Because routers isolate switched/Wi-Fi traffic between other devices, per-site destinations are only visible on this PC.'}
                     </p>
                     <p>
-                      Click <strong className="text-slate-700 dark:text-slate-200">Rename</strong>{' '}
-                      above to save a permanent friendly name, category, and Ethernet/Wi-Fi link tag tied to MAC{' '}
+                      Click the edit icon beside the device name above to save a permanent friendly name, category, and Ethernet/Wi-Fi link tag tied to MAC{' '}
                       <span className="font-mono text-slate-700 dark:text-slate-200">
                         {selectedDevice.mac}
                       </span>
@@ -1732,7 +1740,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                                 </button>
                               </div>
                             ) : (
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-1.5">
                                 <span
                                   className="font-medium truncate"
                                   onDoubleClick={(e) => {
@@ -1749,11 +1757,11 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                                     e.stopPropagation();
                                     startEdit(dev);
                                   }}
-                                  className={`inline-flex items-center gap-1 rounded border ${tokens.border} px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:border-sky-500/50 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 shrink-0`}
-                                  title="Rename device label"
+                                  className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-sky-600 dark:hover:bg-white/5 dark:hover:text-sky-400 shrink-0 transition-colors"
+                                  title="Rename device"
+                                  aria-label={`Rename ${dev.name}`}
                                 >
-                                  <Edit3 className="h-2.5 w-2.5" />
-                                  Rename
+                                  <Edit3 className="h-3.5 w-3.5" />
                                 </button>
                               </div>
                             )}
