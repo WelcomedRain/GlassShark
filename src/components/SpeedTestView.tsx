@@ -10,10 +10,10 @@ import {
   EyeOff,
   Film,
   Gamepad2,
+  GitCommitHorizontal,
   Globe,
   HardDriveDownload,
   History,
-  Info,
   Layers,
   Play,
   RotateCcw,
@@ -47,7 +47,6 @@ interface SpeedTestViewProps {
 }
 
 const HISTORY_STORAGE_KEY = 'glassshark_speedtest_history_v1';
-const MODE_STORAGE_KEY = 'glassshark_speedtest_mode_v1';
 const MAX_HISTORY_ITEMS = 40;
 
 // Non-linear scale anchors across the 270-degree dial (-135deg to +135deg)
@@ -127,15 +126,6 @@ function saveHistory(records: SpeedTestRecord[]) {
   }
 }
 
-function loadSavedMode(): SpeedTestMode {
-  try {
-    const raw = localStorage.getItem(MODE_STORAGE_KEY);
-    return raw === 'single' ? 'single' : 'multi';
-  } catch {
-    return 'multi';
-  }
-}
-
 function formatRunDate(ts: number): string {
   const d = new Date(ts);
   return d.toLocaleString([], {
@@ -158,7 +148,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
 }) => {
   const [history, setHistory] = useState<SpeedTestRecord[]>(() => loadHistory());
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
-  const [testMode, setTestMode] = useState<SpeedTestMode>(() => loadSavedMode());
+  const [testMode, setTestMode] = useState<SpeedTestMode>('multi');
   const [phase, setPhase] = useState<SpeedTestPhase>('idle');
   const [progressPct, setProgressPct] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -205,13 +195,10 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     return conn;
   }, [localPcDevice]);
 
-  // Which completed record is currently being viewed when not actively running
+  // Which completed record is currently being viewed (only when a run just finished or user clicks history)
   const inspectedRecord = useMemo<SpeedTestRecord | null>(() => {
-    if (isRunning) return null;
-    if (selectedRecordId) {
-      return history.find((r) => r.id === selectedRecordId) ?? history[0] ?? null;
-    }
-    return history[0] ?? null;
+    if (isRunning || !selectedRecordId) return null;
+    return history.find((r) => r.id === selectedRecordId) ?? null;
   }, [isRunning, selectedRecordId, history]);
 
   // Keep needle target updated
@@ -296,18 +283,10 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     };
   }, []);
 
-  const handleSelectMode = (next: SpeedTestMode) => {
+  const handleStartTest = async (modeOverride?: SpeedTestMode) => {
     if (isRunning) return;
-    setTestMode(next);
-    try {
-      localStorage.setItem(MODE_STORAGE_KEY, next);
-    } catch {
-      // ignore storage errors
-    }
-  };
-
-  const handleStartTest = async () => {
-    if (isRunning) return;
+    const modeToRun: SpeedTestMode = modeOverride ?? testMode;
+    setTestMode(modeToRun);
     setErrorMessage(null);
     setSelectedRecordId(null);
     setPhase('connecting');
@@ -327,11 +306,11 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     const api = window.glasssharkDesktop;
     let res;
     if (api?.isDesktop && typeof api.runSpeedTest === 'function') {
-      res = await api.runSpeedTest(testMode);
+      res = await api.runSpeedTest(modeToRun);
     } else {
       const controller = new AbortController();
       browserAbortRef.current = controller;
-      res = await runBrowserSpeedTest(controller.signal, applyProgress, testMode);
+      res = await runBrowserSpeedTest(controller.signal, applyProgress, modeToRun);
       browserAbortRef.current = null;
     }
 
@@ -339,7 +318,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
       const record: SpeedTestRecord = {
         id: res.id || `st-${Date.now()}`,
         timestamp: res.timestamp || Date.now(),
-        mode: res.mode ?? testMode,
+        mode: res.mode ?? modeToRun,
         meta: res.meta ||
           liveMeta || {
             clientIp: '',
@@ -554,9 +533,9 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             : phase === 'error'
               ? 'Test interrupted'
               : inspectedRecord
-                ? selectedRecordId && history[0]?.id !== selectedRecordId
-                  ? `Saved ${displayedMode === 'single' ? 'single-stream' : 'multi-stream'} test · ${formatRunDate(inspectedRecord.timestamp)}`
-                  : `Completed (${displayedMode === 'single' ? 'Single-Stream' : 'Multi-Stream'}) · ${formatRunDate(inspectedRecord.timestamp)}`
+                ? phase === 'complete' && history[0]?.id === selectedRecordId
+                  ? `Completed (${displayedMode === 'single' ? 'Single-Stream' : 'Multi-Stream'}) · ${formatRunDate(inspectedRecord.timestamp)}`
+                  : `Saved (${displayedMode === 'single' ? 'Single-Stream' : 'Multi-Stream'}) · ${formatRunDate(inspectedRecord.timestamp)}`
                 : 'Ready to measure your connection';
 
   // Build SVG paths for the live/recorded waveform chart
@@ -713,99 +692,117 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          {selectedRecordId && history[0]?.id !== selectedRecordId && !isRunning && (
+        <div className="flex flex-wrap items-center gap-2">
+          {selectedRecordId && !isRunning && (
             <button
               type="button"
-              onClick={() => setSelectedRecordId(history[0]?.id ?? null)}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${tokens.border} hover:bg-slate-100 dark:hover:bg-white/5`}
+              onClick={() => {
+                setSelectedRecordId(null);
+                setPhase('idle');
+                setProgressPct(0);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${tokens.border} hover:bg-slate-100 dark:hover:bg-white/5`}
             >
               <RotateCcw className="h-3.5 w-3.5 text-slate-500" />
-              Latest Result
+              Reset Meter
             </button>
           )}
-          <button
-            type="button"
-            onClick={isRunning ? handleCancelTest : handleStartTest}
-            className={`inline-flex items-center gap-2 rounded-md px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-              isRunning
-                ? 'bg-red-600 text-white hover:bg-red-500'
-                : 'bg-sky-600 text-white hover:bg-sky-500'
-            }`}
-          >
-            {isRunning ? (
-              <>
-                <Square className="h-3.5 w-3.5 fill-current" />
-                Stop Test
-              </>
-            ) : (
-              <>
+          {isRunning ? (
+            <button
+              type="button"
+              onClick={handleCancelTest}
+              className="inline-flex items-center gap-2 rounded-md bg-red-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-500 whitespace-nowrap"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" />
+              Stop Test
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => handleStartTest('multi')}
+                className="inline-flex items-center gap-2 rounded-md bg-sky-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky-500 whitespace-nowrap"
+              >
                 <Play className="h-3.5 w-3.5 fill-current" />
-                {history.length > 0 ? 'Run Again' : 'Start Speed Test'}
-              </>
-            )}
-          </button>
+                Multi-Stream Test
+              </button>
+              <button
+                type="button"
+                onClick={() => handleStartTest('single')}
+                className={`inline-flex items-center gap-2 rounded-md border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${tokens.border} ${
+                  tokens.isDark
+                    ? 'text-slate-100 hover:bg-white/[0.06]'
+                    : 'text-slate-800 hover:bg-slate-100'
+                }`}
+              >
+                <Play className="h-3.5 w-3.5 text-sky-500 fill-sky-500" />
+                Single-Stream Test
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Stream Mode Selector & Live Explanation Strip */}
+      {/* Always-Visible Side-by-Side Test Mode Reference */}
       <div
-        className={`flex flex-col gap-3 rounded-xl border px-4 py-3 lg:flex-row lg:items-center lg:gap-5 ${tokens.surface}`}
+        className={`grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x rounded-xl border overflow-hidden ${tokens.surface} ${tokens.divider}`}
       >
-        <div className="flex items-center gap-3 shrink-0">
-          <div
-            role="radiogroup"
-            aria-label="Speed test stream mode"
-            className={`inline-flex items-center rounded-lg p-1 ${tokens.segmentedBg}`}
-          >
-            <button
-              type="button"
-              role="radio"
-              aria-checked={testMode === 'multi'}
-              disabled={isRunning}
-              onClick={() => handleSelectMode('multi')}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                testMode === 'multi'
-                  ? tokens.segmentedActive
-                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-              } ${isRunning ? 'cursor-not-allowed opacity-60' : ''}`}
-            >
-              Multi-Stream
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={testMode === 'single'}
-              disabled={isRunning}
-              onClick={() => handleSelectMode('single')}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                testMode === 'single'
-                  ? tokens.segmentedActive
-                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-              } ${isRunning ? 'cursor-not-allowed opacity-60' : ''}`}
-            >
-              Single-Stream
-            </button>
+        {/* Multi-Stream (Default) */}
+        <div
+          className={`px-4 py-3.5 transition-colors ${
+            displayedMode === 'multi' && (isRunning || inspectedRecord)
+              ? 'bg-sky-500/[0.04]'
+              : ''
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Layers className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Multi-Stream
+              </span>
+              <span className="font-mono text-[11px] text-sky-600 dark:text-sky-400">
+                Default · {multiStreamSpec}
+              </span>
+            </div>
+            {(isRunning ? testMode === 'multi' : inspectedRecord && displayedMode === 'multi') && (
+              <span className="font-mono text-[11px] font-medium text-sky-600 dark:text-sky-400 shrink-0">
+                {isRunning ? 'Running' : 'Showing'}
+              </span>
+            )}
           </div>
+          <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+            Opens parallel continuous HTTPS transfers and excludes TCP warm-up to fully saturate your connection. Shows the maximum total speed your PC, router, and ISP line can deliver across simultaneous downloads and uploads.
+          </p>
         </div>
 
-        <div className="flex items-start gap-2.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300 lg:border-l lg:border-slate-200/80 lg:pl-5 dark:lg:border-white/[0.08]">
-          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-500" />
-          {testMode === 'multi' ? (
-            <p>
-              <span className="font-semibold text-slate-900 dark:text-slate-100">
-                Line Capacity ({multiStreamSpec}):
-              </span>{' '}
-              Opens parallel continuous HTTPS transfers and excludes TCP warm-up to fully saturate your connection. Shows the maximum total speed your PC, router, and ISP line can deliver across simultaneous downloads and uploads.
-            </p>
-          ) : (
-            <p>
-              <span className="font-semibold text-slate-900 dark:text-slate-100">
-                Real-World Transfer (1 down / 1 up stream):
-              </span>{' '}
-              Uses a single continuous HTTPS connection end-to-end. Shows what a single file download, cloud backup, or video stream actually achieves—and exposes latency limits or per-connection ISP throttling.
-            </p>
-          )}
+        {/* Single-Stream */}
+        <div
+          className={`px-4 py-3.5 transition-colors ${
+            displayedMode === 'single' && (isRunning || inspectedRecord)
+              ? 'bg-sky-500/[0.04]'
+              : ''
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Single-Stream
+              </span>
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                1 down / 1 up stream
+              </span>
+            </div>
+            {(isRunning ? testMode === 'single' : inspectedRecord && displayedMode === 'single') && (
+              <span className="font-mono text-[11px] font-medium text-sky-600 dark:text-sky-400 shrink-0">
+                {isRunning ? 'Running' : 'Showing'}
+              </span>
+            )}
+          </div>
+          <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+            Uses one continuous HTTPS connection end-to-end. Shows what a single file download, cloud backup, or video stream actually achieves—and exposes latency limits or per-connection ISP throttling.
+          </p>
         </div>
       </div>
 
@@ -814,7 +811,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
           <span>{errorMessage}</span>
           <button
             type="button"
-            onClick={handleStartTest}
+            onClick={() => handleStartTest(testMode)}
             className="rounded-md bg-red-600 px-3 py-1.5 font-medium text-white hover:bg-red-500 whitespace-nowrap"
           >
             Retry Test
@@ -1035,7 +1032,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                     </span>
                   </span>
                 ) : (
-                  <span>Click Start Speed Test to measure</span>
+                  <span>Choose Multi-Stream or Single-Stream above to measure</span>
                 )}
               </div>
             </div>
@@ -1534,12 +1531,12 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             </p>
             <button
               type="button"
-              onClick={handleStartTest}
+              onClick={() => handleStartTest('multi')}
               disabled={isRunning}
               className="mt-4 inline-flex items-center gap-2 rounded-md bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
-              Run First Speed Test
+              Run Multi-Stream Test
             </button>
           </div>
         ) : (

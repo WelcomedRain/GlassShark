@@ -37,6 +37,7 @@ function lucideDirectImportsPlugin(): Plugin {
 
   return {
     name: 'lucide-direct-imports',
+    apply: 'build',
     enforce: 'pre',
     transform(code, id) {
       if (exportMap.size === 0) return null;
@@ -112,6 +113,7 @@ export default defineConfig(() => {
       },
     ],
     resolve: {
+      dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(ROOT_DIR, '.'),
       },
