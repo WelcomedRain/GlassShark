@@ -5,7 +5,7 @@ const https = require('https');
 const path = require('path');
 
 const EERO_API_HOST = 'api-user.e2ro.com';
-const USER_AGENT = 'GlassShark-Desktop/1.0.6';
+const USER_AGENT = 'GlassShark-Desktop/1.0.9';
 const SESSION_FILENAME = 'eero-session.bin';
 const NETWORK_PATH_RE = /^\/2\.\d+\/networks\/[A-Za-z0-9_-]{1,64}$/;
 
@@ -496,6 +496,32 @@ function createEeroClient({ app, safeStorage }) {
           const downMbps = Number.isFinite(downMbpsRaw) && downMbpsRaw >= 0 ? downMbpsRaw : undefined;
           const upMbps = Number.isFinite(upMbpsRaw) && upMbpsRaw >= 0 ? upMbpsRaw : undefined;
 
+          const formatRateFallback = (rateInfo) => {
+            const bps = Number(rateInfo?.rate_bps);
+            if (!Number.isFinite(bps) || bps <= 0) return '';
+            if (bps >= 1_000_000_000) return `${(bps / 1_000_000_000).toFixed(2)} Gbps`;
+            return `${Math.round(bps / 1_000_000)} Mbps`;
+          };
+
+          const rxBitrate =
+            sanitizeText(dev?.connectivity?.rx_bitrate || '', 32) ||
+            formatRateFallback(dev?.connectivity?.rx_rate_info) ||
+            undefined;
+          const txBitrate =
+            sanitizeText(dev?.connectivity?.tx_bitrate || '', 32) ||
+            formatRateFallback(dev?.connectivity?.tx_rate_info) ||
+            undefined;
+          const channelWidth =
+            sanitizeText(
+              String(
+                dev?.connectivity?.rx_rate_info?.channel_width ||
+                  dev?.connectivity?.tx_rate_info?.channel_width ||
+                  ''
+              ),
+              24
+            ) || undefined;
+          const profileName = sanitizeText(dev?.profile?.name || '', 60) || undefined;
+
           return {
             mac,
             ip,
@@ -520,8 +546,10 @@ function createEeroClient({ app, safeStorage }) {
             paused: Boolean(dev?.paused),
             downMbps,
             upMbps,
-            rxBitrate: sanitizeText(dev?.connectivity?.rx_bitrate || '', 32) || undefined,
-            txBitrate: sanitizeText(dev?.connectivity?.tx_bitrate || '', 32) || undefined,
+            rxBitrate,
+            txBitrate,
+            channelWidth,
+            profileName,
             lastActive: sanitizeText(dev?.last_active || '', 40) || undefined,
           };
         })

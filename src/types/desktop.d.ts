@@ -66,6 +66,8 @@ export interface WindowsNetworkSnapshot {
   platform: string;
   timestamp?: number;
   hostname?: string;
+  localIp?: string;
+  localMac?: string;
   totalInBps?: number;
   totalOutBps?: number;
   packetsInPerSec?: number;
@@ -214,6 +216,8 @@ export interface EeroDeviceInfo {
   upMbps?: number;
   rxBitrate?: string;
   txBitrate?: string;
+  channelWidth?: string;
+  profileName?: string;
   lastActive?: string;
 }
 

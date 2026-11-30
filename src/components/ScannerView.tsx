@@ -424,53 +424,55 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
     );
   };
 
-  return (
-    <div className="space-y-6">
-      {/* Sub-navigation switcher between LAN Activity & Map and Subnet & Port Scanner */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className={`inline-flex items-center rounded-lg p-1 ${tokens.segmentedBg}`}>
-          <button
-            type="button"
-            onClick={() => setSubTab('lan-devices')}
-            className={`rounded-md px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-              subTab === 'lan-devices'
-                ? tokens.segmentedActive
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-            }`}
-          >
-            Connected Devices ({devices.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('port-scan')}
-            className={`rounded-md px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-              subTab === 'port-scan'
-                ? tokens.segmentedActive
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-            }`}
-          >
-            Subnet &amp; Port Scanner
-          </button>
-        </div>
-
-        {subTab === 'port-scan' && (
-          <button
-            type="button"
-            onClick={handleExportScan}
-            disabled={filteredHosts.length === 0}
-            className={`inline-flex items-center gap-1.5 rounded-md border ${tokens.border} px-3 py-1.5 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-100 disabled:opacity-40 dark:text-slate-200 dark:hover:bg-white/5`}
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export Scan CSV
-          </button>
-        )}
+  const subTabSwitcher = (
+    <div className="flex flex-wrap items-center gap-2">
+      <div className={`inline-flex items-center rounded-lg p-0.5 ${tokens.segmentedBg}`}>
+        <button
+          type="button"
+          onClick={() => setSubTab('lan-devices')}
+          className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+            subTab === 'lan-devices'
+              ? tokens.segmentedActive
+              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+          }`}
+        >
+          Connected Devices ({devices.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('port-scan')}
+          className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+            subTab === 'port-scan'
+              ? tokens.segmentedActive
+              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+          }`}
+        >
+          Subnet &amp; Port Scanner
+        </button>
       </div>
 
+      {subTab === 'port-scan' && (
+        <button
+          type="button"
+          onClick={handleExportScan}
+          disabled={filteredHosts.length === 0}
+          className={`inline-flex items-center gap-1.5 rounded-md border ${tokens.border} px-2.5 py-1.5 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-100 disabled:opacity-40 dark:text-slate-200 dark:hover:bg-white/5`}
+        >
+          <Download className="h-3.5 w-3.5" />
+          Export CSV
+        </button>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="space-y-4">
       {subTab === 'lan-devices' ? (
         <LanActivityMapView
           devices={devices}
           isScanning={isScanningLan}
           tokens={tokens}
+          subTabSwitcher={subTabSwitcher}
           onScanNetwork={onScanLan}
           onToggleTrust={onToggleDeviceTrust}
           onToggleBlock={onToggleDeviceBlock}
@@ -493,52 +495,64 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
         />
       ) : (
         <>
-          {/* Scanner KPI Summary */}
-          <div className={`grid grid-cols-2 gap-4 lg:grid-cols-4 border-b ${tokens.border} pb-5`}>
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Active Target</div>
-              <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
-                {targetCidr}
+          {/* Unified Scanner KPI Summary + Sub-Tab Switcher on one compact row */}
+          <div
+            className={`flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between border-b ${tokens.border} pb-3.5`}
+          >
+            <div className="grid flex-1 grid-cols-2 gap-x-6 gap-y-2.5 sm:grid-cols-4">
+              <div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">Active Target</div>
+                <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums">
+                  {targetCidr}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {profile === 'audit'
+                    ? 'Security Audit'
+                    : profile === 'common'
+                      ? 'Top 100 Ports'
+                      : 'ICMP / ARP Sweep'}
+                </div>
               </div>
-              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Profile: {profile === 'audit' ? 'Security Audit' : profile === 'common' ? 'Top 100 Ports' : 'ICMP / ARP Sweep'}
+
+              <div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">Responsive Hosts</div>
+                <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums">
+                  {scanResults.length}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isPortScanning ? `Probing subnet (${scanProgress}%)` : 'Sweep complete'}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">Open Ports Found</div>
+                <div className="mt-0.5 font-mono text-lg font-semibold text-sky-600 tabular-nums dark:text-sky-400">
+                  {totalOpenPorts}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  TCP &amp; UDP listening services
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">Exposed Services</div>
+                <div
+                  className={`mt-0.5 font-mono text-lg font-semibold tabular-nums ${
+                    exposedHostsCount > 0
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {exposedHostsCount}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {exposedHostsCount > 0 ? 'Unencrypted / risky ports open' : 'No critical exposures'}
+                </div>
               </div>
             </div>
 
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Responsive Hosts</div>
-              <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
-                {scanResults.length}
-              </div>
-              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                {isPortScanning ? `Probing subnet (${scanProgress}%)` : 'Sweep complete'}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Open Ports Found</div>
-              <div className="mt-1 font-mono text-xl font-semibold text-sky-600 tabular-nums dark:text-sky-400">
-                {totalOpenPorts}
-              </div>
-              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                TCP &amp; UDP listening services
-              </div>
-            </div>
-
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Exposed Services</div>
-              <div
-                className={`mt-1 font-mono text-xl font-semibold tabular-nums ${
-                  exposedHostsCount > 0
-                    ? 'text-red-600 dark:text-red-400'
-                    : 'text-emerald-600 dark:text-emerald-400'
-                }`}
-              >
-                {exposedHostsCount}
-              </div>
-              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                {exposedHostsCount > 0 ? 'Unencrypted / risky ports open' : 'No critical exposures'}
-              </div>
+            <div className="shrink-0 xl:pl-5 xl:border-l xl:border-slate-200/80 dark:xl:border-white/[0.08]">
+              {subTabSwitcher}
             </div>
           </div>
 

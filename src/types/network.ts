@@ -164,6 +164,13 @@ export interface NetworkDevice {
   eeroSource?: boolean;
   isGuest?: boolean;
   eeroPaused?: boolean;
+  scoreBars?: number;
+  rxBitrate?: string;
+  txBitrate?: string;
+  channelWidth?: string;
+  eeroProfileName?: string;
+  eeroLastActive?: string;
+  isPrivateMac?: boolean;
 }
 
 export interface CustomFirewallRule {

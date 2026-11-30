@@ -38,6 +38,7 @@ interface LanActivityMapViewProps {
   isScanning: boolean;
   tokens: ThemeTokens;
   isWindowsDesktop?: boolean;
+  subTabSwitcher?: React.ReactNode;
   onScanNetwork: () => void;
   onToggleTrust: (deviceId: string) => void;
   onToggleBlock: (deviceId: string) => void;
@@ -225,6 +226,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
   isScanning,
   tokens,
   isWindowsDesktop = false,
+  subTabSwitcher,
   onScanNetwork,
   onToggleTrust,
   onToggleBlock,
@@ -367,10 +369,11 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
     ...clientDevices.map((d) => d.inBps + d.outBps)
   );
 
-  // Zero-overlap Dual-Arc Radial Geometry:
-  // Tight viewBox proportions with generous side label columns so the graphic fills the display box cleanly.
+  // Zero-overlap Full-Width Dual-Arc Radial Geometry:
+  // Wide landscape canvas (1160px) gives ~320px of dedicated label margin on each side so full
+  // device names, eero mesh nodes, Wi-Fi bands, and live throughput render without truncation.
   const topologyGeometry = useMemo(() => {
-    const width = 860;
+    const width = 1160;
     const rightDevs: NetworkDevice[] = [];
     const leftDevs: NetworkDevice[] = [];
 
@@ -380,14 +383,14 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
     });
 
     const maxSide = Math.max(1, rightDevs.length, leftDevs.length);
-    const rowSpacing = Math.max(54, Math.min(84, 460 / Math.max(1, maxSide - 1)));
+    const rowSpacing = Math.max(52, Math.min(80, 440 / Math.max(1, maxSide - 1)));
     const arcSpanY = maxSide === 1 ? 0 : (maxSide - 1) * rowSpacing;
-    const topMargin = 104;
-    const bottomMargin = 44;
-    const height = Math.max(500, Math.round(topMargin + arcSpanY + bottomMargin));
+    const topMargin = 98;
+    const bottomMargin = 40;
+    const height = Math.max(480, Math.round(topMargin + arcSpanY + bottomMargin));
     const cx = width / 2;
     const cy = Math.round(topMargin + arcSpanY / 2);
-    const nodeRadius = maxSide > 10 ? 19 : 21;
+    const nodeRadius = maxSide > 10 ? 20 : 22;
 
     const placeSide = (list: NetworkDevice[], side: 'left' | 'right') => {
       const n = list.length;
@@ -395,9 +398,9 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
         // Normalized vertical slot t in [-1, 1]
         const t = n === 1 ? 0 : -1 + (2 * i) / (n - 1);
         const y = cy + t * (arcSpanY / 2);
-        // Graceful arc around the router hub leaving wide outer margins for readable labels
+        // Sweeping wide arc around the center hub (dx = 185..232px from center)
         const curveOut = Math.sqrt(Math.max(0.18, 1 - t * t * 0.72));
-        const dx = 112 + curveOut * 52;
+        const dx = 152 + curveOut * 80;
         const x = side === 'right' ? cx + dx : cx - dx;
 
         // Smooth quadratic Bézier control point
@@ -482,82 +485,88 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
   }, [selectedDevice]);
 
   return (
-    <div className="space-y-5">
-      {/* Top 4-KPI Connected Network Summary */}
-      <div className={`grid grid-cols-2 gap-4 lg:grid-cols-4 border-b ${tokens.border} pb-4`}>
-        <div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">Connected Devices</div>
-          <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
-            {devices.length}
+    <div className="space-y-4">
+      {/* Unified Top KPI Summary + Connected Devices / Subnet Scanner Switcher on one compact row */}
+      <div
+        className={`flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between border-b ${tokens.border} pb-3.5`}
+      >
+        <div className="grid flex-1 grid-cols-2 gap-x-6 gap-y-2.5 sm:grid-cols-4">
+          <div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">Connected Devices</div>
+            <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums">
+              {devices.length}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {wiredCount} Ethernet · {wifiCount} Wi-Fi
+            </div>
           </div>
-          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            {wiredCount} Ethernet · {wifiCount} Wi-Fi
-          </div>
-        </div>
 
-        <div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">Identified &amp; Labeled</div>
-          <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-sky-600 dark:text-sky-400">
-            {identifiedCount} / {devices.length}
+          <div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">Identified &amp; Labeled</div>
+            <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-sky-600 dark:text-sky-400">
+              {identifiedCount} / {devices.length}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {devices.length - identifiedCount === 0
+                ? 'All devices named or fingerprinted'
+                : `${devices.length - identifiedCount} awaiting friendly name`}
+            </div>
           </div>
-          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            {devices.length - identifiedCount === 0
-              ? 'All devices named or fingerprinted'
-              : `${devices.length - identifiedCount} awaiting friendly name`}
-          </div>
-        </div>
 
-        <div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">Host Throughput</div>
-          <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
-            {formatSpeed(totalLanBps)}
+          <div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">Host Throughput</div>
+            <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums">
+              {formatSpeed(totalLanBps)}
+            </div>
+            <div className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+              <span className="text-sky-600 dark:text-sky-400">↓ {formatSpeed(totalLanIn)}</span>
+              {' · '}
+              <span className="text-amber-600 dark:text-amber-400">↑ {formatSpeed(totalLanOut)}</span>
+            </div>
           </div>
-          <div className="mt-0.5 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
-            <span className="text-sky-600 dark:text-sky-400">↓ {formatSpeed(totalLanIn)}</span>
-            {' · '}
-            <span className="text-amber-600 dark:text-amber-400">↑ {formatSpeed(totalLanOut)}</span>
-          </div>
-        </div>
 
-        <div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">Network Trust Posture</div>
-          <div
-            className={`mt-1 font-mono text-xl font-semibold tabular-nums ${
-              suspiciousOrBlockedCount > 0
-                ? 'text-red-600 dark:text-red-400'
+          <div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">Network Trust Posture</div>
+            <div
+              className={`mt-0.5 font-mono text-lg font-semibold tabular-nums ${
+                suspiciousOrBlockedCount > 0
+                  ? 'text-red-600 dark:text-red-400'
+                  : untrustedCount > 0
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              {suspiciousOrBlockedCount > 0
+                ? `${suspiciousOrBlockedCount} Flagged`
                 : untrustedCount > 0
-                  ? 'text-amber-600 dark:text-amber-400'
-                  : 'text-emerald-600 dark:text-emerald-400'
-            }`}
-          >
-            {suspiciousOrBlockedCount > 0
-              ? `${suspiciousOrBlockedCount} Flagged`
-              : untrustedCount > 0
-                ? `${untrustedCount} Unverified`
-                : 'All Verified'}
-          </div>
-          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            {untrustedCount > 0 && onTrustAllDevices ? (
-              <button
-                type="button"
-                onClick={onTrustAllDevices}
-                className="text-sky-600 hover:underline dark:text-sky-400 font-medium"
-              >
-                Mark all {devices.length} devices trusted
-              </button>
-            ) : (
-              'MAC-verified home inventory'
-            )}
+                  ? `${untrustedCount} Unverified`
+                  : 'All Verified'}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {untrustedCount > 0 && onTrustAllDevices ? (
+                <button
+                  type="button"
+                  onClick={onTrustAllDevices}
+                  className="text-sky-600 hover:underline dark:text-sky-400 font-medium"
+                >
+                  Mark all {devices.length} devices trusted
+                </button>
+              ) : (
+                'MAC-verified home inventory'
+              )}
+            </div>
           </div>
         </div>
+
+        {subTabSwitcher && (
+          <div className="shrink-0 xl:pl-5 xl:border-l xl:border-slate-200/80 dark:xl:border-white/[0.08]">
+            {subTabSwitcher}
+          </div>
+        )}
       </div>
 
-      {/* Hero Split: Interactive Topology Map / Matrix + Selected Device Deep Inspector */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12 items-stretch">
-        {/* Left: Visual Topology / Grouped Matrix */}
-        <section
-          className={`xl:col-span-7 flex flex-col rounded-xl border ${tokens.surface} overflow-hidden`}
-        >
+      {/* Full-Width Interactive Topology Map / Matrix */}
+      <section className={`flex flex-col rounded-xl border ${tokens.surface} overflow-hidden`}>
           <div
             className={`flex flex-wrap items-center justify-between gap-2.5 border-b ${tokens.border} px-4 py-3`}
           >
@@ -638,8 +647,8 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
 
           {displayMode === 'radial' ? (
             <div className="relative flex-1 flex flex-col justify-between p-3 min-h-[380px]">
-              {/* Hover Telemetry Bar */}
-              <div className="flex items-center justify-between px-2 pb-1 text-[11px] text-slate-500 dark:text-slate-400 min-h-[20px]">
+              {/* Hover Telemetry & eero Mesh Summary Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-1 text-[11px] text-slate-500 dark:text-slate-400 min-h-[20px]">
                 {hoveredDevice ? (
                   <div className="flex flex-wrap items-center gap-x-2 text-slate-700 dark:text-slate-200">
                     <span className="font-semibold">{hoveredDevice.name}</span>
@@ -657,6 +666,14 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                         </span>
                       </>
                     )}
+                    {hoveredDevice.rxBitrate && (
+                      <>
+                        <span>·</span>
+                        <span className="font-mono tabular-nums">
+                          Link {hoveredDevice.rxBitrate}
+                        </span>
+                      </>
+                    )}
                     <span>·</span>
                     <span className="font-mono tabular-nums">
                       {hoveredDevice.latencyMs === 0 ? '<1' : hoveredDevice.latencyMs} ms
@@ -664,16 +681,37 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                   </div>
                 ) : (
                   <span>
-                    Gateway {routerDevice?.ip || 'Local Subnet'} · Hover or click any device to highlight its link
+                    Gateway {routerDevice?.ip || 'Local Subnet'} · Hover or click any device to inspect its details below
                   </span>
+                )}
+
+                {eeroNodes.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                      eero Mesh:
+                    </span>
+                    {eeroNodes.map((node, idx) => (
+                      <React.Fragment key={node.id}>
+                        {idx > 0 && <span aria-hidden="true">·</span>}
+                        <span>
+                          {node.location}
+                          {node.isGateway ? ' (Gateway' : ' ('}
+                          {node.connectedClientsCount > 0
+                            ? `${node.isGateway ? ' · ' : ''}${node.connectedClientsCount}`
+                            : ''}
+                          )
+                        </span>
+                      </React.Fragment>
+                    ))}
+                  </div>
                 )}
               </div>
 
-              <div className="flex-1 overflow-y-auto max-h-[78vh]">
-                <div className="min-h-full flex items-center justify-center px-1">
+              <div className="flex-1 overflow-y-auto max-h-[68vh]">
+                <div className="min-h-full flex items-center justify-center px-2">
                   <svg
                     viewBox={`0 0 ${topologyGeometry.width} ${topologyGeometry.height}`}
-                    className="w-full max-w-[980px] h-auto select-none"
+                    className="w-full max-w-[1260px] h-auto select-none"
                     role="img"
                     aria-label="Local network topology showing router gateway and connected wired and wireless devices"
                   >
@@ -692,7 +730,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                   <circle
                     cx={topologyGeometry.cx}
                     cy={topologyGeometry.cy}
-                    r="102"
+                    r="128"
                     fill="none"
                     stroke={tokens.isDark ? 'rgba(148,163,184,0.09)' : 'rgba(15,23,42,0.06)'}
                     strokeDasharray="3 5"
@@ -700,7 +738,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                   <circle
                     cx={topologyGeometry.cx}
                     cy={topologyGeometry.cy}
-                    r="168"
+                    r="214"
                     fill="none"
                     stroke={tokens.isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.05)'}
                     strokeDasharray="3 6"
@@ -845,9 +883,9 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                       onMouseLeave={() => setHoveredDeviceId(null)}
                       className="cursor-pointer"
                     >
-                      <circle r="66" fill="url(#routerHalo)" />
+                      <circle r="72" fill="url(#routerHalo)" />
                       <circle
-                        r="44"
+                        r="48"
                         fill={tokens.isDark ? '#0F172A' : '#FFFFFF'}
                         stroke={
                           selectedDevice?.id === routerDevice.id
@@ -860,14 +898,14 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                       />
                       <text
                         x="0"
-                        y="-9"
+                        y="-10"
                         textAnchor="middle"
-                        fontSize="13.5"
+                        fontSize="14"
                         fontWeight="700"
                         fill={tokens.isDark ? '#F8FAFC' : '#0F172A'}
                       >
-                        {routerDevice.name.length > 12
-                          ? 'Router'
+                        {routerDevice.name.length > 14
+                          ? 'eero Router'
                           : routerDevice.name}
                       </text>
                       <text
@@ -882,13 +920,15 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                       </text>
                       <text
                         x="0"
-                        y="24"
+                        y="25"
                         textAnchor="middle"
                         fontSize="10.5"
                         fontWeight="600"
                         fill={tokens.isDark ? '#38BDF8' : '#0284C7'}
                       >
-                        {clientDevices.length} clients
+                        {eeroNodes.length > 0
+                          ? `${eeroNodes.length} nodes · ${clientDevices.length} clients`
+                          : `${clientDevices.length} clients`}
                       </text>
                     </g>
                   )}
@@ -934,19 +974,31 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                               ? '#CBD5E1'
                               : '#334155';
 
-                    const labelX = side === 'right' ? r + 13 : -(r + 13);
+                    const labelX = side === 'right' ? r + 14 : -(r + 14);
                     const anchor = side === 'right' ? 'start' : 'end';
                     const lastOctet = dev.ip.split('.').pop() || '';
                     const cleanTitle =
-                      dev.name.length > 26 ? `${dev.name.slice(0, 24)}…` : dev.name;
+                      dev.name.length > 34 ? `${dev.name.slice(0, 32)}…` : dev.name;
+
+                    const liveTotalBps = dev.inBps + dev.outBps;
+                    const linkBrief = wireless
+                      ? dev.wifiBand
+                        ? `Wi-Fi ${dev.wifiBand}`
+                        : 'Wi-Fi'
+                      : 'Ethernet';
+                    const nodeBrief = dev.eeroNodeName ? ` · ${dev.eeroNodeName}` : '';
+                    const rateOrPing =
+                      liveTotalBps > 512
+                        ? ` · ${formatSpeed(liveTotalBps)}`
+                        : dev.latencyMs > 0
+                          ? ` · ${dev.latencyMs}ms`
+                          : '';
 
                     const secondaryMeta = dev.blocked
                       ? `Isolated · .${lastOctet}`
                       : hasSuspicious
                         ? `Flagged · .${lastOctet}`
-                        : `${wireless ? 'Wi-Fi' : 'Ethernet'} · .${lastOctet}${
-                            dev.latencyMs > 0 ? ` · ${dev.latencyMs}ms` : ''
-                          }`;
+                        : `${linkBrief}${nodeBrief} · .${lastOctet}${rateOrPing}`;
 
                     return (
                       <g
@@ -1162,13 +1214,27 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
           )}
         </section>
 
-        {/* Right: Selected Device Deep Inspector & Custom Labeling */}
-        <section
-          className={`xl:col-span-5 flex flex-col rounded-xl border ${tokens.surface} overflow-hidden`}
-        >
-          {selectedDevice ? (
-            <>
-              <div className={`border-b ${tokens.border} px-4 py-3.5`}>
+      {/* Horizontal Selected Device Deep Inspector (Directly Below Full-Width Topology) */}
+      {selectedDevice && (
+        <section className={`rounded-xl border ${tokens.surface} overflow-hidden`}>
+          {selectedDevice.activeDestinations.some((d) => d.suspicious && !d.blocked) && (
+            <div className="flex items-center justify-between gap-3 border-b border-red-500/30 bg-red-500/[0.06] px-4 py-2 text-xs">
+              <div className="flex items-center gap-2 font-semibold text-red-700 dark:text-red-400">
+                <ShieldAlert className="h-4 w-4 shrink-0" />
+                Flagged outbound destination detected for {selectedDevice.name}
+              </div>
+              <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                Review active destinations on the right or isolate this host.
+              </span>
+            </div>
+          )}
+
+          <div
+            className={`grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x ${tokens.divider}`}
+          >
+            {/* Column 1: Device Identity, Editable Category/Link & Actions */}
+            <div className="lg:col-span-4 p-4 flex flex-col justify-between gap-3.5">
+              <div>
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2.5 min-w-0">
                     <div
@@ -1233,7 +1299,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                         </div>
                       )}
 
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                         <span className="font-mono tabular-nums">{selectedDevice.ip}</span>
                         <span>·</span>
                         <span>{selectedDevice.vendor}</span>
@@ -1246,28 +1312,12 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                       </div>
                     </div>
                   </div>
-
-                  {selectedDevice.id !== 'win-local-host' &&
-                    selectedDevice.type !== 'Router' && (
-                      <button
-                        type="button"
-                        onClick={() => onToggleBlock(selectedDevice.id)}
-                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                          selectedDevice.blocked
-                            ? 'bg-emerald-600 text-white hover:bg-emerald-500'
-                            : 'bg-red-600 text-white hover:bg-red-500'
-                        }`}
-                      >
-                        <ShieldBan className="h-3.5 w-3.5" />
-                        {selectedDevice.blocked ? 'Unblock' : 'Isolate'}
-                      </button>
-                    )}
                 </div>
 
                 {/* Editable Category & Link Type Controls (Saved by MAC Address) */}
-                <div className="mt-3 grid grid-cols-2 gap-2.5">
+                <div className="mt-3.5 grid grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
                       Device Category
                     </label>
                     <select
@@ -1279,7 +1329,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                         )
                       }
                       disabled={!onSetDeviceType}
-                      className={`mt-1 w-full rounded-md border px-2 py-1 text-xs focus:border-sky-500 focus:outline-none ${tokens.inputBg}`}
+                      className={`mt-1 w-full rounded-md border px-2 py-1.5 text-xs focus:border-sky-500 focus:outline-none ${tokens.inputBg}`}
                     >
                       {DEVICE_TYPES.map((t) => (
                         <option key={t} value={t}>
@@ -1290,13 +1340,13 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
                       Connection Link{' '}
                       {selectedDevice.connectionConfidence === 'confirmed'
                         ? '(Confirmed)'
                         : selectedDevice.connectionConfidence === 'manual'
                           ? '(Saved)'
-                          : '(Estimated)'}
+                          : '(Est.)'}
                     </label>
                     <select
                       value={selectedDevice.connectionType}
@@ -1307,7 +1357,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                         )
                       }
                       disabled={!onSetDeviceConnectionType}
-                      className={`mt-1 w-full rounded-md border px-2 py-1 text-xs focus:border-sky-500 focus:outline-none ${tokens.inputBg}`}
+                      className={`mt-1 w-full rounded-md border px-2 py-1.5 text-xs focus:border-sky-500 focus:outline-none ${tokens.inputBg}`}
                     >
                       {CONNECTION_TYPES.map((c) => (
                         <option key={c} value={c}>
@@ -1317,73 +1367,183 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                     </select>
                   </div>
                 </div>
+              </div>
 
-                {/* Hardware & Multi-Protocol Discovery Fingerprint */}
-                <div
-                  className={`mt-3 rounded-md border ${tokens.border} ${tokens.surfaceSubtle} p-2.5 text-[11px] space-y-1.5`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500 dark:text-slate-400">MAC Address</span>
-                    <span className="font-mono font-medium tabular-nums">
-                      {selectedDevice.mac}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500 dark:text-slate-400">Ping Latency</span>
-                    <span className="font-mono tabular-nums">
-                      {selectedDevice.latencyMs === 0
-                        ? '<1 ms (Local Host)'
-                        : `${selectedDevice.latencyMs} ms`}
-                      {selectedDevice.signalDbm ? ` · ${selectedDevice.signalDbm} dBm` : ''}
-                    </span>
-                  </div>
-                  {selectedDevice.eeroNodeName && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 dark:text-slate-400">
-                        eero Mesh Node
-                      </span>
-                      <span className="font-medium text-sky-600 dark:text-sky-400">
-                        {selectedDevice.eeroNodeName}
-                        {selectedDevice.wifiBand ? ` · ${selectedDevice.wifiBand}` : ''}
-                        {selectedDevice.isGuest ? ' · Guest' : ''}
-                      </span>
-                    </div>
-                  )}
-                  {selectedDevice.discoveredName && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 dark:text-slate-400">
-                        Network Broadcast Name
-                      </span>
-                      <span className="font-mono truncate max-w-[190px]">
-                        {selectedDevice.discoveredName}
-                      </span>
-                    </div>
-                  )}
-                  {selectedDevice.openServices && selectedDevice.openServices.length > 0 && (
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-slate-500 dark:text-slate-400 shrink-0">
-                        Detected Services
-                      </span>
-                      <span className="text-right font-mono text-sky-600 dark:text-sky-400">
-                        {selectedDevice.openServices.join(' · ')}
-                      </span>
-                    </div>
-                  )}
-                  {selectedDevice.discoverySources &&
-                    selectedDevice.discoverySources.length > 0 && (
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-500 dark:text-slate-400">
-                          Discovery Sources
-                        </span>
-                        <span className="text-right text-slate-600 dark:text-slate-300">
-                          {selectedDevice.discoverySources.join(' · ')}
-                        </span>
-                      </div>
-                    )}
+              {/* Status & Quick Actions Footer */}
+              <div
+                className={`flex flex-wrap items-center justify-between gap-2 border-t ${tokens.border} pt-2.5 text-xs`}
+              >
+                <div className="flex items-center gap-2 text-[11px]">
+                  <span
+                    className={`font-semibold ${
+                      selectedDevice.blocked
+                        ? 'text-red-600 dark:text-red-400'
+                        : selectedDevice.eeroPaused
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : selectedDevice.trusted
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {selectedDevice.blocked
+                      ? 'Isolated'
+                      : selectedDevice.eeroPaused
+                        ? 'Paused in eero'
+                        : selectedDevice.trusted
+                          ? 'Trusted'
+                          : 'Unverified'}
+                  </span>
+                  <span className="text-slate-400">·</span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Seen {formatRelativeTime(selectedDevice.lastSeen)}
+                  </span>
                 </div>
 
-                {/* Live Speed & 30s Sparkline (shown when throughput data exists) */}
-                <div className="mt-3 grid grid-cols-3 gap-2 items-end">
+                {selectedDevice.id !== 'win-local-host' &&
+                  selectedDevice.type !== 'Router' && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onToggleTrust(selectedDevice.id)}
+                        className={`rounded-md border ${tokens.border} px-2.5 py-1 text-[11px] font-medium hover:bg-slate-100 dark:hover:bg-white/5 whitespace-nowrap`}
+                      >
+                        {selectedDevice.trusted ? 'Mark Unverified' : 'Trust'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onToggleBlock(selectedDevice.id)}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                          selectedDevice.blocked
+                            ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                            : 'bg-red-600 text-white hover:bg-red-500'
+                        }`}
+                      >
+                        <ShieldBan className="h-3 w-3" />
+                        {selectedDevice.blocked ? 'Unblock' : 'Isolate'}
+                      </button>
+                    </div>
+                  )}
+              </div>
+            </div>
+
+            {/* Column 2: Hardware & eero Router Telemetry */}
+            <div className="lg:col-span-4 p-4">
+              <div className="flex items-center justify-between mb-2.5">
+                <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  Hardware &amp; Router Telemetry
+                </h4>
+                {selectedDevice.eeroSource && (
+                  <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                    eero Verified
+                  </span>
+                )}
+              </div>
+
+              <dl className="space-y-1.5 text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-slate-500 dark:text-slate-400">MAC Address</dt>
+                  <dd className="font-mono font-medium tabular-nums text-right">
+                    {selectedDevice.mac}
+                    {selectedDevice.isPrivateMac && (
+                      <span className="ml-1.5 font-sans text-slate-400">(Private)</span>
+                    )}
+                  </dd>
+                </div>
+
+                {selectedDevice.eeroNodeName && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-slate-500 dark:text-slate-400">eero Mesh Node</dt>
+                    <dd className="font-medium text-sky-600 dark:text-sky-400 text-right">
+                      {selectedDevice.eeroNodeName}
+                      {selectedDevice.wifiBand ? ` · ${selectedDevice.wifiBand}` : ''}
+                      {selectedDevice.channelWidth ? ` · ${selectedDevice.channelWidth}` : ''}
+                      {selectedDevice.isGuest ? ' · Guest' : ''}
+                    </dd>
+                  </div>
+                )}
+
+                {(selectedDevice.signalDbm !== undefined ||
+                  selectedDevice.scoreBars !== undefined) && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-slate-500 dark:text-slate-400">Wi-Fi Signal</dt>
+                    <dd className="font-mono tabular-nums text-right">
+                      {selectedDevice.signalDbm !== undefined
+                        ? `${selectedDevice.signalDbm} dBm`
+                        : ''}
+                      {selectedDevice.signalDbm !== undefined &&
+                      selectedDevice.scoreBars !== undefined
+                        ? ' · '
+                        : ''}
+                      {selectedDevice.scoreBars !== undefined
+                        ? `${selectedDevice.scoreBars}/5 bars`
+                        : ''}
+                    </dd>
+                  </div>
+                )}
+
+                {(selectedDevice.rxBitrate || selectedDevice.txBitrate) && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-slate-500 dark:text-slate-400">PHY Link Rate</dt>
+                    <dd className="font-mono tabular-nums text-right">
+                      {selectedDevice.rxBitrate ? `RX ${selectedDevice.rxBitrate}` : ''}
+                      {selectedDevice.rxBitrate && selectedDevice.txBitrate ? ' · ' : ''}
+                      {selectedDevice.txBitrate ? `TX ${selectedDevice.txBitrate}` : ''}
+                    </dd>
+                  </div>
+                )}
+
+                {selectedDevice.eeroProfileName && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-slate-500 dark:text-slate-400">eero Profile</dt>
+                    <dd className="font-medium text-right">{selectedDevice.eeroProfileName}</dd>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-slate-500 dark:text-slate-400">Ping Latency</dt>
+                  <dd className="font-mono tabular-nums text-right">
+                    {selectedDevice.latencyMs === 0
+                      ? '<1 ms (Local Host)'
+                      : `${selectedDevice.latencyMs} ms`}
+                  </dd>
+                </div>
+
+                {selectedDevice.discoveredName && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-slate-500 dark:text-slate-400">Network Hostname</dt>
+                    <dd className="font-mono truncate max-w-[200px] text-right">
+                      {selectedDevice.discoveredName}
+                    </dd>
+                  </div>
+                )}
+
+                {selectedDevice.openServices && selectedDevice.openServices.length > 0 && (
+                  <div className="flex items-start justify-between gap-2">
+                    <dt className="text-slate-500 dark:text-slate-400 shrink-0">
+                      Detected Services
+                    </dt>
+                    <dd className="text-right font-mono text-sky-600 dark:text-sky-400">
+                      {selectedDevice.openServices.join(' · ')}
+                    </dd>
+                  </div>
+                )}
+
+                {selectedDevice.discoverySources &&
+                  selectedDevice.discoverySources.length > 0 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-slate-500 dark:text-slate-400">Discovery Sources</dt>
+                      <dd className="text-right text-slate-600 dark:text-slate-300">
+                        {selectedDevice.discoverySources.join(' · ')}
+                      </dd>
+                    </div>
+                  )}
+              </dl>
+            </div>
+
+            {/* Column 3: Live Bandwidth & Active Connections */}
+            <div className="lg:col-span-4 p-4 flex flex-col min-h-0">
+              <div className="flex items-baseline justify-between gap-3">
+                <div className="flex items-baseline gap-4">
                   <div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">Download</div>
                     <div className="font-mono text-sm font-semibold text-sky-600 tabular-nums dark:text-sky-400">
@@ -1396,75 +1556,35 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                       {formatSpeed(selectedDevice.outBps)}
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Status
-                    </div>
-                    <div
-                      className={`text-xs font-semibold ${
-                        selectedDevice.blocked
-                          ? 'text-red-600 dark:text-red-400'
-                          : selectedDevice.trusted
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      {selectedDevice.blocked
-                        ? 'Isolated'
-                        : selectedDevice.trusted
-                          ? 'Trusted'
-                          : 'Unverified'}
-                    </div>
-                  </div>
                 </div>
-
-                {selectedDevice.inBps + selectedDevice.outBps > 0 && (
-                  <div
-                    className={`mt-2.5 rounded-md border ${tokens.border} ${tokens.surfaceSubtle} p-2`}
-                  >
-                    <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 mb-1">
-                      <span>30-second live activity</span>
-                      <span className="font-mono tabular-nums">
-                        {formatBytes(
-                          selectedDevice.totalInBytes + selectedDevice.totalOutBytes
-                        )}{' '}
-                        total
-                      </span>
-                    </div>
-                    <svg viewBox="0 0 280 46" className="h-9 w-full overflow-visible">
-                      <polyline
-                        fill="none"
-                        stroke={
-                          selectedDevice.blocked ? '#94A3B8' : '#38BDF8'
-                        }
-                        strokeWidth="2"
-                        strokeLinejoin="round"
-                        strokeLinecap="round"
-                        points={sparklinePath}
-                      />
-                    </svg>
-                  </div>
-                )}
-
-                {/* Alert notice ONLY if an actual suspicious destination is active */}
-                {selectedDevice.activeDestinations.some((d) => d.suspicious && !d.blocked) && (
-                  <div className="mt-3 rounded-md border border-red-500/35 bg-red-500/[0.06] p-2.5 text-[11px] leading-relaxed">
-                    <div className="flex items-center gap-1.5 font-semibold text-red-700 dark:text-red-400">
-                      <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                      Flagged outbound destination detected
-                    </div>
-                    <p className="mt-1 text-slate-700 dark:text-slate-300">
-                      Review the active destination list below or isolate this host if you do not recognize it.
-                    </p>
-                  </div>
-                )}
+                <div className="text-right text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  {selectedDevice.totalInBytes + selectedDevice.totalOutBytes > 0
+                    ? `${formatBytes(selectedDevice.totalInBytes + selectedDevice.totalOutBytes)} session`
+                    : selectedDevice.eeroSource
+                      ? 'eero idle / standby'
+                      : 'LAN neighbor'}
+                </div>
               </div>
 
-              {/* Active External Destinations or Identification Guidance */}
-              <div className="flex-1 flex flex-col min-h-0">
-                <div
-                  className={`flex items-center justify-between border-b ${tokens.border} px-4 py-2 text-[11px] font-medium text-slate-500 dark:text-slate-400`}
-                >
+              {selectedDevice.inBps + selectedDevice.outBps > 0 && (
+                <div className="mt-2">
+                  <svg viewBox="0 0 280 46" className="h-8 w-full overflow-visible">
+                    <polyline
+                      fill="none"
+                      stroke={selectedDevice.blocked ? '#94A3B8' : '#38BDF8'}
+                      strokeWidth="2"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      points={sparklinePath}
+                    />
+                  </svg>
+                </div>
+              )}
+
+              <div
+                className={`mt-2.5 pt-2.5 border-t ${tokens.border} flex-1 flex flex-col min-h-0`}
+              >
+                <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1.5">
                   <span className="inline-flex items-center gap-1.5">
                     <Globe className="h-3.5 w-3.5 text-sky-500" />
                     Active External Destinations ({selectedDevice.activeDestinations.length})
@@ -1473,17 +1593,17 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                 </div>
 
                 {selectedDevice.activeDestinations.length > 0 ? (
-                  <div className="flex-1 overflow-y-auto divide-y divide-slate-200/70 dark:divide-white/[0.06] max-h-[clamp(160px,24vh,340px)]">
+                  <div className="flex-1 overflow-y-auto divide-y divide-slate-200/70 dark:divide-white/[0.06] max-h-[155px] pr-1">
                     {selectedDevice.activeDestinations.map((dst) => (
                       <div
                         key={dst.id}
-                        className={`px-4 py-2.5 flex items-start justify-between gap-3 ${
-                          dst.suspicious && !dst.blocked ? 'bg-red-500/[0.04]' : ''
+                        className={`py-1.5 flex items-center justify-between gap-2 ${
+                          dst.suspicious && !dst.blocked ? 'bg-red-500/[0.04] px-1 rounded' : ''
                         }`}
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
-                            <span className="font-mono text-xs font-medium truncate">
+                            <span className="font-mono text-[11px] font-medium truncate">
                               {dst.domain}
                             </span>
                             {dst.suspicious && (
@@ -1492,25 +1612,24 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
                             <span className="font-mono">
                               {dst.ip}:{dst.port}
                             </span>
                             {' · '}
-                            {dst.category}
-                            {' · '}
-                            {dst.country}
+                            {dst.protocol}
                           </div>
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
-                          <div className="text-right font-mono text-[11px] tabular-nums">
-                            <div className="text-sky-600 dark:text-sky-400">
+                          <div className="text-right font-mono text-[10px] tabular-nums">
+                            <span className="text-sky-600 dark:text-sky-400">
                               ↓ {formatSpeed(dst.blocked ? 0 : dst.inBps)}
-                            </div>
-                            <div className="text-amber-600 dark:text-amber-400">
+                            </span>
+                            {' · '}
+                            <span className="text-amber-600 dark:text-amber-400">
                               ↑ {formatSpeed(dst.blocked ? 0 : dst.outBps)}
-                            </div>
+                            </span>
                           </div>
                           <button
                             type="button"
@@ -1523,7 +1642,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                                 );
                               }
                             }}
-                            className={`rounded border px-2 py-1 text-[10px] font-medium whitespace-nowrap ${
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${
                               dst.blocked
                                 ? 'border-emerald-600/40 text-emerald-600 dark:text-emerald-400'
                                 : 'border-red-500/40 text-red-600 hover:bg-red-500/10 dark:text-red-400'
@@ -1536,45 +1655,17 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                     ))}
                   </div>
                 ) : (
-                  <div className="flex-1 px-4 py-4 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400 space-y-2">
-                    <p>
-                      {selectedDevice.id === 'win-local-host'
-                        ? 'Live per-application sockets for this Windows PC are tracked in the Graph, Inspect, and Firewall tabs.'
-                        : 'LAN neighbor visibility comes directly from ARP, your router’s local DNS, mDNS/Bonjour, UPnP/SSDP, NetBIOS, and local service checks. Because routers isolate switched/Wi-Fi traffic between other devices, per-site destinations are only visible on this PC.'}
-                    </p>
-                    <p>
-                      Click the edit icon beside the device name above to save a permanent friendly name, category, and Ethernet/Wi-Fi link tag tied to MAC{' '}
-                      <span className="font-mono text-slate-700 dark:text-slate-200">
-                        {selectedDevice.mac}
-                      </span>
-                      .
-                    </p>
-                  </div>
+                  <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                    {selectedDevice.id === 'win-local-host'
+                      ? 'No external internet sockets active right now. Live per-app sockets appear here and in the Graph & Inspect tabs.'
+                      : 'eero exposes mesh node, Wi-Fi band, signal strength, PHY link speed, and router usage counters—per-site socket lists are isolated to each device by eero and are only directly readable on this Windows PC.'}
+                  </p>
                 )}
-
-                {/* Device Footer Actions */}
-                {selectedDevice.id !== 'win-local-host' &&
-                  selectedDevice.type !== 'Router' && (
-                    <div
-                      className={`flex items-center justify-between border-t ${tokens.border} px-4 py-2.5 text-xs`}
-                    >
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Last seen {formatRelativeTime(selectedDevice.lastSeen)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => onToggleTrust(selectedDevice.id)}
-                        className={`rounded-md border ${tokens.border} px-2.5 py-1 text-[11px] font-medium hover:bg-slate-100 dark:hover:bg-white/5`}
-                      >
-                        {selectedDevice.trusted ? 'Mark Unverified' : 'Trust This Device'}
-                      </button>
-                    </div>
-                  )}
               </div>
-            </>
-          ) : null}
+            </div>
+          </div>
         </section>
-      </div>
+      )}
 
       {/* Bottom High-Density Table: All Connected Network Devices */}
       <section className={`rounded-xl border ${tokens.surface} overflow-hidden`}>
@@ -1795,6 +1886,8 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                         <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                           {dev.latencyMs === 0 ? '<1 ms' : `${dev.latencyMs} ms RTT`}
                           {dev.signalDbm ? ` · ${dev.signalDbm} dBm` : ''}
+                          {dev.scoreBars !== undefined ? ` · ${dev.scoreBars}/5` : ''}
+                          {dev.rxBitrate ? ` · ${dev.rxBitrate}` : ''}
                           {' · '}
                           Seen {formatRelativeTime(dev.lastSeen)}
                         </div>

@@ -627,6 +627,40 @@ export function mergeWindowsNetworkSnapshot(
     });
   }
 
+  // Build live external destinations list for This PC from active Windows sockets
+  const localDestinations = nextApps
+    .flatMap((app) =>
+      app.hosts
+        .filter((h) => !isPrivateIp(h.ip) && h.ip !== '127.0.0.1')
+        .map((h) => ({
+          id: `${app.id}-${h.id}`,
+          domain: h.hostname !== h.ip ? h.hostname : `${app.name} (${h.ip})`,
+          ip: h.ip,
+          country: h.country || 'Internet',
+          countryCode: h.countryCode || 'US',
+          category: (
+            app.category === 'Media'
+              ? 'Streaming'
+              : app.category === 'Cloud Sync'
+                ? 'Cloud Backup'
+                : app.category === 'System'
+                  ? 'Telemetry'
+                  : 'Web & API'
+          ) as NetworkDevice['activeDestinations'][number]['category'],
+          port: h.port,
+          protocol: h.protocol,
+          inBps: h.inBps,
+          outBps: h.outBps,
+          baselineInBps: h.inBps,
+          baselineOutBps: h.outBps,
+          totalBytes: h.totalBytes,
+          suspicious: Boolean(h.suspicious || app.riskLevel === 'suspicious'),
+          blocked: Boolean(h.blocked || app.firewallState === 'blocked'),
+        }))
+    )
+    .sort((a, b) => b.inBps + b.outBps - (a.inBps + a.outBps))
+    .slice(0, 18);
+
   const { devices, newDevices } = mergeWindowsLanNeighbors(
     neighbors,
     prevDevices,
@@ -634,7 +668,12 @@ export function mergeWindowsNetworkSnapshot(
     totalInBps,
     totalOutBps,
     now,
-    savedDeviceMeta
+    savedDeviceMeta,
+    {
+      localIp: snapshot.localIp,
+      localMac: snapshot.localMac,
+      localDestinations,
+    }
   );
 
   return {
@@ -657,7 +696,12 @@ export function mergeWindowsLanNeighbors(
   localInBps: number,
   localOutBps: number,
   now: number,
-  savedDeviceMeta?: Record<string, PersistedDeviceMeta>
+  savedDeviceMeta?: Record<string, PersistedDeviceMeta>,
+  localOverrides?: {
+    localIp?: string;
+    localMac?: string;
+    localDestinations?: NetworkDevice['activeDestinations'];
+  }
 ): { devices: NetworkDevice[]; newDevices: NetworkDevice[] } {
   const prevByIp = new Map<string, NetworkDevice>();
   const prevByMac = new Map<string, NetworkDevice>();
@@ -672,14 +716,14 @@ export function mergeWindowsLanNeighbors(
   const nextDevices: NetworkDevice[] = [];
   const newDevices: NetworkDevice[] = [];
   const seenIps = new Set<string>();
+  const seenMacs = new Set<string>();
   const seenIds = new Set<string>(['win-local-host']);
 
-  // Detect local PC LAN metadata if reported by deep LAN sweep
+  // Detect local PC LAN metadata if reported by deep LAN sweep or os.networkInterfaces()
   const localMetaCarrier = neighbors.find((n) => n.localIp || n.localLinkType);
-  const detectedLocalIp = localMetaCarrier?.localIp;
-  const detectedLocalMac = localMetaCarrier?.localMac
-    ? normalizeMacAddress(localMetaCarrier.localMac)
-    : undefined;
+  const detectedLocalIp = localMetaCarrier?.localIp || localOverrides?.localIp;
+  const rawLocalMac = localMetaCarrier?.localMac || localOverrides?.localMac;
+  const detectedLocalMac = rawLocalMac ? normalizeMacAddress(rawLocalMac) : undefined;
   const detectedLocalLink: NetworkDevice['connectionType'] =
     localMetaCarrier?.localLinkType === 'Wi-Fi 6E' ||
     localMetaCarrier?.localLinkType === 'Wi-Fi 6' ||
@@ -690,12 +734,20 @@ export function mergeWindowsLanNeighbors(
 
   // Always represent this Windows 11 host cleanly
   const selfPrev = prevDevices.find((d) => d.id === 'win-local-host');
-  const selfIp = detectedLocalIp || selfPrev?.ip || '127.0.0.1';
-  const selfMac = detectedLocalMac || selfPrev?.mac || 'LOCAL-HOST';
+  const prevSelfIpValid = selfPrev?.ip && selfPrev.ip !== '127.0.0.1' ? selfPrev.ip : undefined;
+  const prevSelfMacValid =
+    selfPrev?.mac && selfPrev.mac !== 'LOCAL-HOST' && selfPrev.mac !== '00:00:00:00:00:00'
+      ? selfPrev.mac
+      : undefined;
+  const selfIp = detectedLocalIp || prevSelfIpValid || '127.0.0.1';
+  const selfMac = detectedLocalMac || prevSelfMacValid || 'LOCAL-HOST';
   const selfMeta =
     savedDeviceMeta?.[getDeviceMetaKey(selfMac, selfIp, 'win-local-host')] ||
     savedDeviceMeta?.['id:win-local-host'];
   seenIps.add(selfIp);
+  if (selfMac && selfMac !== 'LOCAL-HOST' && selfMac !== '00:00:00:00:00:00') {
+    seenMacs.add(normalizeMacAddress(selfMac));
+  }
 
   nextDevices.push({
     id: 'win-local-host',
@@ -704,9 +756,11 @@ export function mergeWindowsLanNeighbors(
     mac: selfMac,
     vendor: localMetaCarrier?.localWifiSsid
       ? `Windows 11 · ${localMetaCarrier.localWifiSsid}`
-      : 'Microsoft Windows 11',
+      : selfPrev?.vendor && selfPrev.vendor !== 'Microsoft Windows 11'
+        ? selfPrev.vendor
+        : 'Microsoft Windows 11',
     type: selfMeta?.type || selfPrev?.type || 'Workstation',
-    connectionType: selfMeta?.connectionType || detectedLocalLink,
+    connectionType: selfMeta?.connectionType || selfPrev?.connectionType || detectedLocalLink,
     connectionConfidence: selfMeta?.connectionType ? 'manual' : 'confirmed',
     signalDbm: localMetaCarrier?.localWifiSignalDbm ?? selfPrev?.signalDbm,
     online: true,
@@ -725,7 +779,8 @@ export function mergeWindowsLanNeighbors(
       ...(selfPrev?.historyBps || Array(29).fill(0)).slice(-29),
       localInBps + localOutBps,
     ],
-    activeDestinations: selfPrev?.activeDestinations || [],
+    activeDestinations: localOverrides?.localDestinations ?? selfPrev?.activeDestinations ?? [],
+    discoveredName: selfPrev?.discoveredName || localHostname,
     discoverySources: selfPrev?.discoverySources?.includes('eero Cloud')
       ? selfPrev.discoverySources
       : ['Windows NIC'],
@@ -735,12 +790,21 @@ export function mergeWindowsLanNeighbors(
     eeroSource: selfPrev?.eeroSource,
     isGuest: selfPrev?.isGuest,
     eeroPaused: selfPrev?.eeroPaused,
+    scoreBars: selfPrev?.scoreBars,
+    rxBitrate: selfPrev?.rxBitrate,
+    txBitrate: selfPrev?.txBitrate,
+    channelWidth: selfPrev?.channelWidth,
+    eeroProfileName: selfPrev?.eeroProfileName,
+    eeroLastActive: selfPrev?.eeroLastActive,
+    isPrivateMac: selfPrev?.isPrivateMac,
   });
 
   for (const n of neighbors) {
     if (!n.ip || seenIps.has(n.ip)) continue;
-    seenIps.add(n.ip);
     const mac = normalizeMacAddress(n.mac || '00-00-00-00-00-00');
+    if (mac && mac !== '00:00:00:00:00:00' && seenMacs.has(mac)) continue;
+    seenIps.add(n.ip);
+    if (mac && mac !== '00:00:00:00:00:00') seenMacs.add(mac);
     const prev = prevByMac.get(mac) || prevByIp.get(n.ip);
     const isLikelyGateway = Boolean(n.isGateway) || n.ip.endsWith('.1') || n.ip.endsWith('.254');
     const id = prev?.id || `lan-${n.ip.replace(/[^0-9a-z]/gi, '-')}`;
@@ -859,6 +923,13 @@ export function mergeWindowsLanNeighbors(
       eeroSource: prev?.eeroSource,
       isGuest: prev?.isGuest,
       eeroPaused: prev?.eeroPaused,
+      scoreBars: prev?.scoreBars,
+      rxBitrate: prev?.rxBitrate,
+      txBitrate: prev?.txBitrate,
+      channelWidth: prev?.channelWidth,
+      eeroProfileName: prev?.eeroProfileName,
+      eeroLastActive: prev?.eeroLastActive,
+      isPrivateMac: prev?.isPrivateMac,
     };
     seenIds.add(device.id);
     nextDevices.push(device);
@@ -869,7 +940,14 @@ export function mergeWindowsLanNeighbors(
 
   // Keep recently discovered devices from a full LAN scan visible for up to 30 minutes
   for (const prev of prevDevices) {
-    if (seenIds.has(prev.id) || seenIps.has(prev.ip)) continue;
+    const prevNormMac = normalizeMacAddress(prev.mac || '');
+    if (
+      seenIds.has(prev.id) ||
+      seenIps.has(prev.ip) ||
+      (prevNormMac && prevNormMac !== '00:00:00:00:00:00' && seenMacs.has(prevNormMac))
+    ) {
+      continue;
+    }
     if (now - prev.lastSeen < 30 * 60_000) {
       const metaKey = getDeviceMetaKey(prev.mac, prev.ip, prev.id);
       const savedMeta = savedDeviceMeta?.[metaKey];
@@ -919,7 +997,21 @@ export function mergeEeroDevicesIntoLan(
 
   for (const dev of prevDevices) {
     const normMac = normalizeMacAddress(dev.mac);
-    const ed = eeroByMac.get(normMac) || eeroByIp.get(dev.ip);
+    const isLocalHost = dev.id === 'win-local-host';
+    let ed = eeroByMac.get(normMac) || eeroByIp.get(dev.ip);
+
+    // Fallback match for This PC if its local IP hadn't resolved yet before eero synced
+    if (!ed && isLocalHost) {
+      const localHostBase = (dev.discoveredName || dev.name.replace(/\s*\(This PC\)\s*$/i, ''))
+        .trim()
+        .toLowerCase();
+      if (localHostBase && localHostBase !== 'this windows pc') {
+        ed = eeroResult.devices.find((cand) => {
+          const h = (cand.hostname || cand.displayName || cand.nickname || '').trim().toLowerCase();
+          return h === localHostBase;
+        });
+      }
+    }
 
     // Enrich gateway router node with eero network / model details
     if (dev.type === 'Router' && gatewayNode && (!ed || dev.ip === gatewayNode.ip)) {
@@ -950,7 +1042,6 @@ export function mergeEeroDevicesIntoLan(
 
     const metaKey = getDeviceMetaKey(normMac || ed.mac, dev.ip || ed.ip, dev.id);
     const savedMeta = savedDeviceMeta?.[metaKey] || savedDeviceMeta?.[`ip:${dev.ip}`];
-    const isLocalHost = dev.id === 'win-local-host';
 
     const eeroName = (ed.nickname || ed.displayName || ed.hostname || '').trim();
     const nextName = savedMeta?.name
@@ -983,17 +1074,30 @@ export function mergeEeroDevicesIntoLan(
         : dev.historyBps;
 
     const sources = Array.from(new Set([...(dev.discoverySources || ['ARP']), 'eero Cloud']));
+    const resolvedIp =
+      dev.ip && dev.ip !== '127.0.0.1' ? dev.ip : ed.ip || dev.ip;
+    const resolvedMac =
+      normMac && normMac !== '00:00:00:00:00:00' && normMac !== 'LOCAL-HOST'
+        ? normMac
+        : ed.mac || dev.mac;
 
     updated.push({
       ...dev,
       name: nextName,
-      ip: dev.ip || ed.ip,
-      mac: normMac && normMac !== '00:00:00:00:00:00' ? normMac : ed.mac || dev.mac,
+      ip: resolvedIp,
+      mac: resolvedMac,
       vendor: ed.manufacturer || dev.vendor,
       type: nextType,
       connectionType: nextConn,
       connectionConfidence: savedMeta?.connectionType ? 'manual' : 'confirmed',
       signalDbm: ed.signalDbm ?? dev.signalDbm,
+      scoreBars: ed.scoreBars ?? dev.scoreBars,
+      rxBitrate: ed.rxBitrate || dev.rxBitrate,
+      txBitrate: ed.txBitrate || dev.txBitrate,
+      channelWidth: ed.channelWidth || dev.channelWidth,
+      eeroProfileName: ed.profileName || dev.eeroProfileName,
+      eeroLastActive: ed.lastActive || dev.eeroLastActive,
+      isPrivateMac: typeof ed.isPrivate === 'boolean' ? ed.isPrivate : dev.isPrivateMac,
       online: isLocalHost ? true : ed.connected,
       inBps: nextInBps,
       outBps: nextOutBps,
@@ -1012,9 +1116,25 @@ export function mergeEeroDevicesIntoLan(
     });
   }
 
+  // Deduplicate if a pre-existing LAN row matches win-local-host's newly resolved IP/MAC
+  const localEntry = updated.find((d) => d.id === 'win-local-host');
+  const localIpSet =
+    localEntry && localEntry.ip && localEntry.ip !== '127.0.0.1' ? localEntry.ip : null;
+  const localMacSet =
+    localEntry && localEntry.mac && localEntry.mac !== 'LOCAL-HOST'
+      ? normalizeMacAddress(localEntry.mac)
+      : null;
+
+  const deduped = updated.filter((d) => {
+    if (d.id === 'win-local-host') return true;
+    if (localIpSet && d.ip === localIpSet) return false;
+    if (localMacSet && normalizeMacAddress(d.mac) === localMacSet) return false;
+    return true;
+  });
+
   // Add connected eero devices not currently visible in Windows' local ARP cache
-  const existingIps = new Set(updated.map((d) => d.ip));
-  const existingMacs = new Set(updated.map((d) => normalizeMacAddress(d.mac)));
+  const existingIps = new Set(deduped.map((d) => d.ip));
+  const existingMacs = new Set(deduped.map((d) => normalizeMacAddress(d.mac)));
 
   for (const ed of eeroResult.devices) {
     if (!ed.connected) continue;
@@ -1032,7 +1152,7 @@ export function mergeEeroDevicesIntoLan(
     const inBps = typeof ed.downMbps === 'number' ? Math.round(ed.downMbps * 125_000) : 0;
     const outBps = typeof ed.upMbps === 'number' ? Math.round(ed.upMbps * 125_000) : 0;
 
-    updated.push({
+    deduped.push({
       id,
       name:
         savedMeta?.name ||
@@ -1047,6 +1167,13 @@ export function mergeEeroDevicesIntoLan(
       connectionType: savedMeta?.connectionType || ed.connectionType,
       connectionConfidence: savedMeta?.connectionType ? 'manual' : 'confirmed',
       signalDbm: ed.signalDbm,
+      scoreBars: ed.scoreBars,
+      rxBitrate: ed.rxBitrate,
+      txBitrate: ed.txBitrate,
+      channelWidth: ed.channelWidth,
+      eeroProfileName: ed.profileName,
+      eeroLastActive: ed.lastActive,
+      isPrivateMac: ed.isPrivate,
       online: true,
       trusted: typeof savedMeta?.trusted === 'boolean' ? savedMeta.trusted : true,
       blocked: false,
@@ -1072,5 +1199,5 @@ export function mergeEeroDevicesIntoLan(
     });
   }
 
-  return updated;
+  return deduped;
 }

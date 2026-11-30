@@ -570,11 +570,48 @@ async function pollNetworkSnapshot() {
     });
   }
 
+  // Resolve active local LAN IPv4 & MAC directly via os.networkInterfaces() so This PC is never 127.0.0.1
+  let localIp = '';
+  let localMac = '';
+  try {
+    const ifaces = os.networkInterfaces();
+    const candidates = [];
+    for (const [name, list] of Object.entries(ifaces)) {
+      if (!Array.isArray(list)) continue;
+      if (/loopback|vethernet|wsl|hyper-v|vmware|virtualbox|tailscale|zerotier|nordlynx/i.test(name)) {
+        continue;
+      }
+      for (const addr of list) {
+        if (!addr || addr.internal || addr.family !== 'IPv4') continue;
+        if (!addr.address || addr.address.startsWith('169.254.')) continue;
+        const isPrivate =
+          addr.address.startsWith('192.168.') ||
+          addr.address.startsWith('10.') ||
+          /^172\.(1[6-9]|2\d|3[0-1])\./.test(addr.address);
+        const isEth = /ethernet|lan/i.test(name);
+        candidates.push({
+          address: addr.address,
+          mac: addr.mac ? addr.mac.toUpperCase() : '',
+          score: (isPrivate ? 10 : 0) + (isEth ? 4 : 0),
+        });
+      }
+    }
+    candidates.sort((a, b) => b.score - a.score);
+    if (candidates[0]) {
+      localIp = candidates[0].address;
+      localMac = candidates[0].mac;
+    }
+  } catch {
+    // Ignore interface lookup errors
+  }
+
   return {
     supported: true,
     platform: 'win32',
     timestamp: now,
     hostname: String(raw.hostname || os.hostname()),
+    localIp: localIp || undefined,
+    localMac: localMac || undefined,
     totalInBps,
     totalOutBps,
     packetsInPerSec,

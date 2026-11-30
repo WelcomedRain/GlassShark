@@ -40,7 +40,7 @@ interface DisplayPoint {
 }
 
 const RANGE_SECONDS: Record<TimeRange, number> = {
-  '5m': 120,
+  '5m': 300,
   '15m': 900,
   '1h': 3600,
   '24h': 86400,
@@ -187,7 +187,39 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     };
 
     if (timeRange === '5m') {
-      const slice = history.slice(-120);
+      const latestTs = history[history.length - 1].timestamp;
+      const cutoffTs = latestTs - RANGE_SECONDS['5m'] * 1000;
+      const recent = history.filter((p) => p.timestamp >= cutoffTs);
+
+      // Normalize any brief wake/sleep pauses (>8s) inside the 5-minute window with zero-rate
+      // samples so the X-axis always progresses linearly in true wall-clock time.
+      const normalized: TrafficPoint[] = [];
+      for (let i = 0; i < recent.length; i++) {
+        const cur = recent[i];
+        if (i > 0) {
+          const prev = recent[i - 1];
+          const gapMs = cur.timestamp - prev.timestamp;
+          if (gapMs > 8_000) {
+            const fillerCount = Math.min(24, Math.floor(gapMs / 2_000) - 1);
+            if (fillerCount > 0) {
+              const step = gapMs / (fillerCount + 1);
+              for (let k = 1; k <= fillerCount; k++) {
+                normalized.push({
+                  timestamp: Math.round(prev.timestamp + step * k),
+                  totalInBps: 0,
+                  totalOutBps: 0,
+                  perAppIn: {},
+                  perAppOut: {},
+                  markers: [],
+                });
+              }
+            }
+          }
+        }
+        normalized.push(cur);
+      }
+
+      const slice = normalized.slice(-180);
       const mapped = slice.map((p) => {
         const inBps = focusedAppId ? (p.perAppIn[focusedAppId] ?? 0) : p.totalInBps;
         const outBps = focusedAppId ? (p.perAppOut[focusedAppId] ?? 0) : p.totalOutBps;
