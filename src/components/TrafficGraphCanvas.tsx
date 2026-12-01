@@ -408,7 +408,8 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     }
   }, [latestPointTs]);
 
-  // Lightweight ~30fps monotonic live clock for 5m view (pauses on hover & respects reduced motion)
+  // Lightweight ~30fps strictly monotonic real-time clock for 5m view.
+  // Never freezes at 2.5s (allows up to 15s between polls) and NEVER jumps backwards.
   useEffect(() => {
     if (timeRange !== '5m' || hoverIdx !== null || displayPoints.length < 2 || !latestPointTs) {
       return;
@@ -424,8 +425,8 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
       if (now - lastPaint >= 33) {
         lastPaint = now;
         const elapsed = Math.max(0, now - lastSampleWallRef.current);
-        // Advance smoothly at 1x real time, capped to 2.5s ahead of last real sample so pausing/throttling never drifts
-        const targetMs = latestPointTs + Math.min(2500, elapsed);
+        // Advance continuously at 1x real wall-clock speed (only pauses if telemetry stalls >15s, e.g. PC sleep)
+        const targetMs = latestPointTs + Math.min(15_000, elapsed);
         if (targetMs > renderClockMsRef.current) {
           renderClockMsRef.current = targetMs;
           setLiveClockMs(targetMs);
@@ -492,8 +493,10 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     const lastTs = displayPoints[displayPoints.length - 1].timestamp;
     const useLiveWallClock = timeRange === '5m' && hoverIdx === null && lastTs > firstTs;
     const windowEndTs = useLiveWallClock ? Math.max(lastTs, liveClockMs) : lastTs;
+    // Strictly constant 5-minute span (300,000ms) in live 5m mode so arriving samples NEVER stretch
+    // the X-axis or cause existing points / time labels to jump backwards!
     const windowSpanMs = useLiveWallClock
-      ? Math.max(60_000, Math.min(RANGE_SECONDS['5m'] * 1000, Math.max(lastTs - firstTs, 60_000)))
+      ? RANGE_SECONDS['5m'] * 1000
       : Math.max(1, lastTs - firstTs);
     const windowStartTs = windowEndTs - windowSpanMs;
 
