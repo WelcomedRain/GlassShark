@@ -301,6 +301,13 @@ export interface AiEvaluationResult {
   error?: string;
 }
 
+export interface DesktopIntegrationStatus {
+  hasDesktopShortcut: boolean;
+  startWithWindows: boolean;
+  desktopShortcutPath: string;
+  isPackaged: boolean;
+}
+
 export interface GlassSharkDesktopApi {
   isDesktop: boolean;
   isWindows: boolean;
@@ -360,6 +367,18 @@ export interface GlassSharkDesktopApi {
     followUpQuestion?: string;
     priorMessages?: AiEvaluationMessage[];
   }) => Promise<AiEvaluationResult>;
+  getDesktopIntegrationStatus: () => Promise<DesktopIntegrationStatus>;
+  createDesktopShortcut: () => Promise<{
+    ok: boolean;
+    path?: string;
+    hasDesktopShortcut?: boolean;
+    error?: string;
+  }>;
+  setStartWithWindows: (enabled: boolean) => Promise<{
+    ok: boolean;
+    startWithWindows: boolean;
+    error?: string;
+  }>;
 }
 
 declare global {

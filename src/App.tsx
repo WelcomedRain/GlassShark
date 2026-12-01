@@ -32,6 +32,7 @@ import { AlertsView } from './components/AlertsView';
 import { AppInspectorDrawer } from './components/AppInspectorDrawer';
 import { CompactTrafficBar } from './components/CompactTrafficBar';
 import { DesignGalleryModal } from './components/DesignGalleryModal';
+import { DesktopSetupModal } from './components/DesktopSetupModal';
 import { EeroConnectModal } from './components/EeroConnectModal';
 import { FirewallView } from './components/FirewallView';
 import { GraphView } from './components/GraphView';
@@ -118,6 +119,8 @@ export default function App() {
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [aboutModalOpen, setAboutModalOpen] = useState(false);
   const [aiSettingsModalOpen, setAiSettingsModalOpen] = useState(false);
+  const [desktopSetupModalOpen, setDesktopSetupModalOpen] = useState(false);
+  const [desktopSetupFirstLaunch, setDesktopSetupFirstLaunch] = useState(false);
   const [aiConfig, setAiConfig] = useState<AiAnalystConfig | null>(null);
   const [routerSyncModalOpen, setRouterSyncModalOpen] = useState(false);
   const [routerProvider, setRouterProvider] = usePersistentState<RouterSyncProvider>(
@@ -125,7 +128,7 @@ export default function App() {
     'none'
   );
   const autoSelectedEeroRef = useRef(false);
-  const [currentAppVersion, setCurrentAppVersion] = useState('1.0.16');
+  const [currentAppVersion, setCurrentAppVersion] = useState('1.0.17');
 
   useEffect(() => {
     const api = typeof window !== 'undefined' ? window.glasssharkDesktop : undefined;
@@ -134,6 +137,26 @@ export default function App() {
       .aiGetConfig()
       .then((cfg) => setAiConfig(cfg))
       .catch(() => {});
+
+    // On first launch on Windows desktop, offer to create a Desktop shortcut & show Pin-to-Taskbar tip
+    try {
+      const seenKey = 'glassshark_desktop_setup_seen_v1';
+      if (!localStorage.getItem(seenKey) && typeof api.getDesktopIntegrationStatus === 'function') {
+        api
+          .getDesktopIntegrationStatus()
+          .then((st) => {
+            if (!st.hasDesktopShortcut) {
+              setDesktopSetupFirstLaunch(true);
+              setDesktopSetupModalOpen(true);
+            } else {
+              localStorage.setItem(seenKey, '1');
+            }
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // ignore storage errors
+    }
   }, []);
   const [updateBadgeVersion, setUpdateBadgeVersion] = useState<string | null>(null);
   const [autoInstallingVersion, setAutoInstallingVersion] = useState<string | null>(null);
@@ -726,6 +749,30 @@ export default function App() {
                 </span>
                 <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
               </button>
+              {monitor.isWindowsDesktop && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsMenuOpen(false);
+                    setDesktopSetupFirstLaunch(false);
+                    setDesktopSetupModalOpen(true);
+                  }}
+                  className="mt-1 flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <AppWindow className="h-4 w-4 shrink-0 text-sky-500" />
+                    <span className="min-w-0">
+                      <span className="block font-medium text-slate-900 dark:text-slate-100">
+                        Desktop Shortcut &amp; Startup
+                      </span>
+                      <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">
+                        Add shortcut, taskbar pin tip &amp; auto-start
+                      </span>
+                    </span>
+                  </span>
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                </button>
+              )}
             </div>
 
             {/* Section 1B: Optional Router Sync */}
@@ -1723,6 +1770,20 @@ export default function App() {
         open={aiSettingsModalOpen}
         onClose={() => setAiSettingsModalOpen(false)}
         onConfigSaved={(cfg) => setAiConfig(cfg)}
+      />
+
+      <DesktopSetupModal
+        open={desktopSetupModalOpen}
+        isFirstLaunch={desktopSetupFirstLaunch}
+        onClose={() => {
+          setDesktopSetupModalOpen(false);
+          setDesktopSetupFirstLaunch(false);
+          try {
+            localStorage.setItem('glassshark_desktop_setup_seen_v1', '1');
+          } catch {
+            // ignore
+          }
+        }}
       />
 
       <ThreatInterventionPopup

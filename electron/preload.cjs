@@ -105,4 +105,9 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
   aiSaveConfig: (patch) => ipcRenderer.invoke('glassshark:ai-save-config', patch),
   aiTestConnection: (override) => ipcRenderer.invoke('glassshark:ai-test-connection', override),
   aiEvaluateAlert: (request) => ipcRenderer.invoke('glassshark:ai-evaluate', request),
+
+  getDesktopIntegrationStatus: () => ipcRenderer.invoke('glassshark:desktop-integration-status'),
+  createDesktopShortcut: () => ipcRenderer.invoke('glassshark:create-desktop-shortcut'),
+  setStartWithWindows: (enabled) =>
+    ipcRenderer.invoke('glassshark:set-start-with-windows', { enabled: Boolean(enabled) }),
 });

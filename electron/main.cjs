@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, safeStorage, screen } = require('electron');
+const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, safeStorage, screen, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const bridge = require('./windowsBridge.cjs');
@@ -765,6 +765,82 @@ function registerIpcHandlers() {
   ipcMain.handle('glassshark:ai-evaluate', async (event, request) => {
     if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
     return aiAnalyst.evaluateAlert(request && typeof request === 'object' ? request : {});
+  });
+
+  // Desktop shortcut & Windows startup integration
+  const getDesktopShortcutPath = () => path.join(app.getPath('desktop'), 'GlassShark.lnk');
+
+  ipcMain.handle('glassshark:desktop-integration-status', async (event) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    const shortcutPath = getDesktopShortcutPath();
+    let hasDesktopShortcut = false;
+    try {
+      hasDesktopShortcut = fs.existsSync(shortcutPath);
+    } catch {
+      hasDesktopShortcut = false;
+    }
+    let startWithWindows = false;
+    try {
+      startWithWindows = Boolean(app.getLoginItemSettings().openAtLogin);
+    } catch {
+      startWithWindows = false;
+    }
+    return {
+      hasDesktopShortcut,
+      startWithWindows,
+      desktopShortcutPath: shortcutPath,
+      isPackaged: Boolean(app.isPackaged),
+    };
+  });
+
+  ipcMain.handle('glassshark:create-desktop-shortcut', async (event) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    if (process.platform !== 'win32') {
+      return { ok: false, error: 'Desktop shortcuts are supported on Windows.' };
+    }
+    const shortcutPath = getDesktopShortcutPath();
+    try {
+      const iconPath = fs.existsSync(ICON_ICO_PATH) ? ICON_ICO_PATH : process.execPath;
+      const ok = shell.writeShortcutLink(shortcutPath, 'replace', {
+        target: process.execPath,
+        cwd: path.dirname(process.execPath),
+        description: 'GlassShark — Network Monitor & Host Firewall',
+        icon: iconPath,
+        iconIndex: 0,
+      });
+      return {
+        ok: Boolean(ok),
+        path: shortcutPath,
+        hasDesktopShortcut: fs.existsSync(shortcutPath),
+        error: ok ? undefined : 'Windows could not write the Desktop shortcut.',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        path: shortcutPath,
+        hasDesktopShortcut: false,
+        error: err instanceof Error ? err.message : 'Failed to create Desktop shortcut.',
+      };
+    }
+  });
+
+  ipcMain.handle('glassshark:set-start-with-windows', async (event, payload) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    const enabled = Boolean(payload && payload.enabled);
+    try {
+      app.setLoginItemSettings({
+        openAtLogin: enabled,
+        path: process.execPath,
+      });
+      const actual = Boolean(app.getLoginItemSettings().openAtLogin);
+      return { ok: true, startWithWindows: actual };
+    } catch (err) {
+      return {
+        ok: false,
+        startWithWindows: false,
+        error: err instanceof Error ? err.message : 'Failed to update Windows startup setting.',
+      };
+    }
   });
 }
 
