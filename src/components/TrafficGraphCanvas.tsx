@@ -103,9 +103,9 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
   const [size, setSize] = useState({ width: 960, height });
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [hoveredMarkerId, setHoveredMarkerId] = useState<string | null>(null);
-  const [streamPhase, setStreamPhase] = useState(0);
-  const lastSampleWallRef = useRef<number>(Date.now());
-  const sampleIntervalMsRef = useRef<number>(1500);
+  const [liveClockMs, setLiveClockMs] = useState<number>(() => Date.now());
+  const renderClockMsRef = useRef<number>(Date.now());
+  const lastSampleWallRef = useRef<number>(performance.now());
   const prevLatestTsRef = useRef<number>(0);
 
   const appMap = useMemo(() => {
@@ -395,27 +395,22 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     return () => ro.disconnect();
   }, [height, fillHeight]);
 
-  // Track real sample arrival cadence so the 30fps horizontal glide matches live telemetry speed
+  // Keep a strictly monotonic wall-clock cursor for smooth 30fps live scrolling (never jumps backwards)
   const latestPointTs =
     displayPoints.length > 0 ? displayPoints[displayPoints.length - 1].timestamp : 0;
   useEffect(() => {
     if (!latestPointTs || latestPointTs === prevLatestTsRef.current) return;
-    const nowWall = performance.now();
-    if (prevLatestTsRef.current > 0) {
-      const observed = nowWall - lastSampleWallRef.current;
-      if (observed >= 400 && observed <= 6000) {
-        sampleIntervalMsRef.current = sampleIntervalMsRef.current * 0.65 + observed * 0.35;
-      }
-    }
     prevLatestTsRef.current = latestPointTs;
-    lastSampleWallRef.current = nowWall;
-    setStreamPhase(0);
+    lastSampleWallRef.current = performance.now();
+    if (latestPointTs > renderClockMsRef.current) {
+      renderClockMsRef.current = latestPointTs;
+      setLiveClockMs(latestPointTs);
+    }
   }, [latestPointTs]);
 
-  // Lightweight ~30fps continuous horizontal glide for 5m live view (pauses on hover & reduced motion)
+  // Lightweight ~30fps monotonic live clock for 5m view (pauses on hover & respects reduced motion)
   useEffect(() => {
-    if (timeRange !== '5m' || hoverIdx !== null || displayPoints.length < 3) {
-      setStreamPhase(0);
+    if (timeRange !== '5m' || hoverIdx !== null || displayPoints.length < 2 || !latestPointTs) {
       return;
     }
     const reducedMotion =
@@ -428,18 +423,19 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     const tick = (now: number) => {
       if (now - lastPaint >= 33) {
         lastPaint = now;
-        const elapsed = now - lastSampleWallRef.current;
-        const nextPhase = Math.min(
-          0.96,
-          Math.max(0, elapsed / Math.max(900, sampleIntervalMsRef.current))
-        );
-        setStreamPhase(nextPhase);
+        const elapsed = Math.max(0, now - lastSampleWallRef.current);
+        // Advance smoothly at 1x real time, capped to 2.5s ahead of last real sample so pausing/throttling never drifts
+        const targetMs = latestPointTs + Math.min(2500, elapsed);
+        if (targetMs > renderClockMsRef.current) {
+          renderClockMsRef.current = targetMs;
+          setLiveClockMs(targetMs);
+        }
       }
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [timeRange, hoverIdx, displayPoints.length]);
+  }, [timeRange, hoverIdx, displayPoints.length, latestPointTs]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -492,15 +488,25 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     }
     const yMax = maxVal * 1.18;
 
-    const stepPx = plotW / Math.max(1, displayPoints.length - 1);
-    const glidePx = timeRange === '5m' && hoverIdx === null ? streamPhase * stepPx : 0;
+    const firstTs = displayPoints[0].timestamp;
+    const lastTs = displayPoints[displayPoints.length - 1].timestamp;
+    const useLiveWallClock = timeRange === '5m' && hoverIdx === null && lastTs > firstTs;
+    const windowEndTs = useLiveWallClock ? Math.max(lastTs, liveClockMs) : lastTs;
+    const windowSpanMs = useLiveWallClock
+      ? Math.max(60_000, Math.min(RANGE_SECONDS['5m'] * 1000, Math.max(lastTs - firstTs, 60_000)))
+      : Math.max(1, lastTs - firstTs);
+    const windowStartTs = windowEndTs - windowSpanMs;
+
+    const xForTs = (ts: number) => padLeft + ((ts - windowStartTs) / windowSpanMs) * plotW;
     const xAt = (i: number) => {
-      const base = padLeft + i * stepPx - glidePx;
-      // Keep the leading edge anchored cleanly to the right axis so the ribbon flows seamlessly
-      if (i === displayPoints.length - 1 && glidePx > 0) {
-        return padLeft + plotW;
+      if (useLiveWallClock) {
+        const pt = displayPoints[i];
+        if (!pt) return padLeft;
+        // Extend the very last point cleanly to the right edge so there's never an empty gap on the right
+        if (i === displayPoints.length - 1) return padLeft + plotW;
+        return xForTs(pt.timestamp);
       }
-      return Math.max(padLeft, Math.min(padLeft + plotW, base));
+      return padLeft + (i / Math.max(1, displayPoints.length - 1)) * plotW;
     };
     const yAt = (val: number) =>
       padTop + plotH - Math.min(1, Math.max(0, val / yMax)) * plotH;
@@ -527,26 +533,59 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
       ctx.fillText(formatSpeed(val), padLeft + plotW + 10, y);
     }
 
-    // Vertical time ticks
-    const xTicks = Math.min(6, Math.max(3, Math.floor(plotW / 145)));
-    ctx.textAlign = 'center';
+    // Vertical time ticks (wall-clock aligned in 5m live mode so labels glide smoothly and NEVER jump backwards or clip on the left!)
     ctx.textBaseline = 'top';
-    for (let i = 0; i <= xTicks; i++) {
-      const idx = Math.round((i / xTicks) * (displayPoints.length - 1));
-      const p = displayPoints[idx];
-      if (!p) continue;
-      const x = Math.round(xAt(idx)) + 0.5;
+    const labelSafeLeft = padLeft + 44;
+    const labelSafeRight = padLeft + plotW - 44;
 
-      ctx.strokeStyle = gc.grid;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(x, padTop);
-      ctx.lineTo(x, padTop + plotH);
-      ctx.stroke();
+    if (useLiveWallClock) {
+      const tickStepMs =
+        windowSpanMs >= 180_000 ? 60_000 : windowSpanMs >= 90_000 ? 30_000 : 15_000;
+      const firstTick = Math.ceil(windowStartTs / tickStepMs) * tickStepMs;
+      for (let ts = firstTick; ts <= windowEndTs; ts += tickStepMs) {
+        const x = Math.round(xForTs(ts)) + 0.5;
+        if (x < padLeft || x > padLeft + plotW) continue;
 
-      ctx.fillStyle = gc.label;
-      ctx.fillText(formatTime(p.timestamp, timeRange === '5m'), x, padTop + plotH + 9);
+        ctx.strokeStyle = gc.grid;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x, padTop);
+        ctx.lineTo(x, padTop + plotH);
+        ctx.stroke();
+
+        // Only draw time text when it fits cleanly inside the left & right edges (never clips the hour!)
+        if (x >= labelSafeLeft && x <= labelSafeRight) {
+          ctx.textAlign = 'center';
+          ctx.fillStyle = gc.label;
+          ctx.fillText(formatTime(ts, true), x, padTop + plotH + 9);
+        }
+      }
+    } else {
+      const xTicks = Math.min(6, Math.max(3, Math.floor(plotW / 145)));
+      for (let i = 0; i <= xTicks; i++) {
+        const idx = Math.round((i / xTicks) * (displayPoints.length - 1));
+        const p = displayPoints[idx];
+        if (!p) continue;
+        const x = Math.round(xAt(idx)) + 0.5;
+
+        ctx.strokeStyle = gc.grid;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x, padTop);
+        ctx.lineTo(x, padTop + plotH);
+        ctx.stroke();
+
+        ctx.textAlign = i === 0 ? 'left' : i === xTicks ? 'right' : 'center';
+        ctx.fillStyle = gc.label;
+        ctx.fillText(formatTime(p.timestamp, timeRange === '5m'), x, padTop + plotH + 9);
+      }
     }
+
+    // Clip ribbon & line series cleanly to the plot frame so smoothly gliding left edges never bleed outside
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padLeft, padTop - 2, plotW, plotH + 4);
+    ctx.clip();
 
     if (useStacked) {
       // Iconic GlassWire stacked multi-app translucent ribbons
@@ -683,6 +722,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
         );
       }
     }
+    ctx.restore();
 
     // Prominent Security Alert Timeline Markers (visible in both In/Out and Apps Ribbon modes)
     const hitTargets: {
@@ -697,6 +737,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     displayPoints.forEach((p, idx) => {
       if (p.markers.length === 0) return;
       const x = Math.round(xAt(idx)) + 0.5;
+      if (x < padLeft || x > padLeft + plotW) return;
       // Prioritize highest-severity marker at this timestamp
       const sortedMarkers = [...p.markers].sort((a, b) => {
         const rank = { critical: 3, warning: 2, info: 1 };
@@ -874,7 +915,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     selectedMarkerId,
     timeRange,
     stackedAppSeries,
-    streamPhase,
+    liveClockMs,
   ]);
 
   const findHitMarker = (x: number, y: number): TrafficEventMarker | null => {

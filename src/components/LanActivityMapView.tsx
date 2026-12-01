@@ -381,9 +381,9 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
     const width = 1140;
     const cx = width / 2;
     const hubW = 228;
-    const hubH = 86;
-    const devW = 266;
-    const devH = 54;
+    const hubH = 84;
+    const devW = 268;
+    const devH = 48;
     const leftCardX = 28;
     const rightCardX = width - 28 - devW;
 
@@ -438,8 +438,10 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
       return idx >= 0 ? idx : 0;
     };
 
-    // Split devices cleanly into Wired Ethernet (left wing) and Wireless Wi-Fi (right wing),
-    // ordered by attached backbone hub so S-curve lines stay untangled.
+    // Balance devices evenly across left & right wings so skewed ratios (e.g., 18 Wi-Fi + 4 Wired)
+    // never leave one side empty or push devices off-screen. Wired Ethernet devices are grouped
+    // first at the top of the left wing, and both sides stay ordered by their attached backbone hub
+    // so every link connects accurately to its Primary Gateway or Mesh Node.
     const wiredDevs = clientDevices
       .filter((d) => !isWirelessLink(d.connectionType))
       .sort((a, b) => matchHubIndex(a) - matchHubIndex(b));
@@ -447,13 +449,35 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
       .filter((d) => isWirelessLink(d.connectionType))
       .sort((a, b) => matchHubIndex(a) - matchHubIndex(b));
 
-    const maxWingCount = Math.max(1, wiredDevs.length, wifiDevs.length);
-    const rowStep = maxWingCount > 14 ? 62 : 68;
-    const topStartY = 128;
+    const targetPerSide = Math.ceil(clientDevices.length / 2);
+    const leftDevs: NetworkDevice[] = [...wiredDevs];
+    const rightDevs: NetworkDevice[] = [];
+
+    wifiDevs.forEach((dev) => {
+      if (leftDevs.length < targetPerSide && rightDevs.length >= leftDevs.length) {
+        leftDevs.push(dev);
+      } else if (rightDevs.length < targetPerSide) {
+        rightDevs.push(dev);
+      } else {
+        leftDevs.push(dev);
+      }
+    });
+
+    // Keep each wing ordered vertically by its attached backbone hub (and wired first on left)
+    leftDevs.sort((a, b) => {
+      const hubDiff = matchHubIndex(a) - matchHubIndex(b);
+      if (hubDiff !== 0) return hubDiff;
+      return Number(isWirelessLink(a.connectionType)) - Number(isWirelessLink(b.connectionType));
+    });
+    rightDevs.sort((a, b) => matchHubIndex(a) - matchHubIndex(b));
+
+    const maxWingCount = Math.max(1, leftDevs.length, rightDevs.length);
+    const rowStep = maxWingCount > 12 ? 54 : 58;
+    const topStartY = 104;
     const wingSpanH = (maxWingCount - 1) * rowStep;
-    const minSpineSpanH = Math.max(1, rawHubs.length - 1) * 168;
-    const contentSpanH = Math.max(wingSpanH, minSpineSpanH, 220);
-    const height = Math.max(460, Math.round(topStartY + contentSpanH + 64));
+    const minSpineSpanH = Math.max(1, rawHubs.length - 1) * 156;
+    const contentSpanH = Math.max(wingSpanH, minSpineSpanH, 200);
+    const height = Math.max(380, Math.round(topStartY + contentSpanH + 54));
     const cy = Math.round(topStartY + contentSpanH / 2);
 
     const hubs: BackboneHub[] = rawHubs.map((h, i) => {
@@ -461,7 +485,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
         rawHubs.length === 1
           ? cy
           : Math.round(
-              topStartY + 34 + (i / (rawHubs.length - 1)) * Math.max(140, contentSpanH - 68)
+              topStartY + 34 + (i / (rawHubs.length - 1)) * Math.max(132, contentSpanH - 68)
             );
       return { ...h, y };
     });
@@ -490,7 +514,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
       });
     };
 
-    const nodes = [...placeWing(wiredDevs, 'left'), ...placeWing(wifiDevs, 'right')];
+    const nodes = [...placeWing(leftDevs, 'left'), ...placeWing(rightDevs, 'right')];
 
     return {
       width,
@@ -503,6 +527,8 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
       devH,
       leftCardX,
       rightCardX,
+      leftCount: leftDevs.length,
+      rightCount: rightDevs.length,
       wiredCount: wiredDevs.length,
       wifiCount: wifiDevs.length,
       hubs,
@@ -809,8 +835,9 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                 )}
               </div>
 
-              <div className="flex-1 overflow-y-auto max-h-[68vh]">
-                <div className="min-h-full flex items-center justify-center px-2">
+              {/* No nested scroll trap: full topology expands cleanly so page scrolls smoothly to device details below */}
+              <div className="flex-1">
+                <div className="flex items-center justify-center px-2">
                   <svg
                     viewBox={`0 0 ${topologyGeometry.width} ${topologyGeometry.height}`}
                     className="w-full max-w-[1260px] h-auto select-none"
@@ -828,26 +855,26 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                     </linearGradient>
                   </defs>
 
-                  {/* Wing Column Headers */}
+                  {/* Subtle Wing Summary Headers */}
                   <text
                     x={topologyGeometry.leftCardX + topologyGeometry.devW / 2}
-                    y="88"
+                    y="72"
                     textAnchor="middle"
-                    fontSize="11.5"
-                    fontWeight="700"
+                    fontSize="11"
+                    fontWeight="600"
                     fill={tokens.isDark ? '#94A3B8' : '#64748B'}
                   >
-                    WIRED ETHERNET ({topologyGeometry.wiredCount})
+                    {topologyGeometry.wiredCount} ETHERNET · {topologyGeometry.leftCount} DEVICES
                   </text>
                   <text
                     x={topologyGeometry.rightCardX + topologyGeometry.devW / 2}
-                    y="88"
+                    y="72"
                     textAnchor="middle"
-                    fontSize="11.5"
-                    fontWeight="700"
+                    fontSize="11"
+                    fontWeight="600"
                     fill={tokens.isDark ? '#94A3B8' : '#64748B'}
                   >
-                    WIRELESS WI-FI ({topologyGeometry.wifiCount})
+                    {topologyGeometry.wifiCount} WI-FI · {topologyGeometry.rightCount} DEVICES
                   </text>
 
                   {/* WAN / Internet Uplink Trunk to Primary Hub */}
@@ -1181,20 +1208,20 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                           <NodeGlyphSvg type={dev.type} color={accentColor} />
                         </g>
 
-                        {/* Crisp 2-Line Device Label inside Card */}
+                        {/* Crisp 2-Line Device Label inside Compact Card */}
                         <text
-                          x="50"
-                          y="22"
-                          fontSize="12.5"
+                          x="48"
+                          y="19.5"
+                          fontSize="12"
                           fontWeight={isSelected ? '700' : '600'}
                           fill={tokens.isDark ? '#F8FAFC' : '#0F172A'}
                         >
                           {cleanTitle}
                         </text>
                         <text
-                          x="50"
-                          y="39"
-                          fontSize="11"
+                          x="48"
+                          y="35.5"
+                          fontSize="10.5"
                           className="font-mono"
                           fill={
                             dev.blocked || hasSuspicious

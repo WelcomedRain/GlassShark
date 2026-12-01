@@ -1,7 +1,7 @@
 {
   "name": "glassshark",
   "private": true,
-  "version": "1.0.13",
+  "version": "1.0.14",
   "author": "GlassShark",
   "description": "GlassShark Network Monitor & Windows 11 Host Firewall",
   "main": "electron/main.cjs",

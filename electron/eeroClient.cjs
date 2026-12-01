@@ -5,7 +5,7 @@ const https = require('https');
 const path = require('path');
 
 const EERO_API_HOST = 'api-user.e2ro.com';
-const USER_AGENT = 'GlassShark-Desktop/1.0.13';
+const USER_AGENT = 'GlassShark-Desktop/1.0.14';
 const SESSION_FILENAME = 'eero-session.bin';
 const NETWORK_PATH_RE = /^\/2\.\d+\/networks\/[A-Za-z0-9_-]{1,64}$/;
 
