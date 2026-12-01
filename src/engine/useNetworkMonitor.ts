@@ -1207,7 +1207,7 @@ export function useNetworkMonitor() {
     };
 
     runPoll();
-    const timer = window.setInterval(runPoll, 2000);
+    const timer = window.setInterval(runPoll, 1200);
     return () => {
       cancelled = true;
       window.clearInterval(timer);

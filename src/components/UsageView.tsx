@@ -211,10 +211,19 @@ function mergeEncryption(
   return 'mixed';
 }
 
-function buildCallouts(slices: PieSlice[]): PieCallout[] {
-  const minY = 14;
-  const maxY = 274;
+function buildCallouts(slices: PieSlice[]): {
+  callouts: PieCallout[];
+  svgHeight: number;
+  pieCy: number;
+} {
   const minGap = 19;
+  const rightCount = slices.filter((s) => Math.cos(s.midAngle) >= 0).length;
+  const leftCount = slices.length - rightCount;
+  const maxSideCount = Math.max(rightCount, leftCount, 1);
+  const svgHeight = Math.max(288, maxSideCount * minGap + 36);
+  const pieCy = Math.round(svgHeight / 2);
+  const minY = 16;
+  const maxY = svgHeight - 16;
 
   const makeSide = (side: 'left' | 'right') => {
     const items = slices
@@ -223,8 +232,8 @@ function buildCallouts(slices: PieSlice[]): PieCallout[] {
         const cos = Math.cos(slice.midAngle);
         const sin = Math.sin(slice.midAngle);
         const sx = PIE_CX + cos * (PIE_OUTER_R + 2);
-        const sy = PIE_CY + sin * (PIE_OUTER_R + 2);
-        const rawEy = PIE_CY + sin * (PIE_OUTER_R + 18);
+        const sy = pieCy + sin * (PIE_OUTER_R + 2);
+        const rawEy = pieCy + sin * (PIE_OUTER_R + 18);
         return { slice, sx, sy, y: rawEy };
       })
       .sort((a, b) => a.y - b.y);
@@ -272,7 +281,11 @@ function buildCallouts(slices: PieSlice[]): PieCallout[] {
     }));
   };
 
-  return [...makeSide('right'), ...makeSide('left')];
+  return {
+    callouts: [...makeSide('right'), ...makeSide('left')],
+    svgHeight,
+    pieCy,
+  };
 }
 
 function describeArcPath(
@@ -785,7 +798,7 @@ export const UsageView: React.FC<UsageViewProps> = ({ apps, onInspectApp }) => {
     return { slices: built, metricTotal: total };
   }, [rows, chartMetric]);
 
-  const callouts = useMemo(() => buildCallouts(slices), [slices]);
+  const { callouts, svgHeight: pieSvgHeight, pieCy } = useMemo(() => buildCallouts(slices), [slices]);
 
   const activeSlice = useMemo(() => {
     const targetId = hoveredSliceId ?? selectedSliceId;
@@ -883,9 +896,9 @@ export const UsageView: React.FC<UsageViewProps> = ({ apps, onInspectApp }) => {
         </div>
       </div>
 
-      {/* Wide Centered SVG Pie Chart with Tight Vertical Margins & External Callout Labels */}
+      {/* Wide Centered SVG Pie Chart with Dynamic Vertical Height & Scrollable Fallback */}
       <div
-        className={`mt-1.5 w-full overflow-x-auto ${selectedSliceId ? 'cursor-pointer' : ''}`}
+        className={`mt-1.5 w-full overflow-x-auto overflow-y-auto max-h-[520px] ${selectedSliceId ? 'cursor-pointer' : ''}`}
         onClick={() => {
           if (selectedSliceId) {
             setSelectedSliceId(null);
@@ -896,7 +909,7 @@ export const UsageView: React.FC<UsageViewProps> = ({ apps, onInspectApp }) => {
       >
         <div className="mx-auto w-full max-w-[clamp(480px,62vw,980px)]">
           <svg
-            viewBox="0 0 760 288"
+            viewBox={`0 0 760 ${pieSvgHeight}`}
             className="h-auto w-full overflow-visible"
             role="img"
             aria-label="Bandwidth usage distribution pie chart with labeled callouts"
@@ -915,7 +928,7 @@ export const UsageView: React.FC<UsageViewProps> = ({ apps, onInspectApp }) => {
                   key={slice.id}
                   d={describeArcPath(
                     PIE_CX,
-                    PIE_CY,
+                    pieCy,
                     isActive ? PIE_OUTER_R + 4 : PIE_OUTER_R,
                     PIE_INNER_R,
                     slice.startAngle,
@@ -997,7 +1010,7 @@ export const UsageView: React.FC<UsageViewProps> = ({ apps, onInspectApp }) => {
                 <>
                   <text
                     x={PIE_CX}
-                    y={PIE_CY - 4}
+                    y={pieCy - 4}
                     textAnchor="middle"
                     className={`font-mono text-[22px] font-bold ${
                       activeSlice.suspicious
@@ -1009,7 +1022,7 @@ export const UsageView: React.FC<UsageViewProps> = ({ apps, onInspectApp }) => {
                   </text>
                   <text
                     x={PIE_CX}
-                    y={PIE_CY + 17}
+                    y={pieCy + 17}
                     textAnchor="middle"
                     className="fill-slate-500 dark:fill-slate-400 font-mono text-[12px]"
                   >
@@ -1020,7 +1033,7 @@ export const UsageView: React.FC<UsageViewProps> = ({ apps, onInspectApp }) => {
                 <>
                   <text
                     x={PIE_CX}
-                    y={PIE_CY - 19}
+                    y={pieCy - 19}
                     textAnchor="middle"
                     className="fill-slate-500 dark:fill-slate-400 text-[10.5px] font-medium"
                   >
@@ -1032,7 +1045,7 @@ export const UsageView: React.FC<UsageViewProps> = ({ apps, onInspectApp }) => {
                   </text>
                   <text
                     x={PIE_CX}
-                    y={PIE_CY + 4}
+                    y={pieCy + 4}
                     textAnchor="middle"
                     className="fill-slate-900 dark:fill-white font-mono text-[21px] font-bold"
                   >
@@ -1040,7 +1053,7 @@ export const UsageView: React.FC<UsageViewProps> = ({ apps, onInspectApp }) => {
                   </text>
                   <text
                     x={PIE_CX}
-                    y={PIE_CY + 22}
+                    y={pieCy + 22}
                     textAnchor="middle"
                     className="fill-slate-500 dark:fill-slate-400 text-[10.5px]"
                   >

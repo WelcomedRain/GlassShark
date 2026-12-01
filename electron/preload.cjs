@@ -100,4 +100,9 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
     ipcRenderer.invoke('glassshark:eero-login-verify', { code }),
   eeroSyncDevices: () => ipcRenderer.invoke('glassshark:eero-sync'),
   eeroDisconnect: () => ipcRenderer.invoke('glassshark:eero-disconnect'),
+
+  aiGetConfig: () => ipcRenderer.invoke('glassshark:ai-get-config'),
+  aiSaveConfig: (patch) => ipcRenderer.invoke('glassshark:ai-save-config', patch),
+  aiTestConnection: (override) => ipcRenderer.invoke('glassshark:ai-test-connection', override),
+  aiEvaluateAlert: (request) => ipcRenderer.invoke('glassshark:ai-evaluate', request),
 });

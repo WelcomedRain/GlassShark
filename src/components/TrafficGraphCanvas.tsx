@@ -103,6 +103,10 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
   const [size, setSize] = useState({ width: 960, height });
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [hoveredMarkerId, setHoveredMarkerId] = useState<string | null>(null);
+  const [streamPhase, setStreamPhase] = useState(0);
+  const lastSampleWallRef = useRef<number>(Date.now());
+  const sampleIntervalMsRef = useRef<number>(1500);
+  const prevLatestTsRef = useRef<number>(0);
 
   const appMap = useMemo(() => {
     const m = new Map<string, NetworkApp>();
@@ -391,6 +395,52 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     return () => ro.disconnect();
   }, [height, fillHeight]);
 
+  // Track real sample arrival cadence so the 30fps horizontal glide matches live telemetry speed
+  const latestPointTs =
+    displayPoints.length > 0 ? displayPoints[displayPoints.length - 1].timestamp : 0;
+  useEffect(() => {
+    if (!latestPointTs || latestPointTs === prevLatestTsRef.current) return;
+    const nowWall = performance.now();
+    if (prevLatestTsRef.current > 0) {
+      const observed = nowWall - lastSampleWallRef.current;
+      if (observed >= 400 && observed <= 6000) {
+        sampleIntervalMsRef.current = sampleIntervalMsRef.current * 0.65 + observed * 0.35;
+      }
+    }
+    prevLatestTsRef.current = latestPointTs;
+    lastSampleWallRef.current = nowWall;
+    setStreamPhase(0);
+  }, [latestPointTs]);
+
+  // Lightweight ~30fps continuous horizontal glide for 5m live view (pauses on hover & reduced motion)
+  useEffect(() => {
+    if (timeRange !== '5m' || hoverIdx !== null || displayPoints.length < 3) {
+      setStreamPhase(0);
+      return;
+    }
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion) return;
+
+    let rafId = 0;
+    let lastPaint = 0;
+    const tick = (now: number) => {
+      if (now - lastPaint >= 33) {
+        lastPaint = now;
+        const elapsed = now - lastSampleWallRef.current;
+        const nextPhase = Math.min(
+          0.96,
+          Math.max(0, elapsed / Math.max(900, sampleIntervalMsRef.current))
+        );
+        setStreamPhase(nextPhase);
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [timeRange, hoverIdx, displayPoints.length]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -442,8 +492,16 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     }
     const yMax = maxVal * 1.18;
 
-    const xAt = (i: number) =>
-      padLeft + (i / Math.max(1, displayPoints.length - 1)) * plotW;
+    const stepPx = plotW / Math.max(1, displayPoints.length - 1);
+    const glidePx = timeRange === '5m' && hoverIdx === null ? streamPhase * stepPx : 0;
+    const xAt = (i: number) => {
+      const base = padLeft + i * stepPx - glidePx;
+      // Keep the leading edge anchored cleanly to the right axis so the ribbon flows seamlessly
+      if (i === displayPoints.length - 1 && glidePx > 0) {
+        return padLeft + plotW;
+      }
+      return Math.max(padLeft, Math.min(padLeft + plotW, base));
+    };
     const yAt = (val: number) =>
       padTop + plotH - Math.min(1, Math.max(0, val / yMax)) * plotH;
 
@@ -816,6 +874,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     selectedMarkerId,
     timeRange,
     stackedAppSeries,
+    streamPhase,
   ]);
 
   const findHitMarker = (x: number, y: number): TrafficEventMarker | null => {

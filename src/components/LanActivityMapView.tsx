@@ -373,52 +373,142 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
     ...clientDevices.map((d) => d.inBps + d.outBps)
   );
 
-  // Zero-overlap Full-Width Dual-Arc Radial Geometry:
-  // Wide landscape canvas (1160px) gives ~320px of dedicated label margin on each side so full
-  // device names, eero mesh nodes, Wi-Fi bands, and live throughput render without truncation.
+  // Hybrid Center Backbone Spine + Wired (Left) / Wi-Fi (Right) Wings Geometry:
+  // Stacks WAN -> Primary Gateway -> synced eero Mesh Nodes vertically down the center spine
+  // so troubleshooting node outages is instant, while keeping Wired Ethernet on the left wing
+  // and Wireless Wi-Fi on the right wing with full-contrast device cards and zero text clipping.
   const topologyGeometry = useMemo(() => {
-    const width = 1160;
-    const rightDevs: NetworkDevice[] = [];
-    const leftDevs: NetworkDevice[] = [];
+    const width = 1140;
+    const cx = width / 2;
+    const hubW = 228;
+    const hubH = 86;
+    const devW = 266;
+    const devH = 54;
+    const leftCardX = 28;
+    const rightCardX = width - 28 - devW;
 
-    clientDevices.forEach((dev, idx) => {
-      if (idx % 2 === 0) rightDevs.push(dev);
-      else leftDevs.push(dev);
+    // Build center backbone hubs (Primary Gateway + any synced secondary eero mesh nodes)
+    type BackboneHub = {
+      id: string;
+      key: string;
+      name: string;
+      ip: string;
+      meta: string;
+      isPrimary: boolean;
+      y: number;
+      deviceId?: string;
+    };
+
+    const rawHubs: Omit<BackboneHub, 'y'>[] = [];
+    if (eeroNodes.length > 0) {
+      const sortedEero = [...eeroNodes].sort((a, b) => Number(b.isGateway) - Number(a.isGateway));
+      sortedEero.forEach((node, idx) => {
+        const isPrimary = idx === 0 || Boolean(node.isGateway);
+        rawHubs.push({
+          id: `hub-eero-${node.id || idx}`,
+          key: (node.location || '').toLowerCase(),
+          name: node.location || (isPrimary ? 'eero Primary Gateway' : `eero Mesh Node ${idx + 1}`),
+          ip: node.ip || (isPrimary ? routerDevice?.ip || '192.168.4.1' : 'Mesh Node'),
+          meta: isPrimary
+            ? 'Gateway · Switch + Wi-Fi'
+            : `${node.wired ? 'Ethernet Backhaul' : 'Wireless Mesh'} · ${node.connectedClientsCount ?? 0} clients`,
+          isPrimary,
+          deviceId: isPrimary ? routerDevice?.id : undefined,
+        });
+      });
+    } else if (routerDevice) {
+      rawHubs.push({
+        id: `hub-router-${routerDevice.id}`,
+        key: '',
+        name: routerDevice.name.length > 22 ? 'eero Router' : routerDevice.name,
+        ip: routerDevice.ip,
+        meta: `Gateway · ${clientDevices.length} connected clients`,
+        isPrimary: true,
+        deviceId: routerDevice.id,
+      });
+    }
+
+    const matchHubIndex = (dev: NetworkDevice): number => {
+      if (rawHubs.length <= 1) return 0;
+      const nodeName = (dev.eeroNodeName || '').trim().toLowerCase();
+      if (!nodeName) return 0;
+      const idx = rawHubs.findIndex(
+        (h) => h.key && (h.key === nodeName || h.key.includes(nodeName) || nodeName.includes(h.key))
+      );
+      return idx >= 0 ? idx : 0;
+    };
+
+    // Split devices cleanly into Wired Ethernet (left wing) and Wireless Wi-Fi (right wing),
+    // ordered by attached backbone hub so S-curve lines stay untangled.
+    const wiredDevs = clientDevices
+      .filter((d) => !isWirelessLink(d.connectionType))
+      .sort((a, b) => matchHubIndex(a) - matchHubIndex(b));
+    const wifiDevs = clientDevices
+      .filter((d) => isWirelessLink(d.connectionType))
+      .sort((a, b) => matchHubIndex(a) - matchHubIndex(b));
+
+    const maxWingCount = Math.max(1, wiredDevs.length, wifiDevs.length);
+    const rowStep = maxWingCount > 14 ? 62 : 68;
+    const topStartY = 128;
+    const wingSpanH = (maxWingCount - 1) * rowStep;
+    const minSpineSpanH = Math.max(1, rawHubs.length - 1) * 168;
+    const contentSpanH = Math.max(wingSpanH, minSpineSpanH, 220);
+    const height = Math.max(460, Math.round(topStartY + contentSpanH + 64));
+    const cy = Math.round(topStartY + contentSpanH / 2);
+
+    const hubs: BackboneHub[] = rawHubs.map((h, i) => {
+      const y =
+        rawHubs.length === 1
+          ? cy
+          : Math.round(
+              topStartY + 34 + (i / (rawHubs.length - 1)) * Math.max(140, contentSpanH - 68)
+            );
+      return { ...h, y };
     });
 
-    const maxSide = Math.max(1, rightDevs.length, leftDevs.length);
-    const rowSpacing = Math.max(52, Math.min(80, 440 / Math.max(1, maxSide - 1)));
-    const arcSpanY = maxSide === 1 ? 0 : (maxSide - 1) * rowSpacing;
-    const topMargin = 98;
-    const bottomMargin = 40;
-    const height = Math.max(480, Math.round(topMargin + arcSpanY + bottomMargin));
-    const cx = width / 2;
-    const cy = Math.round(topMargin + arcSpanY / 2);
-    const nodeRadius = maxSide > 10 ? 20 : 22;
-
-    const placeSide = (list: NetworkDevice[], side: 'left' | 'right') => {
+    const placeWing = (list: NetworkDevice[], side: 'left' | 'right') => {
       const n = list.length;
+      const totalH = (n - 1) * rowStep;
+      const startY = Math.max(topStartY, Math.round(cy - totalH / 2));
       return list.map((dev, i) => {
-        // Normalized vertical slot t in [-1, 1]
-        const t = n === 1 ? 0 : -1 + (2 * i) / (n - 1);
-        const y = cy + t * (arcSpanY / 2);
-        // Sweeping wide arc around the center hub (dx = 185..232px from center)
-        const curveOut = Math.sqrt(Math.max(0.18, 1 - t * t * 0.72));
-        const dx = 152 + curveOut * 80;
-        const x = side === 'right' ? cx + dx : cx - dx;
-
-        // Smooth quadratic Bézier control point
-        const ctrlX = side === 'right' ? cx + dx * 0.48 : cx - dx * 0.48;
-        const ctrlY = cy + (y - cy) * 0.25;
-
-        return { dev, x, y, ctrlX, ctrlY, side };
+        const y = n === 1 ? cy : startY + i * rowStep;
+        const hubIndex = matchHubIndex(dev);
+        const hub = hubs[hubIndex] ?? hubs[0];
+        const hubY = hub ? hub.y : cy;
+        const startX = side === 'left' ? cx - hubW / 2 : cx + hubW / 2;
+        const endX = side === 'left' ? leftCardX + devW : rightCardX;
+        const midX = (startX + endX) / 2;
+        const pathD = `M ${startX} ${hubY} C ${midX} ${hubY}, ${midX} ${y}, ${endX} ${y}`;
+        return {
+          dev,
+          x: side === 'left' ? leftCardX : rightCardX,
+          y,
+          side,
+          hubId: hub?.id ?? 'hub-primary',
+          pathD,
+        };
       });
     };
 
-    const nodes = [...placeSide(rightDevs, 'right'), ...placeSide(leftDevs, 'left')];
+    const nodes = [...placeWing(wiredDevs, 'left'), ...placeWing(wifiDevs, 'right')];
 
-    return { width, height, cx, cy, nodeRadius, nodes };
-  }, [clientDevices]);
+    return {
+      width,
+      height,
+      cx,
+      cy,
+      hubW,
+      hubH,
+      devW,
+      devH,
+      leftCardX,
+      rightCardX,
+      wiredCount: wiredDevs.length,
+      wifiCount: wifiDevs.length,
+      hubs,
+      nodes,
+    };
+  }, [clientDevices, eeroNodes, routerDevice]);
 
   // Grouped lanes for Matrix View
   const groupedLanes = useMemo(() => {
@@ -738,68 +828,121 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                     </linearGradient>
                   </defs>
 
-                  {/* Subtle Background Radar Rings around Router */}
-                  <circle
-                    cx={topologyGeometry.cx}
-                    cy={topologyGeometry.cy}
-                    r="128"
-                    fill="none"
-                    stroke={tokens.isDark ? 'rgba(148,163,184,0.09)' : 'rgba(15,23,42,0.06)'}
-                    strokeDasharray="3 5"
-                  />
-                  <circle
-                    cx={topologyGeometry.cx}
-                    cy={topologyGeometry.cy}
-                    r="214"
-                    fill="none"
-                    stroke={tokens.isDark ? 'rgba(148,163,184,0.08)' : 'rgba(15,23,42,0.05)'}
-                    strokeDasharray="3 6"
-                  />
+                  {/* Wing Column Headers */}
+                  <text
+                    x={topologyGeometry.leftCardX + topologyGeometry.devW / 2}
+                    y="88"
+                    textAnchor="middle"
+                    fontSize="11.5"
+                    fontWeight="700"
+                    fill={tokens.isDark ? '#94A3B8' : '#64748B'}
+                  >
+                    WIRED ETHERNET ({topologyGeometry.wiredCount})
+                  </text>
+                  <text
+                    x={topologyGeometry.rightCardX + topologyGeometry.devW / 2}
+                    y="88"
+                    textAnchor="middle"
+                    fontSize="11.5"
+                    fontWeight="700"
+                    fill={tokens.isDark ? '#94A3B8' : '#64748B'}
+                  >
+                    WIRELESS WI-FI ({topologyGeometry.wifiCount})
+                  </text>
 
-                  {/* WAN / Internet Uplink Trunk */}
-                  <line
-                    x1={topologyGeometry.cx}
-                    y1={58}
-                    x2={topologyGeometry.cx}
-                    y2={topologyGeometry.cy - 44}
-                    stroke="url(#wanTrunkGrad)"
-                    strokeWidth="3"
-                  />
-                  {totalLanBps > 1000 && (
-                    <circle r="3.4" fill="#38BDF8">
-                      <animate
-                        attributeName="cy"
-                        values={`${topologyGeometry.cy - 46};62;${topologyGeometry.cy - 46}`}
-                        dur="2.8s"
-                        repeatCount="indefinite"
+                  {/* WAN / Internet Uplink Trunk to Primary Hub */}
+                  {topologyGeometry.hubs.length > 0 && (
+                    <>
+                      <line
+                        x1={topologyGeometry.cx}
+                        y1={56}
+                        x2={topologyGeometry.cx}
+                        y2={topologyGeometry.hubs[0].y - topologyGeometry.hubH / 2}
+                        stroke="url(#wanTrunkGrad)"
+                        strokeWidth="2.8"
                       />
-                      <animate
-                        attributeName="cx"
-                        values={`${topologyGeometry.cx};${topologyGeometry.cx}`}
-                        dur="2.8s"
-                        repeatCount="indefinite"
-                      />
-                    </circle>
+                      {totalLanBps > 1000 && (
+                        <circle r="3.2" fill="#38BDF8">
+                          <animate
+                            attributeName="cy"
+                            values={`${topologyGeometry.hubs[0].y - topologyGeometry.hubH / 2 - 2};60;${topologyGeometry.hubs[0].y - topologyGeometry.hubH / 2 - 2}`}
+                            dur="2.6s"
+                            repeatCount="indefinite"
+                          />
+                          <animate
+                            attributeName="cx"
+                            values={`${topologyGeometry.cx};${topologyGeometry.cx}`}
+                            dur="2.6s"
+                            repeatCount="indefinite"
+                          />
+                        </circle>
+                      )}
+                    </>
                   )}
 
+                  {/* Vertical Spine Links between Primary Gateway & Secondary Mesh Nodes */}
+                  {topologyGeometry.hubs.slice(1).map((hub, idx) => {
+                    const prev = topologyGeometry.hubs[idx];
+                    const y1 = prev.y + topologyGeometry.hubH / 2;
+                    const y2 = hub.y - topologyGeometry.hubH / 2;
+                    const midY = (y1 + y2) / 2;
+                    return (
+                      <g key={`spine-${hub.id}`}>
+                        <line
+                          x1={topologyGeometry.cx}
+                          y1={y1}
+                          x2={topologyGeometry.cx}
+                          y2={y2}
+                          stroke="#0EA5E9"
+                          strokeWidth="2.4"
+                          strokeOpacity="0.8"
+                        />
+                        {y2 - y1 >= 44 && (
+                          <g>
+                            <rect
+                              x={topologyGeometry.cx - 56}
+                              y={midY - 10}
+                              width="112"
+                              height="20"
+                              rx="10"
+                              fill={tokens.isDark ? '#0F172A' : '#F8FAFC'}
+                              stroke={tokens.isDark ? 'rgba(56,189,248,0.45)' : 'rgba(2,132,199,0.4)'}
+                              strokeWidth="1.1"
+                            />
+                            <text
+                              x={topologyGeometry.cx}
+                              y={midY + 3.5}
+                              textAnchor="middle"
+                              fontSize="10.5"
+                              fontWeight="600"
+                              fill={tokens.isDark ? '#38BDF8' : '#0284C7'}
+                            >
+                              Mesh Backhaul
+                            </text>
+                          </g>
+                        )}
+                      </g>
+                    );
+                  })}
+
                   {/* Internet / WAN Pill Header */}
-                  <g transform={`translate(${topologyGeometry.cx}, 34)`}>
+                  <g transform={`translate(${topologyGeometry.cx}, 32)`}>
                     <rect
-                      x="-108"
-                      y="-23"
-                      width="216"
-                      height="46"
-                      rx="23"
+                      x="-110"
+                      y="-22"
+                      width="220"
+                      height="44"
+                      rx="22"
                       fill={tokens.isDark ? '#0F172A' : '#FFFFFF'}
-                      stroke={tokens.isDark ? 'rgba(56,189,248,0.45)' : 'rgba(2,132,199,0.38)'}
+                      stroke={tokens.isDark ? 'rgba(56,189,248,0.5)' : 'rgba(2,132,199,0.45)'}
                       strokeWidth="1.5"
                     />
                     <text
                       x="0"
-                      y="-4"
+                      y="-3"
                       textAnchor="middle"
-                      fontSize="13"
-                      fontWeight="600"
+                      fontSize="12.5"
+                      fontWeight="700"
                       fill={tokens.isDark ? '#F1F5F9' : '#0F172A'}
                     >
                       Internet / WAN Uplink
@@ -808,7 +951,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                       x="0"
                       y="13"
                       textAnchor="middle"
-                      fontSize="12"
+                      fontSize="11.5"
                       fontWeight="600"
                       className="font-mono"
                       fill={tokens.isDark ? '#38BDF8' : '#0284C7'}
@@ -817,12 +960,10 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                     </text>
                   </g>
 
-                  {/* Curved Hub-to-Device Links */}
-                  {topologyGeometry.nodes.map(({ dev, x, y, ctrlX, ctrlY }) => {
+                  {/* Smooth S-Curve Hub-to-Device Links (Zero fading; selected gets bolder stroke) */}
+                  {topologyGeometry.nodes.map(({ dev, pathD }) => {
                     const isSelected = selectedDevice?.id === dev.id;
                     const isHovered = hoveredDeviceId === dev.id;
-                    const isDimmed =
-                      Boolean(hoveredDeviceId) && !isHovered && !isSelected;
                     const isLocalPc = dev.id === 'win-local-host' || dev.latencyMs === 0;
                     const hasSuspicious = dev.activeDestinations.some(
                       (dst) => dst.suspicious && !dst.blocked
@@ -836,45 +977,30 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                         ? '#EF4444'
                         : isLocalPc
                           ? '#0EA5E9'
-                          : dev.trusted
-                            ? wireless
-                              ? '#818CF8'
-                              : '#10B981'
-                            : wireless
-                              ? tokens.isDark
-                                ? '#6366F1'
-                                : '#6366F1'
-                              : tokens.isDark
-                                ? '#64748B'
-                                : '#64748B';
+                          : wireless
+                            ? '#6366F1'
+                            : '#10B981';
 
                     const strokeWidth = isSelected || isHovered
-                      ? 2.6
+                      ? 2.8
                       : totalBps > 50_000
-                        ? 2.2
-                        : 1.45;
-
-                    const pathD = `M ${topologyGeometry.cx} ${topologyGeometry.cy} Q ${ctrlX} ${ctrlY} ${x} ${y}`;
+                        ? 2.1
+                        : 1.55;
 
                     return (
-                      <g
-                        key={`edge-${dev.id}`}
-                        style={{
-                          opacity: isDimmed ? 0.18 : isSelected || isHovered ? 0.95 : 0.62,
-                          transition: 'opacity 160ms ease',
-                        }}
-                      >
+                      <g key={`edge-${dev.id}`}>
                         <path
                           d={pathD}
                           fill="none"
                           stroke={strokeColor}
                           strokeWidth={strokeWidth}
+                          strokeOpacity={isSelected || isHovered ? 1 : 0.72}
                           strokeDasharray={
                             dev.blocked ? '3 4' : wireless ? '5 4' : undefined
                           }
                         />
                         {totalBps > 10_000 && !dev.blocked && (
-                          <circle r="2.8" fill={strokeColor}>
+                          <circle r={isSelected ? 3.4 : 2.7} fill={strokeColor}>
                             <animateMotion
                               dur={`${Math.max(1.4, 3.2 - Math.min(1.6, totalBps / 2_000_000))}s`}
                               repeatCount="indefinite"
@@ -886,111 +1012,104 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                     );
                   })}
 
-                  {/* Center Hub: Router Node */}
-                  {routerDevice && (
-                    <g
-                      transform={`translate(${topologyGeometry.cx}, ${topologyGeometry.cy})`}
-                      onClick={() => setSelectedDeviceId(routerDevice.id)}
-                      onMouseEnter={() => setHoveredDeviceId(routerDevice.id)}
-                      onMouseLeave={() => setHoveredDeviceId(null)}
-                      className="cursor-pointer"
-                    >
-                      <circle r="72" fill="url(#routerHalo)" />
-                      <circle
-                        r="48"
-                        fill={tokens.isDark ? '#0F172A' : '#FFFFFF'}
-                        stroke={
-                          selectedDevice?.id === routerDevice.id
-                            ? '#0EA5E9'
-                            : tokens.isDark
-                              ? 'rgba(56,189,248,0.55)'
-                              : 'rgba(2,132,199,0.4)'
-                        }
-                        strokeWidth={selectedDevice?.id === routerDevice.id ? 2.8 : 2}
-                      />
-                      <text
-                        x="0"
-                        y="-10"
-                        textAnchor="middle"
-                        fontSize="14"
-                        fontWeight="700"
-                        fill={tokens.isDark ? '#F8FAFC' : '#0F172A'}
-                      >
-                        {routerDevice.name.length > 14
-                          ? 'eero Router'
-                          : routerDevice.name}
-                      </text>
-                      <text
-                        x="0"
-                        y="8"
-                        textAnchor="middle"
-                        fontSize="11.5"
-                        className="font-mono"
-                        fill={tokens.isDark ? '#94A3B8' : '#475569'}
-                      >
-                        {routerDevice.ip}
-                      </text>
-                      <text
-                        x="0"
-                        y="25"
-                        textAnchor="middle"
-                        fontSize="10.5"
-                        fontWeight="600"
-                        fill={tokens.isDark ? '#38BDF8' : '#0284C7'}
-                      >
-                        {eeroNodes.length > 0
-                          ? `${eeroNodes.length} nodes · ${clientDevices.length} clients`
-                          : `${clientDevices.length} clients`}
-                      </text>
-                    </g>
-                  )}
+                  {/* Center Backbone Hub Cards (Roomy Rounded Glass Cards — Zero Text Clipping!) */}
+                  {topologyGeometry.hubs.map((hub) => {
+                    const isHubSelected =
+                      Boolean(hub.deviceId && selectedDevice?.id === hub.deviceId);
+                    const attachedCount = topologyGeometry.nodes.filter(
+                      (n) => n.hubId === hub.id
+                    ).length;
+                    const hw = topologyGeometry.hubW;
+                    const hh = topologyGeometry.hubH;
+                    const cleanHubName =
+                      hub.name.length > 20 ? `${hub.name.slice(0, 18)}…` : hub.name;
 
-                  {/* Client Device Nodes with Outward Side-Aligned Labels (Zero Overlap!) */}
-                  {topologyGeometry.nodes.map(({ dev, x, y, side }) => {
+                    return (
+                      <g
+                        key={hub.id}
+                        transform={`translate(${topologyGeometry.cx}, ${hub.y})`}
+                        onClick={() => {
+                          if (hub.deviceId) setSelectedDeviceId(hub.deviceId);
+                        }}
+                        className={hub.deviceId ? 'cursor-pointer' : undefined}
+                      >
+                        <ellipse rx={hw * 0.62} ry={hh * 0.78} fill="url(#routerHalo)" />
+                        <rect
+                          x={-hw / 2}
+                          y={-hh / 2}
+                          width={hw}
+                          height={hh}
+                          rx="16"
+                          fill={tokens.isDark ? '#0F172A' : '#FFFFFF'}
+                          stroke="#0EA5E9"
+                          strokeWidth={isHubSelected ? 2.8 : 1.8}
+                        />
+                        <circle
+                          cx={-hw / 2 + 28}
+                          cy="0"
+                          r="17"
+                          fill="#0EA5E9"
+                          fillOpacity={isHubSelected ? 0.24 : 0.14}
+                        />
+                        <g transform={`translate(${-hw / 2 + 28}, 0) scale(1.08)`}>
+                          <NodeGlyphSvg type="Router" color="#0EA5E9" />
+                        </g>
+                        <text
+                          x={-hw / 2 + 54}
+                          y="-14"
+                          fontSize="13"
+                          fontWeight="700"
+                          fill={tokens.isDark ? '#F8FAFC' : '#0F172A'}
+                        >
+                          {cleanHubName}
+                        </text>
+                        <text
+                          x={-hw / 2 + 54}
+                          y="4"
+                          fontSize="11.5"
+                          className="font-mono"
+                          fill={tokens.isDark ? '#94A3B8' : '#475569'}
+                        >
+                          {hub.ip} · {attachedCount} {attachedCount === 1 ? 'device' : 'devices'}
+                        </text>
+                        <text
+                          x={-hw / 2 + 54}
+                          y="22"
+                          fontSize="11"
+                          fontWeight="600"
+                          fill={tokens.isDark ? '#38BDF8' : '#0284C7'}
+                        >
+                          {hub.meta.length > 26 ? `${hub.meta.slice(0, 24)}…` : hub.meta}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Full-Contrast Client Device Cards (Zero dimming; selected gets bold border & icon) */}
+                  {topologyGeometry.nodes.map(({ dev, x, y }) => {
                     const isSelected = selectedDevice?.id === dev.id;
                     const isHovered = hoveredDeviceId === dev.id;
-                    const isDimmed =
-                      Boolean(hoveredDeviceId) && !isHovered && !isSelected;
                     const isLocalPc = dev.id === 'win-local-host' || dev.latencyMs === 0;
                     const hasSuspicious = dev.activeDestinations.some(
                       (dst) => dst.suspicious && !dst.blocked
                     );
                     const wireless = isWirelessLink(dev.connectionType);
-                    const r = topologyGeometry.nodeRadius;
 
-                    const ringColor = dev.blocked
+                    const accentColor = dev.blocked
                       ? '#EF4444'
-                      : hasSuspicious
-                        ? '#EF4444'
-                        : isSelected || isLocalPc
-                          ? '#0EA5E9'
-                          : dev.trusted
-                            ? '#10B981'
-                            : wireless
-                              ? '#6366F1'
-                              : tokens.isDark
-                                ? '#94A3B8'
-                                : '#475569';
-
-                    const iconColor = dev.blocked
-                      ? '#94A3B8'
                       : hasSuspicious
                         ? '#EF4444'
                         : isLocalPc
                           ? '#0EA5E9'
-                          : dev.trusted
-                            ? tokens.isDark
-                              ? '#34D399'
-                              : '#059669'
-                            : tokens.isDark
-                              ? '#CBD5E1'
-                              : '#334155';
+                          : !dev.trusted
+                            ? '#F59E0B'
+                            : wireless
+                              ? '#6366F1'
+                              : '#10B981';
 
-                    const labelX = side === 'right' ? r + 14 : -(r + 14);
-                    const anchor = side === 'right' ? 'start' : 'end';
                     const lastOctet = dev.ip.split('.').pop() || '';
                     const cleanTitle =
-                      dev.name.length > 34 ? `${dev.name.slice(0, 32)}…` : dev.name;
+                      dev.name.length > 24 ? `${dev.name.slice(0, 22)}…` : dev.name;
 
                     const liveTotalBps = dev.inBps + dev.outBps;
                     const linkBrief = wireless
@@ -998,7 +1117,6 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                         ? `Wi-Fi ${dev.wifiBand}`
                         : 'Wi-Fi'
                       : 'Ethernet';
-                    const nodeBrief = dev.eeroNodeName ? ` · ${dev.eeroNodeName}` : '';
                     const rateOrPing =
                       liveTotalBps > 512
                         ? ` · ${formatSpeed(liveTotalBps)}`
@@ -1010,32 +1128,26 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                       ? `Isolated · .${lastOctet}`
                       : hasSuspicious
                         ? `Flagged · .${lastOctet}`
-                        : `${linkBrief}${nodeBrief} · .${lastOctet}${rateOrPing}`;
+                        : `${linkBrief} · .${lastOctet}${rateOrPing}`;
+
+                    const dw = topologyGeometry.devW;
+                    const dh = topologyGeometry.devH;
 
                     return (
                       <g
                         key={dev.id}
-                        transform={`translate(${x}, ${y})`}
+                        transform={`translate(${x}, ${y - dh / 2})`}
                         onClick={() => setSelectedDeviceId(dev.id)}
                         onMouseEnter={() => setHoveredDeviceId(dev.id)}
                         onMouseLeave={() => setHoveredDeviceId(null)}
                         className="cursor-pointer"
-                        style={{
-                          opacity: isDimmed ? 0.35 : 1,
-                          transition: 'opacity 160ms ease',
-                        }}
                       >
-                        {(isSelected || isHovered) && (
-                          <circle
-                            r={r + 5.5}
-                            fill="none"
-                            stroke="#38BDF8"
-                            strokeWidth="2.2"
-                            strokeOpacity="0.7"
-                          />
-                        )}
-                        <circle
-                          r={r}
+                        <rect
+                          x="0"
+                          y="0"
+                          width={dw}
+                          height={dh}
+                          rx="12"
                           fill={
                             isSelected
                               ? tokens.isDark
@@ -1045,46 +1157,51 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
                                 ? '#111827'
                                 : '#FFFFFF'
                           }
-                          stroke={ringColor}
-                          strokeWidth={isSelected || isHovered || isLocalPc ? 2.4 : 1.75}
+                          stroke={
+                            isSelected || isHovered
+                              ? accentColor
+                              : tokens.isDark
+                                ? 'rgba(148,163,184,0.26)'
+                                : 'rgba(15,23,42,0.16)'
+                          }
+                          strokeWidth={isSelected ? 2.6 : isHovered ? 2.1 : 1.25}
                         />
 
-                        {/* Device Type Vector Icon Inside Node */}
-                        <g transform={r >= 21 ? 'scale(1.12)' : 'scale(1.02)'}>
-                          <NodeGlyphSvg type={dev.type} color={iconColor} />
+                        {/* Device Type Vector Icon Badge */}
+                        <circle
+                          cx="26"
+                          cy={dh / 2}
+                          r="16"
+                          fill={accentColor}
+                          fillOpacity={isSelected ? 0.24 : 0.13}
+                          stroke={isSelected ? accentColor : 'none'}
+                          strokeWidth={isSelected ? 1.6 : 0}
+                        />
+                        <g transform={`translate(26, ${dh / 2}) scale(${isSelected ? 1.12 : 1.02})`}>
+                          <NodeGlyphSvg type={dev.type} color={accentColor} />
                         </g>
 
-                        {/* Outward-Anchored 2-Line Label in Dedicated Margin Space */}
+                        {/* Crisp 2-Line Device Label inside Card */}
                         <text
-                          x={labelX}
-                          y="-3"
-                          textAnchor={anchor}
-                          fontSize="13"
-                          fontWeight="600"
-                          fill={
-                            isSelected
-                              ? tokens.isDark
-                                ? '#38BDF8'
-                                : '#0369A1'
-                              : tokens.isDark
-                                ? '#F1F5F9'
-                                : '#0F172A'
-                          }
+                          x="50"
+                          y="22"
+                          fontSize="12.5"
+                          fontWeight={isSelected ? '700' : '600'}
+                          fill={tokens.isDark ? '#F8FAFC' : '#0F172A'}
                         >
                           {cleanTitle}
                         </text>
                         <text
-                          x={labelX}
-                          y="13"
-                          textAnchor={anchor}
-                          fontSize="11.5"
+                          x="50"
+                          y="39"
+                          fontSize="11"
                           className="font-mono"
                           fill={
                             dev.blocked || hasSuspicious
                               ? '#EF4444'
                               : tokens.isDark
                                 ? '#94A3B8'
-                                : '#64748B'
+                                : '#475569'
                           }
                         >
                           {secondaryMeta}

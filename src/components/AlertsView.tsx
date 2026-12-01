@@ -13,14 +13,18 @@ import {
   Search,
   ShieldAlert,
   ShieldBan,
+  Sparkles,
   UploadCloud,
   X,
 } from 'lucide-react';
 import { AlertRetentionDays } from '../engine/useNetworkMonitor';
 import { usePersistentState } from '../hooks/usePersistentState';
+import type { AiAnalystConfig, AiEvaluationResult } from '../types/desktop';
 import { AlertSeverity, NetworkApp, SecurityAlert } from '../types/network';
+import { buildSanitizedAlertPayload } from '../utils/aiAnalyst';
 import { downloadCsv, formatRelativeTime, formatTime } from '../utils/format';
 import { explainAlert } from '../utils/threatExplainer';
+import { AiEvaluationCard } from './AiEvaluationCard';
 import { ThreatExplanationPanel } from './ThreatExplanationPanel';
 
 function getDayKey(ts: number): string {
@@ -149,6 +153,8 @@ interface AlertsViewProps {
   onBlockApp: (appId: string) => void;
   onAddIpRule: (ip: string, note: string) => void;
   onInspectApp: (appId: string) => void;
+  aiConfig?: AiAnalystConfig | null;
+  onOpenAiSettings?: () => void;
 }
 
 interface AlertTypeVisual {
@@ -222,6 +228,8 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   onBlockApp,
   onAddIpRule,
   onInspectApp,
+  aiConfig = null,
+  onOpenAiSettings,
 }) => {
   const [severityFilter, setSeverityFilter] = usePersistentState<'all' | AlertSeverity>(
     'prismwire_alerts_severity',
@@ -230,9 +238,15 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   const [search, setSearch] = useState('');
   // All threat assessments always start collapsed on every visit to Alerts
   const [expandedAlertIds, setExpandedAlertIds] = useState<Record<string, boolean>>({});
+  const [aiOpenIds, setAiOpenIds] = useState<Record<string, boolean>>({});
+  const [aiCache, setAiCache] = useState<Record<string, AiEvaluationResult>>({});
 
   const toggleExplain = (id: string) => {
     setExpandedAlertIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const toggleAiEval = (id: string) => {
+    setAiOpenIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   const appStatusMap = useMemo(() => {
@@ -348,6 +362,17 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenAiSettings && (
+            <button
+              type="button"
+              onClick={onOpenAiSettings}
+              className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/35 bg-sky-500/[0.08] px-2.5 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-500/15 dark:text-sky-300 whitespace-nowrap"
+              title="Configure AI Threat Analyst provider, encrypted API key, and privacy guardrails"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>AI Analyst{aiConfig?.enabled ? ' · On' : ''}</span>
+            </button>
+          )}
           <div
             className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 dark:border-slate-800 dark:bg-slate-900/70"
             title="How long GlassShark keeps alert logs saved locally"
@@ -544,6 +569,16 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
 
                   {/* Column 3: Direct Remediation Actions */}
                   <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => toggleAiEval(alert.id)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-500/20 dark:text-sky-300 whitespace-nowrap transition-colors"
+                      title="Ask AI Threat Analyst to evaluate sanitized metadata for this alert"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>{aiOpenIds[alert.id] ? 'Hide AI' : 'Evaluate with AI'}</span>
+                    </button>
+
                     {linkedApp && (
                       <button
                         type="button"
@@ -597,6 +632,22 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {aiOpenIds[alert.id] && (
+                  <div className="mt-3.5 md:pl-[246px]">
+                    <AiEvaluationCard
+                      alertType={alert.type}
+                      payload={buildSanitizedAlertPayload(alert, linkedApp, aiConfig)}
+                      onOpenAiSettings={onOpenAiSettings}
+                      initialResult={aiCache[alert.id] ?? null}
+                      onResultChange={(res) => {
+                        if (res.ok) {
+                          setAiCache((prev) => ({ ...prev, [alert.id]: res }));
+                        }
+                      }}
+                    />
+                  </div>
+                )}
 
                 {explanation && isExplaining && (
                   <div className="mt-3.5 md:pl-[246px]">

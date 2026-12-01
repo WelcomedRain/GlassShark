@@ -7,36 +7,47 @@ import {
   Search,
   ShieldBan,
   ShieldCheck,
+  Sparkles,
   X,
 } from 'lucide-react';
+import type { AiAnalystConfig } from '../types/desktop';
 import { NetworkApp, ThreatIntervention } from '../types/network';
 import { ThemeTokens } from '../types/theme';
+import { buildSanitizedPopupPayload } from '../utils/aiAnalyst';
 import { formatTime } from '../utils/format';
 import { explainAppThreat } from '../utils/threatExplainer';
+import { AiEvaluationCard } from './AiEvaluationCard';
 import { ThreatExplanationPanel } from './ThreatExplanationPanel';
 
 interface ThreatInterventionPopupProps {
   popups: ThreatIntervention[];
   apps: NetworkApp[];
   tokens: ThemeTokens;
+  aiConfig?: AiAnalystConfig | null;
   onKeepBlocked: (popupId: string, alertId: string) => void;
   onAllowOverride: (popupId: string, appId: string, alertId: string) => void;
   onBlockAnomaly: (popupId: string, appId: string, alertId: string) => void;
   onDismiss: (popupId: string) => void;
   onInspectApp: (appId: string) => void;
+  onOpenAiSettings?: () => void;
+  onOpenAlerts?: () => void;
 }
 
 export const ThreatInterventionPopup: React.FC<ThreatInterventionPopupProps> = ({
   popups,
   apps,
   tokens,
+  aiConfig = null,
   onKeepBlocked,
   onAllowOverride,
   onBlockAnomaly,
   onDismiss,
   onInspectApp,
+  onOpenAiSettings,
+  onOpenAlerts,
 }) => {
   const [showAssessment, setShowAssessment] = useState(false);
+  const [showAiEval, setShowAiEval] = useState(false);
 
   if (popups.length === 0) return null;
 
@@ -194,22 +205,52 @@ export const ThreatInterventionPopup: React.FC<ThreatInterventionPopupProps> = (
             )}
           </div>
         )}
+
+        {/* Compact AI Second Opinion inside Popup */}
+        {showAiEval && (
+          <div className="max-h-56 overflow-y-auto">
+            <AiEvaluationCard
+              alertType={active.alertType}
+              payload={buildSanitizedPopupPayload(active, linkedApp, aiConfig)}
+              compact
+              onOpenAiSettings={onOpenAiSettings}
+              onContinueInAlerts={
+                onOpenAlerts
+                  ? () => {
+                      setShowAiEval(false);
+                      onOpenAlerts();
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        )}
       </div>
 
       {/* Direct Action Footer */}
       <div
         className={`flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 ${tokens.border}`}
       >
-        <button
-          type="button"
-          onClick={() => {
-            onInspectApp(active.appId);
-          }}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 whitespace-nowrap"
-        >
-          <Search className="h-3.5 w-3.5" />
-          Inspect Process
-        </button>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setShowAiEval((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-500/20 dark:text-sky-300 whitespace-nowrap transition-colors"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            {showAiEval ? 'Hide AI' : 'Evaluate with AI'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onInspectApp(active.appId);
+            }}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-sky-600 dark:text-slate-300 dark:hover:text-sky-400 whitespace-nowrap"
+          >
+            <Search className="h-3.5 w-3.5" />
+            Inspect
+          </button>
+        </div>
 
         <div className="flex items-center gap-2">
           {isAutoBlocked ? (

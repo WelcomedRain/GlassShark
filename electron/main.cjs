@@ -7,6 +7,7 @@ const bridge = require('./windowsBridge.cjs');
 const speedTest = require('./speedTest.cjs');
 const { createUpdater } = require('./updater.cjs');
 const { createEeroClient } = require('./eeroClient.cjs');
+const { createAiAnalyst } = require('./aiAnalyst.cjs');
 
 const IS_DEV = Boolean(process.env.GLASSSHARK_DEV_URL);
 const DEV_URL = process.env.GLASSSHARK_DEV_URL || 'http://127.0.0.1:3000';
@@ -28,6 +29,7 @@ let isQuitting = false;
 let shownTrayBalloon = false;
 let updater = null;
 let eeroClient = null;
+let aiAnalyst = null;
 let currentViewMode = 'expanded';
 let isApplyingBounds = false;
 let modeBoundsStore = null;
@@ -744,6 +746,26 @@ function registerIpcHandlers() {
     if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
     return eeroClient.disconnect();
   });
+
+  ipcMain.handle('glassshark:ai-get-config', async (event) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    return aiAnalyst.getConfig();
+  });
+
+  ipcMain.handle('glassshark:ai-save-config', async (event, patch) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    return aiAnalyst.saveConfig(patch && typeof patch === 'object' ? patch : {});
+  });
+
+  ipcMain.handle('glassshark:ai-test-connection', async (event, override) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    return aiAnalyst.testConnection(override && typeof override === 'object' ? override : {});
+  });
+
+  ipcMain.handle('glassshark:ai-evaluate', async (event, request) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    return aiAnalyst.evaluateAlert(request && typeof request === 'object' ? request : {});
+  });
 }
 
 async function triggerUpdateInstallAndExit(payload) {
@@ -868,6 +890,7 @@ if (!gotLock) {
       checkIsAdmin: () => bridge.checkAdminPrivileges(),
     });
     eeroClient = createEeroClient({ app, safeStorage });
+    aiAnalyst = createAiAnalyst({ app, safeStorage });
     registerIpcHandlers();
     createTray();
     createMainWindow();

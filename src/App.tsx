@@ -26,6 +26,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { AboutModal, RouterSyncProvider } from './components/AboutModal';
+import { AiSettingsModal } from './components/AiSettingsModal';
 import { AlertsView } from './components/AlertsView';
 import { AppInspectorDrawer } from './components/AppInspectorDrawer';
 import { CompactTrafficBar } from './components/CompactTrafficBar';
@@ -47,6 +48,7 @@ import { useHardwareMonitor } from './engine/useHardwareMonitor';
 import { useNetworkMonitor } from './engine/useNetworkMonitor';
 import { usePersistentState } from './hooks/usePersistentState';
 import { ActiveTab } from './types/network';
+import type { AiAnalystConfig } from './types/desktop';
 import {
   DESIGN_LAYOUTS,
   DESIGN_THEMES,
@@ -93,9 +95,9 @@ export default function App() {
       if (saved === 'obsidian' || saved === 'arctic' || saved === 'midnight') {
         return saved;
       }
-      return 'obsidian';
+      return 'arctic';
     } catch {
-      return 'obsidian';
+      return 'arctic';
     }
   });
   const [viewDensity, setViewDensity] = usePersistentState<ViewDensityMode>(
@@ -114,13 +116,24 @@ export default function App() {
   const [designModalOpen, setDesignModalOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [aboutModalOpen, setAboutModalOpen] = useState(false);
+  const [aiSettingsModalOpen, setAiSettingsModalOpen] = useState(false);
+  const [aiConfig, setAiConfig] = useState<AiAnalystConfig | null>(null);
   const [routerSyncModalOpen, setRouterSyncModalOpen] = useState(false);
   const [routerProvider, setRouterProvider] = usePersistentState<RouterSyncProvider>(
     'glassshark_router_provider_v1',
     'none'
   );
   const autoSelectedEeroRef = useRef(false);
-  const [currentAppVersion, setCurrentAppVersion] = useState('1.0.12');
+  const [currentAppVersion, setCurrentAppVersion] = useState('1.0.13');
+
+  useEffect(() => {
+    const api = typeof window !== 'undefined' ? window.glasssharkDesktop : undefined;
+    if (!api?.isDesktop || typeof api.aiGetConfig !== 'function') return;
+    api
+      .aiGetConfig()
+      .then((cfg) => setAiConfig(cfg))
+      .catch(() => {});
+  }, []);
   const [updateBadgeVersion, setUpdateBadgeVersion] = useState<string | null>(null);
   const [autoInstallingVersion, setAutoInstallingVersion] = useState<string | null>(null);
   const [updaterCheckInterval, setUpdaterCheckInterval] = useState<number>(120);
@@ -1251,6 +1264,8 @@ export default function App() {
           onBlockApp={(appId) => monitor.setAppFirewallState(appId, 'blocked')}
           onAddIpRule={handleAddIpRuleFromAction}
           onInspectApp={(id) => setInspectedAppId(id)}
+          aiConfig={aiConfig}
+          onOpenAiSettings={() => setAiSettingsModalOpen(true)}
         />
       )}
     </>
@@ -1673,10 +1688,17 @@ export default function App() {
         onOpenRouterSync={() => setRouterSyncModalOpen(true)}
       />
 
+      <AiSettingsModal
+        open={aiSettingsModalOpen}
+        onClose={() => setAiSettingsModalOpen(false)}
+        onConfigSaved={(cfg) => setAiConfig(cfg)}
+      />
+
       <ThreatInterventionPopup
         popups={monitor.threatPopups}
         apps={monitor.apps}
         tokens={tokens}
+        aiConfig={aiConfig}
         onKeepBlocked={monitor.confirmThreatBlock}
         onAllowOverride={monitor.overrideAutoBlock}
         onBlockAnomaly={(popupId, appId, alertId) => {
@@ -1685,6 +1707,8 @@ export default function App() {
         }}
         onDismiss={monitor.dismissThreatPopup}
         onInspectApp={(id) => setInspectedAppId(id)}
+        onOpenAiSettings={() => setAiSettingsModalOpen(true)}
+        onOpenAlerts={() => setActiveTab('alerts')}
       />
     </>
   );

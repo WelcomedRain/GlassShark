@@ -117,7 +117,7 @@ export function explainAlert(
       summary:
         'A device that GlassShark has not seen before just obtained an IP address on your local Wi-Fi or Ethernet network.',
       whyFlagged: [
-        `Unknown hardware address joined subnet 192.168.1.0/24 at ${alert.remoteIp ?? 'a new DHCP lease'}.`,
+        `Unknown hardware address joined your local subnet at ${alert.remoteIp ?? 'a new DHCP lease'}.`,
         'Many IoT gadgets (smart plugs, ESP32 boards, IP cameras) join quietly and ship with weak defaults or open management ports.',
       ],
       likelyOrigin:

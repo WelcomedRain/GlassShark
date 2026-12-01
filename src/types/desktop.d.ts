@@ -247,6 +247,60 @@ export interface EeroSyncResult {
   error?: string;
 }
 
+export type AiProviderId = 'gemini' | 'openai' | 'claude' | 'ollama';
+
+export interface AiAnalystConfig {
+  enabled: boolean;
+  provider: AiProviderId;
+  model: string;
+  ollamaUrl: string;
+  redactSensitive: boolean;
+  macOuiOnly: boolean;
+  hasApiKey: boolean;
+  encryptionAvailable: boolean;
+}
+
+export interface AiAnalystConfigPatch {
+  enabled?: boolean;
+  provider?: AiProviderId;
+  model?: string;
+  ollamaUrl?: string;
+  redactSensitive?: boolean;
+  macOuiOnly?: boolean;
+  apiKey?: string;
+  clearApiKey?: boolean;
+}
+
+export interface AiTestConnectionResult {
+  ok: boolean;
+  provider?: AiProviderId;
+  model?: string;
+  latencyMs?: number;
+  message?: string;
+  error?: string;
+}
+
+export interface AiEvaluationMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface AiEvaluationResult {
+  ok: boolean;
+  needsSetup?: boolean;
+  verdict?: 'likely-benign' | 'needs-investigation' | 'high-risk';
+  confidence?: 'Low' | 'Medium' | 'High';
+  summary?: string;
+  redFlags?: string[];
+  benignSignals?: string[];
+  recommendedSteps?: string[];
+  replyText?: string;
+  provider?: AiProviderId;
+  model?: string;
+  latencyMs?: number;
+  error?: string;
+}
+
 export interface GlassSharkDesktopApi {
   isDesktop: boolean;
   isWindows: boolean;
@@ -298,6 +352,14 @@ export interface GlassSharkDesktopApi {
   eeroVerifyLogin: (code: string) => Promise<EeroSyncResult>;
   eeroSyncDevices: () => Promise<EeroSyncResult>;
   eeroDisconnect: () => Promise<{ ok: boolean; status?: EeroStatus }>;
+  aiGetConfig: () => Promise<AiAnalystConfig>;
+  aiSaveConfig: (patch: AiAnalystConfigPatch) => Promise<AiAnalystConfig>;
+  aiTestConnection: (override?: AiAnalystConfigPatch) => Promise<AiTestConnectionResult>;
+  aiEvaluateAlert: (request: {
+    payload: Record<string, unknown>;
+    followUpQuestion?: string;
+    priorMessages?: AiEvaluationMessage[];
+  }) => Promise<AiEvaluationResult>;
 }
 
 declare global {
