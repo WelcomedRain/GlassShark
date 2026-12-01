@@ -1,0 +1,109 @@
+<div align="center">
+
+# GlassShark
+
+**Real-time Windows 11 network traffic monitor, per-application bandwidth visualizer, LAN topology mapper, host firewall, and privacy-first AI threat analyst.**
+
+[![Latest Release](https://img.shields.io/github/v/release/WelcomedRain/GlassShark?style=flat-square&color=0ea5e9)](https://github.com/WelcomedRain/GlassShark/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg?style=flat-square)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2011%20(x64)-334155.svg?style=flat-square)](https://github.com/WelcomedRain/GlassShark/releases/latest)
+
+[Download Latest Release](https://github.com/WelcomedRain/GlassShark/releases/latest) · [Windows Install Guide](WINDOWS_INSTALL.md) · [Report a Bug](https://github.com/WelcomedRain/GlassShark/issues) · [Security Policy](SECURITY.md)
+
+</div>
+
+---
+
+![GlassShark Real-Time Traffic Monitor](docs/screenshots/graph.png)
+
+## Why GlassShark?
+
+Modern Windows systems constantly open dozens of background connections—updaters, cloud sync services, browsers, telemetry agents, and smart-home LAN devices. **GlassShark** gives you clean, instant visibility into what your PC and local network are talking to, with one-click Windows Firewall control and zero cloud telemetry.
+
+---
+
+## Key Features
+
+### Live Traffic Graph & Per-App Bandwidth
+* Smooth, continuous real-time inbound/outbound throughput ribbons (`5m`, `15m`, `1h`, `24h`) with per-application stacked breakdown.
+* Inline security alert markers plotted directly on the traffic timeline so you can correlate traffic spikes with suspicious events.
+* Filter active processes, inspect remote hosts/ports/countries, and block or trust any executable in one click.
+
+### Hybrid Local Network Topology & Optional eero Mesh Sync
+![GlassShark Local Network Topology](docs/screenshots/topology.png)
+* Visualizes your gateway, mesh nodes, and connected Ethernet/Wi-Fi devices with clean hub-to-device paths and live throughput indicators.
+* **Optional eero Mesh integration:** Sync your eero gateway and mesh nodes (credentials encrypted locally with Windows DPAPI) to see exactly which node and Wi-Fi band each device connects through.
+* Built-in LAN & subnet scanner with custom device naming, trust posture, and quick isolation.
+
+### Sequential Single-Stream → Multi-Stream Speed Test
+![GlassShark Internet Speed Test](docs/screenshots/speed-test.png)
+* One-click **Start Test** runs **Ping → Single-Stream (1 connection) → Multi-Stream (parallel saturation)** automatically via Cloudflare Global Edge.
+* Docks your Single-Stream result cleanly into the upper-left corner while Multi-Stream completes on the main dial—revealing per-connection throttling, bufferbloat grade, and a full-width **Throughput Stability Curve**.
+* Persistent Speed Test History with visual run comparison and CSV export.
+
+### Privacy-First AI Threat Analyst (Optional, Bring Your Own Key or 100% Offline)
+![GlassShark Security Alerts with AI Threat Analyst](docs/screenshots/alerts-ai.png)
+* Off by default—nothing is ever sent automatically or in the background.
+* Supports **Google Gemini**, **OpenAI**, **Anthropic Claude**, and **Local Ollama** (100% offline on your PC).
+* Click **Evaluate with AI** on any Traffic Warning, New LAN Device alert, or live Threat Popup to get a plain-English verdict, red-flag breakdown, recommended next steps, and inline follow-up questions.
+* **Built-in privacy guardrails:** Redacts your public IP, Windows username paths, and device MAC suffixes (sending only the 3-byte hardware vendor OUI like `EC:30:DD`), never sends packet payloads, and lets you inspect the exact redacted JSON before trusting any output.
+
+### Visual Bandwidth Usage & Host Firewall
+![GlassShark Usage Breakdown](docs/screenshots/usage.png)
+* Interactive donut + table breakdown across **Applications**, **Connection Types**, **Traffic Types**, **Remote Hosts**, **Categories**, and **Countries**, with CSV export.
+* Real **Windows Defender Firewall** integration (block/unblock executables, custom IP/port rules, Ask-to-Connect mode, and one-click Pause Internet lockdown).
+* Three adaptive themes (**Arctic Glass**, **Obsidian**, **Midnight**) and **Expanded / Focus / Compact** desktop window modes with system tray minimization and built-in GitHub auto-updater.
+
+---
+
+## Download & Install (Windows 11)
+
+1. Go to the **[Latest Release](https://github.com/WelcomedRain/GlassShark/releases/latest)** page.
+2. Download either:
+   * **`GlassShark-Setup-*.exe`** (standard Windows installer), or
+   * **`GlassShark-*-win-x64.zip`** (portable bundle—extract and run `GlassShark.exe`).
+3. Verify checksums against `SHA256SUMS.txt` if desired.
+
+> **Windows SmartScreen Note:** Because GlassShark is a free, community open-source app without a paid EV code-signing certificate, Windows SmartScreen may show a *"Windows protected your PC"* prompt on first launch. Click **More info → Run anyway** (or build directly from source below). See [WINDOWS_INSTALL.md](WINDOWS_INSTALL.md) for full details.
+
+---
+
+## Building from Source
+
+### Prerequisites
+* **Node.js 22+**
+* **Windows 11** (for Electron desktop & Windows Firewall integration; the UI also runs in browser demo mode on any OS)
+
+### Run Locally
+```bash
+git clone https://github.com/WelcomedRain/GlassShark.git
+cd GlassShark
+npm install --legacy-peer-deps
+npm run dev
+```
+Open `http://localhost:3000` for browser demo mode, or launch the full Electron desktop app:
+```bash
+npm run build:electron
+npm run electron:start
+```
+
+### Build Windows Installer
+```bash
+npm run dist:win
+```
+
+---
+
+## Privacy & Security
+
+* **100% local telemetry:** GlassShark runs locally on your machine and has no telemetry backend.
+* **Encrypted local storage:** Optional eero sync tokens and AI API keys are encrypted at rest with Windows DPAPI (`Electron safeStorage`).
+* See [SECURITY.md](SECURITY.md) for vulnerability reporting and security architecture details.
+
+---
+
+## Contributing & License
+
+Contributions, bug reports, and ideas are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md) to get started.
+
+GlassShark is released under the **[MIT License](LICENSE)**.
