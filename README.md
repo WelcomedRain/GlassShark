@@ -93,6 +93,10 @@ Modern Windows systems constantly open dozens of background connections—update
 >
 > You can also inspect every line of code and build the installer yourself from source below. See [WINDOWS_INSTALL.md](WINDOWS_INSTALL.md) for full details.
 
+| Step 1 — Click **More info** | Step 2 — Click **Run anyway** |
+| :---: | :---: |
+| <img src="docs/screenshots/smartscreen-more-info.png" alt="Click More info on Windows SmartScreen" width="380" /> | <img src="docs/screenshots/smartscreen-run-anyway.png" alt="Click Run anyway on Windows SmartScreen" width="380" /> |
+
 ---
 
 ## Building from Source
