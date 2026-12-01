@@ -51,8 +51,20 @@ Modern Windows systems constantly open dozens of background connections—update
 ### Visual Bandwidth Usage & Host Firewall
 ![GlassShark Usage Breakdown](docs/screenshots/usage.png)
 * Interactive donut + table breakdown across **Applications**, **Connection Types**, **Traffic Types**, **Remote Hosts**, **Categories**, and **Countries**, with CSV export.
-* Real **Windows Defender Firewall** integration (block/unblock executables, custom IP/port rules, Ask-to-Connect mode, and one-click Pause Internet lockdown).
-* Three adaptive themes (**Arctic Glass**, **Obsidian**, **Midnight**) and **Expanded / Focus / Compact** desktop window modes with system tray minimization and built-in GitHub auto-updater.
+* Real **Windows Defender Firewall** integration (block/unblock executables, custom IP/port/domain rules, Ask-to-Connect mode, and one-click **Pause Internet** lockdown).
+
+### World Connection Map, Live Packet/DNS Inspector & Hardware Monitor
+* **World Connection Map (`Map`):** Interactive geographic map plotting active outbound/inbound endpoints by country and ASN so you can spot unexpected overseas traffic at a glance and block suspicious regions or hosts.
+* **Live Stream & DNS Inspector (`Inspect`):** Real-time socket stream viewer and DNS query log showing protocols (HTTPS, TLS, QUIC/UDP, DNS, SSH), ports, encryption status, and per-process remote host activity.
+* **Hardware Resources (`Hardware`):** Live CPU utilization/clock speed, memory pressure, and active network interface telemetry (link speed, adapter stats) right alongside your network activity.
+
+### Adaptive Desktop Window Modes & Layouts
+* **Three Density Modes (`Expanded`, `Focus`, `Compact`):**
+  * **Expanded:** Full multi-panel workstation dashboard.
+  * **Focus:** Streamlined compact monitor for keeping an eye on live throughput and threats while working in other apps.
+  * **Compact:** Minimal floating traffic bar for at-a-glance In/Out speed and alert badges.
+* **Smart Per-Mode Window Memory & Dynamic Scaling:** GlassShark remembers your exact window size and screen position separately for **Expanded** and **Focus** modes, snaps cleanly above the Windows 11 taskbar, dynamically scales charts and layouts as you resize, and minimizes quietly to the Windows system tray.
+* **Themes & Navigation Layouts:** Switch between **Arctic Glass** (default light), **Obsidian**, and **Midnight** themes across **Horizontal Glass**, **Command Rail**, and **Instrument** layouts—with built-in GitHub release update checks.
 
 ---
 
