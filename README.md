@@ -84,7 +84,14 @@ Modern Windows systems constantly open dozens of background connections—update
    * **`GlassShark-*-win-x64.zip`** (portable bundle—extract and run `GlassShark.exe`).
 3. Verify checksums against `SHA256SUMS.txt` if desired.
 
-> **Windows SmartScreen Note:** Because GlassShark is a free, community open-source app without a paid EV code-signing certificate, Windows SmartScreen may show a *"Windows protected your PC"* prompt on first launch. Click **More info → Run anyway** (or build directly from source below). See [WINDOWS_INSTALL.md](WINDOWS_INSTALL.md) for full details.
+> [!NOTE]
+> **Windows SmartScreen Warning on Install (Expected for Open-Source Apps)**
+> Because GlassShark is a free, community open-source app and is not signed with a paid Microsoft EV code-signing certificate, Windows will display a **"Windows protected your PC"** (SmartScreen) warning when you run the installer for the first time:
+> 1. Click **More info** on the blue Windows SmartScreen dialog.
+> 2. Click **Run anyway** to continue the installation.
+> 3. *(Optional)* If your browser flags the `.exe` download as unrecognized, choose **Keep** (or download the portable `.zip` and verify its hash against `SHA256SUMS.txt`).
+>
+> You can also inspect every line of code and build the installer yourself from source below. See [WINDOWS_INSTALL.md](WINDOWS_INSTALL.md) for full details.
 
 ---
 
