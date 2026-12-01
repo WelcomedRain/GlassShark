@@ -53,12 +53,20 @@ Modern Windows systems constantly open dozens of background connections—update
 * Interactive donut + table breakdown across **Applications**, **Connection Types**, **Traffic Types**, **Remote Hosts**, **Categories**, and **Countries**, with CSV export.
 * Real **Windows Defender Firewall** integration (block/unblock executables, custom IP/port/domain rules, Ask-to-Connect mode, and one-click **Pause Internet** lockdown).
 
-### World Connection Map, Live Packet/DNS Inspector & Hardware Monitor
-* **World Connection Map (`Map`):** Interactive geographic map plotting active outbound/inbound endpoints by country and ASN so you can spot unexpected overseas traffic at a glance and block suspicious regions or hosts.
-* **Live Stream & DNS Inspector (`Inspect`):** Real-time socket stream viewer and DNS query log showing protocols (HTTPS, TLS, QUIC/UDP, DNS, SSH), ports, encryption status, and per-process remote host activity.
-* **Hardware Resources (`Hardware`):** Live CPU utilization/clock speed, memory pressure, and active network interface telemetry (link speed, adapter stats) right alongside your network activity.
+### World Connection Map
+![GlassShark World Connection Map](docs/screenshots/world-map.png)
+* Interactive geographic map plotting active outbound and inbound endpoints by country and ASN, with instant flagging and one-click host, app, or IP blocking.
+
+### Live Stream & DNS Inspector
+![GlassShark Live Packet Stream and Protocol Dissector](docs/screenshots/inspect.png)
+* Real-time packet stream, protocol dissector, and DNS query log showing protocols (HTTPS, TLS, WebRTC, DNS, SSH, raw TCP), ports, encryption status, and filterable display expressions.
+
+### Hardware Resources
+![GlassShark Hardware Resources Monitor](docs/screenshots/hardware.png)
+* Live CPU utilization and per-core breakdown, memory pressure, GPU/VRAM, NVMe storage I/O, and network adapter telemetry—plus per-process resource and network correlation.
 
 ### Adaptive Desktop Window Modes & Layouts
+![GlassShark Focus Mode](docs/screenshots/focus-mode.png)
 * **Three Density Modes (`Expanded`, `Focus`, `Compact`):**
   * **Expanded:** Full multi-panel workstation dashboard.
   * **Focus:** Streamlined compact monitor for keeping an eye on live throughput and threats while working in other apps.
