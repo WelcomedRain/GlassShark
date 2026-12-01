@@ -180,19 +180,23 @@ function persistDeviceMeta(meta: Record<string, PersistedDeviceMeta>): void {
   }
 }
 
-function loadPersistedAlerts(retentionDays: AlertRetentionDays): SecurityAlert[] {
+function loadPersistedAlerts(
+  retentionDays: AlertRetentionDays,
+  isWindowsDesktop: boolean
+): SecurityAlert[] {
   try {
     const raw = localStorage.getItem(ALERTS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as SecurityAlert[];
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed)) {
         return deduplicateRoutineAlerts(pruneAlertsByRetention(parsed, retentionDays));
       }
     }
   } catch {
     // ignore corrupted storage
   }
-  return pruneAlertsByRetention(createInitialAlerts(), retentionDays);
+  // Never seed demo alerts on the real Windows desktop app; start empty on first launch only
+  return isWindowsDesktop ? [] : pruneAlertsByRetention(createInitialAlerts(), retentionDays);
 }
 
 function loadPersistedSnooze(): number | null {
@@ -817,7 +821,7 @@ export function useNetworkMonitor() {
   });
 
   const [alerts, setAlerts] = useState<SecurityAlert[]>(() =>
-    isWindowsDesktop ? [] : loadPersistedAlerts(alertRetentionDays)
+    loadPersistedAlerts(alertRetentionDays, isWindowsDesktop)
   );
   const [devices, setDevices] = useState<NetworkDevice[]>(() => {
     if (isWindowsDesktop) return [];
