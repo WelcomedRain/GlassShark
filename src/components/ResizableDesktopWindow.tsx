@@ -229,6 +229,15 @@ export const ResizableDesktopWindow: React.FC<ResizableDesktopWindowProps> = ({
   if (isNativeElectron) {
     return (
       <div className={`h-screen w-full flex flex-col overflow-hidden ${tokens.pageBg}`}>
+        <div
+          className="flex h-8 shrink-0 items-center gap-2 border-b border-slate-600/60 bg-[#334155] px-3 text-slate-100 select-none"
+          style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
+        >
+          <span className="h-2 w-2 shrink-0 rounded-full bg-sky-400" />
+          <span className="truncate pr-36 text-[11px] font-medium tracking-tight text-slate-100/95">
+            GlassShark — Network Monitor &amp; Firewall
+          </span>
+        </div>
         {children}
       </div>
     );

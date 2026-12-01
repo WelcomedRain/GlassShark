@@ -7,7 +7,7 @@ export type SpeedTestPhase =
   | 'complete'
   | 'error';
 
-export type SpeedTestMode = 'multi' | 'single';
+export type SpeedTestMode = 'multi' | 'single' | 'combined';
 
 export interface SpeedTestMeta {
   clientIp: string;
@@ -24,6 +24,16 @@ export interface SpeedTestSample {
   tSec: number;
   mbps: number;
   phase: 'download' | 'upload';
+  stage?: 'single' | 'multi';
+}
+
+export interface SingleStreamSummary {
+  downloadMbps: number;
+  downloadPeakMbps: number;
+  uploadMbps: number;
+  uploadPeakMbps: number;
+  pingMs?: number;
+  jitterMs?: number;
 }
 
 export interface SpeedTestProgress {
@@ -64,6 +74,7 @@ export interface SpeedTestRecord {
   loadedUploadPingMs: number;
   downloadSamples: SpeedTestSample[];
   uploadSamples: SpeedTestSample[];
+  singleStream?: SingleStreamSummary;
 }
 
 export interface SpeedTestRunResult extends Partial<SpeedTestRecord> {

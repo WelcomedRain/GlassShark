@@ -120,7 +120,7 @@ export default function App() {
     'none'
   );
   const autoSelectedEeroRef = useRef(false);
-  const [currentAppVersion, setCurrentAppVersion] = useState('1.0.11');
+  const [currentAppVersion, setCurrentAppVersion] = useState('1.0.12');
   const [updateBadgeVersion, setUpdateBadgeVersion] = useState<string | null>(null);
   const [autoInstallingVersion, setAutoInstallingVersion] = useState<string | null>(null);
   const [updaterCheckInterval, setUpdaterCheckInterval] = useState<number>(120);

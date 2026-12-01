@@ -462,6 +462,12 @@ function createMainWindow() {
     title: 'GlassShark — Network Monitor & Firewall',
     icon: windowIcon && !windowIcon.isEmpty() ? windowIcon : undefined,
     backgroundColor: '#0B1120',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#334155',
+      symbolColor: '#F1F5F9',
+      height: 32,
+    },
     autoHideMenuBar: true,
     show: false,
     webPreferences: {

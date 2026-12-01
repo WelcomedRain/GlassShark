@@ -10,11 +10,11 @@ import {
   EyeOff,
   Film,
   Gamepad2,
-  GitCommitHorizontal,
   Globe,
   HardDriveDownload,
   History,
   Layers,
+  Monitor,
   Play,
   RotateCcw,
   Server,
@@ -30,8 +30,8 @@ import {
   formatTransferDuration,
   maskIpAddress,
   runBrowserSpeedTest,
+  SingleStreamSummary,
   SpeedTestMeta,
-  SpeedTestMode,
   SpeedTestPhase,
   SpeedTestProgress,
   SpeedTestRecord,
@@ -49,7 +49,8 @@ interface SpeedTestViewProps {
 const HISTORY_STORAGE_KEY = 'glassshark_speedtest_history_v1';
 const MAX_HISTORY_ITEMS = 40;
 
-// Non-linear scale anchors across the 270-degree dial (-135deg to +135deg)
+// Non-linear scale anchors across the 240-degree dial (-120deg to +120deg)
+// 240deg opens the bottom cleanly so the large digital readout never clips onto the arc tips.
 const GAUGE_TICKS = [
   { mbps: 0, label: '0' },
   { mbps: 10, label: '10' },
@@ -62,9 +63,9 @@ const GAUGE_TICKS = [
   { mbps: 2500, label: '2.5G' },
 ];
 
-const START_ANGLE = -135;
-const END_ANGLE = 135;
-const SWEEP_ANGLE = END_ANGLE - START_ANGLE; // 270 deg
+const START_ANGLE = -120;
+const END_ANGLE = 120;
+const SWEEP_ANGLE = END_ANGLE - START_ANGLE; // 240 deg
 
 function mbpsToFraction(mbps: number): number {
   if (!Number.isFinite(mbps) || mbps <= 0) return 0;
@@ -148,7 +149,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
 }) => {
   const [history, setHistory] = useState<SpeedTestRecord[]>(() => loadHistory());
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
-  const [testMode, setTestMode] = useState<SpeedTestMode>('multi');
+  const [activeStage, setActiveStage] = useState<'single' | 'multi'>('single');
   const [phase, setPhase] = useState<SpeedTestPhase>('idle');
   const [progressPct, setProgressPct] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -165,6 +166,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
   const [liveUploadPeak, setLiveUploadPeak] = useState<number | null>(null);
   const [liveLoadedDownMs, setLiveLoadedDownMs] = useState<number | null>(null);
   const [liveLoadedUpMs, setLiveLoadedUpMs] = useState<number | null>(null);
+  const [liveSingleResult, setLiveSingleResult] = useState<SingleStreamSummary | null>(null);
   const [liveDownSamples, setLiveDownSamples] = useState<SpeedTestSample[]>([]);
   const [liveUpSamples, setLiveUpSamples] = useState<SpeedTestSample[]>([]);
 
@@ -173,6 +175,25 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
   const targetMbpsRef = useRef(0);
   const displayMbpsRef = useRef(0);
   const browserAbortRef = useRef<AbortController | null>(null);
+  const runCancelledRef = useRef(false);
+  const activeStageRef = useRef<'single' | 'multi'>('single');
+
+  // Responsive full-width container measurement for Throughput Stability Curve
+  const curveContainerRef = useRef<HTMLDivElement | null>(null);
+  const [curveWidth, setCurveWidth] = useState(640);
+
+  useEffect(() => {
+    const el = curveContainerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      const next = Math.max(260, Math.floor(el.clientWidth - 16));
+      setCurveWidth((prev) => (Math.abs(prev - next) >= 2 ? next : prev));
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const isRunning =
     phase === 'connecting' || phase === 'ping' || phase === 'download' || phase === 'upload';
@@ -195,7 +216,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     return conn;
   }, [localPcDevice]);
 
-  // Which completed record is currently being viewed (only when a run just finished or user clicks history)
+  // Which completed record is currently being viewed
   const inspectedRecord = useMemo<SpeedTestRecord | null>(() => {
     if (isRunning || !selectedRecordId) return null;
     return history.find((r) => r.id === selectedRecordId) ?? null;
@@ -243,23 +264,49 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
   }, []);
 
   const applyProgress = useCallback((p: SpeedTestProgress) => {
+    if (runCancelledRef.current) return;
+    const stage = activeStageRef.current;
+
+    // Ignore intermediate 'complete' event from Stage 1 so the UI transitions seamlessly into Stage 2
+    if (stage === 'single' && p.phase === 'complete') {
+      return;
+    }
+
+    // During Stage 2 (Multi-Stream), keep the phase clean while re-connecting/pinging
+    if (stage === 'multi' && (p.phase === 'connecting' || p.phase === 'ping')) {
+      setPhase('download');
+      setProgressPct((prev) => Math.max(prev, 50));
+      return;
+    }
+
     setPhase(p.phase);
-    if (typeof p.progressPct === 'number') setProgressPct(p.progressPct);
+
+    if (typeof p.progressPct === 'number') {
+      const mappedPct =
+        stage === 'single'
+          ? Math.min(48, Math.round(p.progressPct * 0.48))
+          : Math.min(99, Math.round(50 + p.progressPct * 0.49));
+      setProgressPct(mappedPct);
+    }
+
     if (typeof p.liveMbps === 'number') setLiveMbps(p.liveMbps);
     if (p.meta) setLiveMeta(p.meta);
-    if (typeof p.pingMs === 'number') setLivePingMs(p.pingMs);
-    if (typeof p.jitterMs === 'number') setLiveJitterMs(p.jitterMs);
+    if (stage === 'single' && typeof p.pingMs === 'number') setLivePingMs(p.pingMs);
+    if (stage === 'single' && typeof p.jitterMs === 'number') setLiveJitterMs(p.jitterMs);
+
     if (typeof p.downloadMbps === 'number') setLiveDownloadMbps(p.downloadMbps);
     if (typeof p.downloadPeakMbps === 'number') setLiveDownloadPeak(p.downloadPeakMbps);
     if (typeof p.uploadMbps === 'number') setLiveUploadMbps(p.uploadMbps);
     if (typeof p.uploadPeakMbps === 'number') setLiveUploadPeak(p.uploadPeakMbps);
     if (typeof p.loadedDownloadPingMs === 'number') setLiveLoadedDownMs(p.loadedDownloadPingMs);
     if (typeof p.loadedUploadPingMs === 'number') setLiveLoadedUpMs(p.loadedUploadPingMs);
+
     if (p.sample) {
+      const taggedSample: SpeedTestSample = { ...p.sample, stage };
       if (p.sample.phase === 'download') {
-        setLiveDownSamples((prev) => [...prev.slice(-90), p.sample!]);
+        setLiveDownSamples((prev) => [...prev.slice(-140), taggedSample]);
       } else {
-        setLiveUpSamples((prev) => [...prev.slice(-90), p.sample!]);
+        setLiveUpSamples((prev) => [...prev.slice(-140), taggedSample]);
       }
     }
   }, []);
@@ -276,6 +323,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
   // Cancel any in-flight test if user navigates away
   useEffect(() => {
     return () => {
+      runCancelledRef.current = true;
       if (browserAbortRef.current) {
         browserAbortRef.current.abort();
       }
@@ -283,10 +331,23 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     };
   }, []);
 
-  const handleStartTest = async (modeOverride?: SpeedTestMode) => {
+  const runStageEngine = async (stageMode: 'single' | 'multi') => {
+    const api = window.glasssharkDesktop;
+    if (api?.isDesktop && typeof api.runSpeedTest === 'function') {
+      return api.runSpeedTest(stageMode);
+    }
+    const controller = new AbortController();
+    browserAbortRef.current = controller;
+    const res = await runBrowserSpeedTest(controller.signal, applyProgress, stageMode);
+    browserAbortRef.current = null;
+    return res;
+  };
+
+  const handleStartTest = async () => {
     if (isRunning) return;
-    const modeToRun: SpeedTestMode = modeOverride ?? testMode;
-    setTestMode(modeToRun);
+    runCancelledRef.current = false;
+    activeStageRef.current = 'single';
+    setActiveStage('single');
     setErrorMessage(null);
     setSelectedRecordId(null);
     setPhase('connecting');
@@ -300,26 +361,79 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     setLiveUploadPeak(null);
     setLiveLoadedDownMs(null);
     setLiveLoadedUpMs(null);
+    setLiveSingleResult(null);
     setLiveDownSamples([]);
     setLiveUpSamples([]);
 
-    const api = window.glasssharkDesktop;
-    let res;
-    if (api?.isDesktop && typeof api.runSpeedTest === 'function') {
-      res = await api.runSpeedTest(modeToRun);
-    } else {
-      const controller = new AbortController();
-      browserAbortRef.current = controller;
-      res = await runBrowserSpeedTest(controller.signal, applyProgress, modeToRun);
-      browserAbortRef.current = null;
+    // STAGE 1: Single-Stream (1 down / 1 up)
+    const singleRes = await runStageEngine('single');
+
+    if (runCancelledRef.current || singleRes.cancelled) {
+      setPhase('idle');
+      setProgressPct(0);
+      return;
     }
 
-    if (res.ok && typeof res.downloadMbps === 'number' && typeof res.uploadMbps === 'number') {
+    if (!singleRes.ok || typeof singleRes.downloadMbps !== 'number' || typeof singleRes.uploadMbps !== 'number') {
+      setPhase('error');
+      setErrorMessage(
+        singleRes.error || 'Unable to complete the single-stream stage. Please verify your internet connection.'
+      );
+      return;
+    }
+
+    // Dock Single-Stream results smoothly into the upper-left corner
+    const singleSummary: SingleStreamSummary = {
+      downloadMbps: singleRes.downloadMbps,
+      downloadPeakMbps: singleRes.downloadPeakMbps ?? singleRes.downloadMbps,
+      uploadMbps: singleRes.uploadMbps,
+      uploadPeakMbps: singleRes.uploadPeakMbps ?? singleRes.uploadMbps,
+      pingMs: singleRes.pingMs,
+      jitterMs: singleRes.jitterMs,
+    };
+    setLiveSingleResult(singleSummary);
+
+    const stage1DownSamples: SpeedTestSample[] = (singleRes.downloadSamples ?? []).map((s) => ({
+      ...s,
+      stage: 'single',
+    }));
+    const stage1UpSamples: SpeedTestSample[] = (singleRes.uploadSamples ?? []).map((s) => ({
+      ...s,
+      stage: 'single',
+    }));
+    setLiveDownSamples(stage1DownSamples);
+    setLiveUpSamples(stage1UpSamples);
+
+    // STAGE 2: Multi-Stream (8 down / 6 up on desktop, 6/4 on browser)
+    activeStageRef.current = 'multi';
+    setActiveStage('multi');
+    setPhase('download');
+    setProgressPct(50);
+
+    const multiRes = await runStageEngine('multi');
+
+    if (runCancelledRef.current || multiRes.cancelled) {
+      setPhase('idle');
+      setProgressPct(0);
+      return;
+    }
+
+    if (multiRes.ok && typeof multiRes.downloadMbps === 'number' && typeof multiRes.uploadMbps === 'number') {
+      const stage2DownSamples: SpeedTestSample[] = (multiRes.downloadSamples ?? []).map((s) => ({
+        ...s,
+        stage: 'multi',
+      }));
+      const stage2UpSamples: SpeedTestSample[] = (multiRes.uploadSamples ?? []).map((s) => ({
+        ...s,
+        stage: 'multi',
+      }));
+
       const record: SpeedTestRecord = {
-        id: res.id || `st-${Date.now()}`,
-        timestamp: res.timestamp || Date.now(),
-        mode: res.mode ?? modeToRun,
-        meta: res.meta ||
+        id: multiRes.id || `st-${Date.now()}`,
+        timestamp: multiRes.timestamp || Date.now(),
+        mode: 'combined',
+        meta: multiRes.meta ||
+          singleRes.meta ||
           liveMeta || {
             clientIp: '',
             isp: 'Your ISP',
@@ -331,21 +445,22 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             provider: 'Cloudflare Global Edge',
           },
         localLinkLabel,
-        pingMs: res.pingMs ?? 0,
-        minPingMs: res.minPingMs ?? res.pingMs ?? 0,
-        maxPingMs: res.maxPingMs ?? res.pingMs ?? 0,
-        jitterMs: res.jitterMs ?? 0,
-        packetLossPct: res.packetLossPct ?? 0,
-        downloadMbps: res.downloadMbps,
-        downloadPeakMbps: res.downloadPeakMbps ?? res.downloadMbps,
-        downloadBytes: res.downloadBytes ?? 0,
-        loadedDownloadPingMs: res.loadedDownloadPingMs ?? res.pingMs ?? 0,
-        uploadMbps: res.uploadMbps,
-        uploadPeakMbps: res.uploadPeakMbps ?? res.uploadMbps,
-        uploadBytes: res.uploadBytes ?? 0,
-        loadedUploadPingMs: res.loadedUploadPingMs ?? res.pingMs ?? 0,
-        downloadSamples: res.downloadSamples ?? [],
-        uploadSamples: res.uploadSamples ?? [],
+        pingMs: singleRes.pingMs ?? multiRes.pingMs ?? 0,
+        minPingMs: singleRes.minPingMs ?? multiRes.minPingMs ?? singleRes.pingMs ?? 0,
+        maxPingMs: singleRes.maxPingMs ?? multiRes.maxPingMs ?? singleRes.pingMs ?? 0,
+        jitterMs: singleRes.jitterMs ?? multiRes.jitterMs ?? 0,
+        packetLossPct: singleRes.packetLossPct ?? multiRes.packetLossPct ?? 0,
+        downloadMbps: multiRes.downloadMbps,
+        downloadPeakMbps: multiRes.downloadPeakMbps ?? multiRes.downloadMbps,
+        downloadBytes: (singleRes.downloadBytes ?? 0) + (multiRes.downloadBytes ?? 0),
+        loadedDownloadPingMs: multiRes.loadedDownloadPingMs ?? multiRes.pingMs ?? 0,
+        uploadMbps: multiRes.uploadMbps,
+        uploadPeakMbps: multiRes.uploadPeakMbps ?? multiRes.uploadMbps,
+        uploadBytes: (singleRes.uploadBytes ?? 0) + (multiRes.uploadBytes ?? 0),
+        loadedUploadPingMs: multiRes.loadedUploadPingMs ?? multiRes.pingMs ?? 0,
+        downloadSamples: [...stage1DownSamples, ...stage2DownSamples],
+        uploadSamples: [...stage1UpSamples, ...stage2UpSamples],
+        singleStream: singleSummary,
       };
       setHistory((prev) => {
         const next = [record, ...prev].slice(0, MAX_HISTORY_ITEMS);
@@ -355,18 +470,16 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
       setSelectedRecordId(record.id);
       setPhase('complete');
       setProgressPct(100);
-    } else if (res.cancelled) {
-      setPhase('idle');
-      setProgressPct(0);
     } else {
       setPhase('error');
       setErrorMessage(
-        res.error || 'Unable to complete the speed test. Please verify your internet connection.'
+        multiRes.error || 'Unable to complete the multi-stream stage. Please verify your internet connection.'
       );
     }
   };
 
   const handleCancelTest = async () => {
+    runCancelledRef.current = true;
     if (browserAbortRef.current) {
       browserAbortRef.current.abort();
       browserAbortRef.current = null;
@@ -374,6 +487,16 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     if (window.glasssharkDesktop?.cancelSpeedTest) {
       await window.glasssharkDesktop.cancelSpeedTest().catch(() => {});
     }
+    setPhase('idle');
+    setProgressPct(0);
+    setLiveSingleResult(null);
+  };
+
+  const handleResetMeter = () => {
+    setSelectedRecordId(null);
+    setLiveSingleResult(null);
+    setLiveDownSamples([]);
+    setLiveUpSamples([]);
     setPhase('idle');
     setProgressPct(0);
   };
@@ -407,6 +530,8 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
       'Download Peak Mbps',
       'Upload Mbps',
       'Upload Peak Mbps',
+      'Single-Stream Download Mbps',
+      'Single-Stream Upload Mbps',
       'Idle Ping ms',
       'Jitter ms',
       'Loaded Down Ping ms',
@@ -419,7 +544,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     const rows = history.map((r) =>
       [
         new Date(r.timestamp).toISOString(),
-        r.mode === 'single' ? 'Single-Stream' : 'Multi-Stream',
+        r.mode === 'combined' ? 'Full (Single + Multi)' : r.mode === 'single' ? 'Single-Stream' : 'Multi-Stream',
         r.localLinkLabel || 'Local Network',
         r.meta.isp,
         formatColoName(r.meta.serverColo),
@@ -427,6 +552,8 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
         r.downloadPeakMbps,
         r.uploadMbps,
         r.uploadPeakMbps,
+        r.singleStream ? r.singleStream.downloadMbps : r.mode === 'single' ? r.downloadMbps : '',
+        r.singleStream ? r.singleStream.uploadMbps : r.mode === 'single' ? r.uploadMbps : '',
         r.pingMs,
         r.jitterMs,
         r.loadedDownloadPingMs,
@@ -484,6 +611,13 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     : inspectedRecord?.downloadSamples ?? [];
   const shownUpSamples = isRunning ? liveUpSamples : inspectedRecord?.uploadSamples ?? [];
 
+  // Docked Single-Stream summary (visible once Stage 1 completes, or when inspecting a combined history record)
+  const dockedSingle: SingleStreamSummary | null = isRunning
+    ? liveSingleResult
+    : inspectedRecord?.singleStream ?? null;
+
+  const isIdle = !isRunning && !inspectedRecord && phase !== 'error';
+
   const bufferbloat = useMemo(() => {
     if (shownPing === null) return null;
     return evaluateBufferbloat(
@@ -493,11 +627,11 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     );
   }, [shownPing, shownLoadedDown, shownLoadedUp]);
 
-  // Speedometer geometry
+  // Hero 240-degree speedometer geometry
   const gaugeSize = 320;
   const cx = gaugeSize / 2;
-  const cy = gaugeSize / 2 + 8;
-  const radius = 122;
+  const cy = 148;
+  const radius = 118;
   const gaugeFraction = mbpsToFraction(displayMbps);
   const needleAngle = START_ANGLE + gaugeFraction * SWEEP_ANGLE;
   const uploadMarkerAngle =
@@ -509,44 +643,64 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
   const arcGradientId = isUploadPhase ? 'speedArcUpload' : 'speedArcDownload';
   const formattedCenterSpeed = formatSpeedValue(displayMbps);
 
-  const displayedMode: SpeedTestMode = isRunning
-    ? testMode
-    : inspectedRecord?.mode ?? testMode;
+  const multiStreamSpec = isWindowsDesktop ? '8 down / 6 up' : '6 down / 4 up';
 
-  const multiStreamSpec = isWindowsDesktop
-    ? '8 down / 6 up parallel streams'
-    : '6 down / 4 up parallel streams';
+  // Mode pill text above the stationary Hero Meter
+  const heroModeLabel = isRunning
+    ? phase === 'connecting' || phase === 'ping'
+      ? 'Measuring Latency'
+      : activeStage === 'single'
+        ? phase === 'upload'
+          ? 'Single-Stream · 1 Up'
+          : 'Single-Stream · 1 Down'
+        : phase === 'upload'
+          ? `Multi-Stream · ${isWindowsDesktop ? '6' : '4'} Parallel Up`
+          : `Multi-Stream · ${isWindowsDesktop ? '8' : '6'} Parallel Down`
+    : inspectedRecord
+      ? inspectedRecord.mode === 'single'
+        ? `Single-Stream · ${formatRunDate(inspectedRecord.timestamp)}`
+        : `Multi-Stream (${multiStreamSpec}) · ${formatRunDate(inspectedRecord.timestamp)}`
+      : 'Full Diagnostic · Single → Multi';
 
-  const phaseHeadline =
-    phase === 'connecting'
-      ? 'Connecting to nearest edge server'
-      : phase === 'ping'
-        ? 'Measuring idle ping and jitter'
-        : phase === 'download'
-          ? testMode === 'single'
-            ? 'Measuring single-stream download'
-            : 'Measuring multi-stream download'
-          : phase === 'upload'
-            ? testMode === 'single'
-              ? 'Measuring single-stream upload'
-              : 'Measuring multi-stream upload'
-            : phase === 'error'
-              ? 'Test interrupted'
-              : inspectedRecord
-                ? phase === 'complete' && history[0]?.id === selectedRecordId
-                  ? `Completed (${displayedMode === 'single' ? 'Single-Stream' : 'Multi-Stream'}) · ${formatRunDate(inspectedRecord.timestamp)}`
-                  : `Saved (${displayedMode === 'single' ? 'Single-Stream' : 'Multi-Stream'}) · ${formatRunDate(inspectedRecord.timestamp)}`
-                : 'Ready to measure your connection';
+  // Stepper states: 1. Ping -> 2. Single-Stream -> 3. Multi-Stream
+  const pingStepState: 'pending' | 'active' | 'done' =
+    isRunning
+      ? activeStage === 'single' && (phase === 'connecting' || phase === 'ping')
+        ? 'active'
+        : 'done'
+      : inspectedRecord
+        ? 'done'
+        : 'pending';
 
-  // Build SVG paths for the live/recorded waveform chart
+  const singleStepState: 'pending' | 'active' | 'done' =
+    isRunning
+      ? activeStage === 'single' && (phase === 'download' || phase === 'upload')
+        ? 'active'
+        : activeStage === 'multi'
+          ? 'done'
+          : 'pending'
+      : inspectedRecord
+        ? 'done'
+        : 'pending';
+
+  const multiStepState: 'pending' | 'active' | 'done' =
+    isRunning
+      ? activeStage === 'multi'
+        ? 'active'
+        : 'pending'
+      : inspectedRecord && inspectedRecord.mode !== 'single'
+        ? 'done'
+        : 'pending';
+
+  // Build full-width edge-to-edge SVG paths for the Throughput Stability Curve
   const waveform = useMemo(() => {
-    const W = 560;
-    const H = 136;
-    const padL = 42;
+    const W = curveWidth;
+    const H = 144;
+    const padL = 44;
     const padR = 14;
-    const padT = 14;
-    const padB = 22;
-    const innerW = W - padL - padR;
+    const padT = 16;
+    const padB = 24;
+    const innerW = Math.max(120, W - padL - padR);
     const innerH = H - padT - padB;
 
     const allMbps = [
@@ -554,9 +708,10 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
       ...shownUpSamples.map((s) => s.mbps),
       shownDownload ?? 0,
       shownUpload ?? 0,
+      dockedSingle?.downloadMbps ?? 0,
+      dockedSingle?.uploadMbps ?? 0,
     ];
     const rawMax = Math.max(10, ...allMbps);
-    // Clean round scale ceiling
     const ceiling =
       rawMax <= 25
         ? 25
@@ -572,12 +727,40 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                   ? 1000
                   : Math.ceil(rawMax / 250) * 250;
 
+    // Detect if we have phased Single -> Multi samples to draw a stage divider
+    const hasSingleSamples = shownDownSamples.some((s) => s.stage === 'single');
+    const hasMultiSamples = shownDownSamples.some((s) => s.stage === 'multi');
+    const isPhased = hasSingleSamples && (hasMultiSamples || (isRunning && activeStage === 'multi'));
+
+    const singleDownCount = shownDownSamples.filter((s) => s.stage === 'single').length;
+    const multiDownCount = shownDownSamples.filter((s) => s.stage === 'multi').length;
+    const splitFrac = isPhased
+      ? Math.min(0.65, Math.max(0.32, singleDownCount / Math.max(singleDownCount + Math.max(multiDownCount, singleDownCount), 2)))
+      : null;
+
     const buildSeries = (samples: SpeedTestSample[]) => {
-      if (samples.length === 0) return { line: '', area: '', lastPt: null as null | { x: number; y: number } };
-      const maxT = Math.max(6.5, samples[samples.length - 1].tSec);
+      if (samples.length === 0) {
+        return { line: '', area: '', lastPt: null as null | { x: number; y: number } };
+      }
+
       const pts = samples.map((s, idx) => {
-        const xFrac = samples.length === 1 ? 0 : Math.min(1, s.tSec / maxT);
-        const x = padL + (samples.length > 1 ? (idx / Math.max(1, samples.length - 1)) * innerW : xFrac * innerW);
+        let xFrac: number;
+        if (splitFrac !== null && (s.stage === 'single' || s.stage === 'multi')) {
+          const singleArr = samples.filter((it) => it.stage === 'single');
+          const multiArr = samples.filter((it) => it.stage === 'multi');
+          if (s.stage === 'single') {
+            const localIdx = singleArr.indexOf(s);
+            xFrac = singleArr.length <= 1 ? 0 : (localIdx / (singleArr.length - 1)) * splitFrac;
+          } else {
+            const localIdx = multiArr.indexOf(s);
+            const localDenom = Math.max(1, multiArr.length - 1);
+            xFrac = splitFrac + (localIdx / localDenom) * (1 - splitFrac);
+          }
+        } else {
+          xFrac = samples.length === 1 ? 0 : idx / (samples.length - 1);
+        }
+
+        const x = padL + xFrac * innerW;
         const y = padT + innerH - (Math.min(ceiling, Math.max(0, s.mbps)) / ceiling) * innerH;
         return { x, y };
       });
@@ -600,11 +783,18 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     const upPath = buildSeries(shownUpSamples);
     const yTicks = [0, 0.5, 1].map((f) => ({
       y: padT + innerH - f * innerH,
-      label: f === 0 ? '0' : ceiling * f >= 1000 ? `${(ceiling * f) / 1000}G` : `${Math.round(ceiling * f)}`,
+      label:
+        f === 0
+          ? '0'
+          : ceiling * f >= 1000
+            ? `${Number(((ceiling * f) / 1000).toFixed(1))}G`
+            : `${Math.round(ceiling * f)}`,
     }));
 
-    return { W, H, padL, padR, padT, padB, innerW, innerH, ceiling, downPath, upPath, yTicks };
-  }, [shownDownSamples, shownUpSamples, shownDownload, shownUpload]);
+    const splitX = splitFrac !== null ? padL + splitFrac * innerW : null;
+
+    return { W, H, padL, padR, padT, padB, innerW, innerH, ceiling, downPath, upPath, yTicks, splitX };
+  }, [curveWidth, shownDownSamples, shownUpSamples, shownDownload, shownUpload, dockedSingle, isRunning, activeStage]);
 
   // Real-world readiness assessment (strictly derived from actual measured numbers)
   const readiness = useMemo(() => {
@@ -658,8 +848,9 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
       videoPct,
       down10Gb: hasData ? formatTransferDuration(10, down) : '—',
       up10Gb: hasData ? formatTransferDuration(10, up) : '—',
+      singleDown10Gb: hasData && dockedSingle ? formatTransferDuration(10, dockedSingle.downloadMbps) : null,
     };
-  }, [shownDownload, shownUpload, shownPing, shownJitter, isRunning]);
+  }, [shownDownload, shownUpload, shownPing, shownJitter, isRunning, dockedSingle]);
 
   // History chart scaling (last 12 runs, oldest -> newest left-to-right)
   const chartRuns = useMemo(() => [...history.slice(0, 12)].reverse(), [history]);
@@ -680,129 +871,75 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
           ? 'text-amber-600 dark:text-amber-400'
           : 'text-red-600 dark:text-red-400';
 
+  const singleDownEfficiency =
+    dockedSingle && shownDownload && shownDownload > 0 && !isRunning
+      ? Math.min(100, Math.round((dockedSingle.downloadMbps / shownDownload) * 100))
+      : null;
+
+  const singleUpEfficiency =
+    dockedSingle && shownUpload && shownUpload > 0 && !isRunning
+      ? Math.min(100, Math.round((dockedSingle.uploadMbps / shownUpload) * 100))
+      : null;
+
+  // Compact icon-sized 240° mini-meter math for upper-left docked Single-Stream card
+  const miniCx = 60;
+  const miniCy = 56;
+  const miniR = 42;
+  const miniFrac = mbpsToFraction(dockedSingle?.downloadMbps ?? 0);
+  const miniAngle = START_ANGLE + miniFrac * SWEEP_ANGLE;
+  const miniUpPt =
+    dockedSingle && dockedSingle.uploadMbps > 0
+      ? polarToCartesian(
+          miniCx,
+          miniCy,
+          miniR + 6,
+          START_ANGLE + mbpsToFraction(dockedSingle.uploadMbps) * SWEEP_ANGLE
+        )
+      : null;
+
   return (
     <div className="space-y-5">
-      {/* Top Section Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      {/* Clean Minimalist Section Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-semibold tracking-tight">Internet Speed Test</h2>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Throughput, idle latency, jitter, and loaded bufferbloat via Cloudflare Global Edge
+            Sequential single-stream &amp; multi-stream throughput, latency, jitter, and bufferbloat · Cloudflare Global Edge
             {isWindowsDesktop ? ' · Native Desktop Engine' : ' · Live Browser Engine'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {selectedRecordId && !isRunning && (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedRecordId(null);
-                setPhase('idle');
-                setProgressPct(0);
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${tokens.border} hover:bg-slate-100 dark:hover:bg-white/5`}
-            >
-              <RotateCcw className="h-3.5 w-3.5 text-slate-500" />
-              Reset Meter
-            </button>
+          {!isRunning && (selectedRecordId || phase === 'error') && (
+            <>
+              <button
+                type="button"
+                onClick={handleResetMeter}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${tokens.border} hover:bg-slate-100 dark:hover:bg-white/5`}
+              >
+                <RotateCcw className="h-3.5 w-3.5 text-slate-500" />
+                Reset
+              </button>
+              <button
+                type="button"
+                onClick={handleStartTest}
+                className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-500 whitespace-nowrap"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Test Again
+              </button>
+            </>
           )}
-          {isRunning ? (
+          {isRunning && (
             <button
               type="button"
               onClick={handleCancelTest}
-              className="inline-flex items-center gap-2 rounded-md bg-red-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-500 whitespace-nowrap"
+              className="inline-flex items-center gap-2 rounded-md bg-red-600 px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-500 whitespace-nowrap"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
               Stop Test
             </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => handleStartTest('multi')}
-                className="inline-flex items-center gap-2 rounded-md bg-sky-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky-500 whitespace-nowrap"
-              >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                Multi-Stream Test
-              </button>
-              <button
-                type="button"
-                onClick={() => handleStartTest('single')}
-                className={`inline-flex items-center gap-2 rounded-md border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${tokens.border} ${
-                  tokens.isDark
-                    ? 'text-slate-100 hover:bg-white/[0.06]'
-                    : 'text-slate-800 hover:bg-slate-100'
-                }`}
-              >
-                <Play className="h-3.5 w-3.5 text-sky-500 fill-sky-500" />
-                Single-Stream Test
-              </button>
-            </>
           )}
-        </div>
-      </div>
-
-      {/* Always-Visible Side-by-Side Test Mode Reference */}
-      <div
-        className={`grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x rounded-xl border overflow-hidden ${tokens.surface} ${tokens.divider}`}
-      >
-        {/* Multi-Stream (Default) */}
-        <div
-          className={`px-4 py-3.5 transition-colors ${
-            displayedMode === 'multi' && (isRunning || inspectedRecord)
-              ? 'bg-sky-500/[0.04]'
-              : ''
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Layers className="h-3.5 w-3.5 shrink-0 text-sky-500" />
-              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                Multi-Stream
-              </span>
-              <span className="font-mono text-[11px] text-sky-600 dark:text-sky-400">
-                Default · {multiStreamSpec}
-              </span>
-            </div>
-            {(isRunning ? testMode === 'multi' : inspectedRecord && displayedMode === 'multi') && (
-              <span className="font-mono text-[11px] font-medium text-sky-600 dark:text-sky-400 shrink-0">
-                {isRunning ? 'Running' : 'Showing'}
-              </span>
-            )}
-          </div>
-          <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-            Opens parallel continuous HTTPS transfers and excludes TCP warm-up to fully saturate your connection. Shows the maximum total speed your PC, router, and ISP line can deliver across simultaneous downloads and uploads.
-          </p>
-        </div>
-
-        {/* Single-Stream */}
-        <div
-          className={`px-4 py-3.5 transition-colors ${
-            displayedMode === 'single' && (isRunning || inspectedRecord)
-              ? 'bg-sky-500/[0.04]'
-              : ''
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                Single-Stream
-              </span>
-              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                1 down / 1 up stream
-              </span>
-            </div>
-            {(isRunning ? testMode === 'single' : inspectedRecord && displayedMode === 'single') && (
-              <span className="font-mono text-[11px] font-medium text-sky-600 dark:text-sky-400 shrink-0">
-                {isRunning ? 'Running' : 'Showing'}
-              </span>
-            )}
-          </div>
-          <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-            Uses one continuous HTTPS connection end-to-end. Shows what a single file download, cloud backup, or video stream actually achieves—and exposes latency limits or per-connection ISP throttling.
-          </p>
         </div>
       </div>
 
@@ -811,7 +948,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
           <span>{errorMessage}</span>
           <button
             type="button"
-            onClick={() => handleStartTest(testMode)}
+            onClick={handleStartTest}
             className="rounded-md bg-red-600 px-3 py-1.5 font-medium text-white hover:bg-red-500 whitespace-nowrap"
           >
             Retry Test
@@ -819,227 +956,377 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
         </div>
       )}
 
-      {/* Primary Hero Split: Precision Speedometer & Live Waveform (Left) + Connection & Real-World Capability (Right) */}
+      {/* Primary Hero Split: Wider Instrument Panel (8 cols) + Connection & Readiness Sidebar (4 cols) */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-stretch">
         {/* Left Main Instrument Panel */}
         <section
-          className={`lg:col-span-7 flex flex-col justify-between rounded-xl border p-5 sm:p-6 ${tokens.surface}`}
+          className={`relative lg:col-span-8 flex flex-col justify-between rounded-xl border p-5 sm:p-6 ${tokens.surface}`}
         >
-          {/* Phase Stepper Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              {phaseHeadline}
+          {/* Top Bar: Idle headline disappears on start; 1. Ping -> 2. Single-Stream -> 3. Multi-Stream stays anchored right */}
+          <div className="flex flex-wrap items-center justify-between gap-2 min-h-[20px]">
+            <div
+              className={`text-xs font-medium text-slate-500 dark:text-slate-400 transition-opacity duration-200 ${
+                isIdle ? 'opacity-100' : 'opacity-0 pointer-events-none select-none'
+              }`}
+            >
+              Ready to test your connection
             </div>
-            <div className="flex items-center gap-2 text-[11px] font-medium text-slate-400 dark:text-slate-500">
-              {(
-                [
-                  { id: 'ping', label: 'Ping' },
-                  { id: 'download', label: 'Download' },
-                  { id: 'upload', label: 'Upload' },
-                ] as const
-              ).map((step, i) => {
-                const stepOrder = { idle: -1, error: -1, connecting: 0, ping: 0, download: 1, upload: 2, complete: 3 };
-                const currentIdx = stepOrder[phase];
-                const isActive = phase === step.id;
-                const isDone = currentIdx > i;
-                return (
-                  <React.Fragment key={step.id}>
-                    {i > 0 && <span aria-hidden="true">·</span>}
-                    <span
-                      className={
-                        isActive
-                          ? step.id === 'upload'
-                            ? 'text-violet-500 dark:text-violet-400 font-semibold'
-                            : 'text-sky-600 dark:text-sky-400 font-semibold'
-                          : isDone
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : ''
-                      }
-                    >
-                      {step.label}
-                    </span>
-                  </React.Fragment>
-                );
-              })}
+            <div className="ml-auto flex items-center gap-2 text-xs font-medium">
+              <span
+                className={
+                  pingStepState === 'done'
+                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                    : pingStepState === 'active'
+                      ? 'text-sky-600 dark:text-sky-400 font-semibold'
+                      : 'text-slate-400 dark:text-slate-500'
+                }
+              >
+                1. Ping
+              </span>
+              <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">→</span>
+              <span
+                className={
+                  singleStepState === 'done'
+                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                    : singleStepState === 'active'
+                      ? isUploadPhase
+                        ? 'text-violet-600 dark:text-violet-400 font-semibold'
+                        : 'text-sky-600 dark:text-sky-400 font-semibold'
+                      : 'text-slate-400 dark:text-slate-500'
+                }
+              >
+                2. Single-Stream
+              </span>
+              <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">→</span>
+              <span
+                className={
+                  multiStepState === 'done'
+                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                    : multiStepState === 'active'
+                      ? isUploadPhase
+                        ? 'text-violet-600 dark:text-violet-400 font-semibold'
+                        : 'text-sky-600 dark:text-sky-400 font-semibold'
+                      : 'text-slate-400 dark:text-slate-500'
+                }
+              >
+                3. Multi-Stream
+              </span>
             </div>
           </div>
 
-          {/* Radial Precision Speedometer */}
-          <div className="relative mx-auto my-2 flex w-full max-w-[340px] flex-col items-center">
+          {/* Upper-Left Docked Compact Single-Stream Box (glides into upper-left corner without shifting Hero Meter) */}
+          <div
+            aria-hidden={!dockedSingle}
+            className={`sm:absolute sm:top-5 sm:left-5 z-10 w-full sm:w-[146px] rounded-xl border px-3 py-3 flex flex-col items-center text-center backdrop-blur-xs transition-all duration-500 ease-out ${tokens.surfaceSubtle} ${
+              dockedSingle
+                ? 'mt-3 sm:mt-0 opacity-100 translate-x-0 translate-y-0 scale-100 shadow-xs'
+                : 'max-h-0 overflow-hidden border-0 py-0 my-0 sm:max-h-none sm:overflow-visible sm:py-3 opacity-0 translate-x-10 translate-y-10 scale-90 pointer-events-none'
+            }`}
+          >
+            <span className="text-xs font-semibold leading-tight">Single-Stream</span>
+            <span className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              1 connection
+            </span>
+
+            {/* Icon-sized 240° mini-meter */}
             <svg
-              viewBox={`0 0 ${gaugeSize} ${gaugeSize - 26}`}
-              className="w-full max-w-[320px] select-none overflow-visible"
+              viewBox="0 0 120 88"
+              className="mt-2 w-[78px] select-none overflow-visible"
               role="img"
-              aria-label={`Speedometer showing ${formattedCenterSpeed.value} ${formattedCenterSpeed.unit}`}
+              aria-label={
+                dockedSingle
+                  ? `Single-stream download ${dockedSingle.downloadMbps.toFixed(1)} Mbps`
+                  : 'Single-stream gauge'
+              }
             >
-              <defs>
-                <linearGradient id="speedArcDownload" x1="0%" y1="100%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#0284C7" />
-                  <stop offset="55%" stopColor="#0EA5E9" />
-                  <stop offset="100%" stopColor="#22D3EE" />
-                </linearGradient>
-                <linearGradient id="speedArcUpload" x1="0%" y1="100%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#7C3AED" />
-                  <stop offset="60%" stopColor="#A855F7" />
-                  <stop offset="100%" stopColor="#F59E0B" />
-                </linearGradient>
-                <filter id="arcGlow" x="-20%" y="-20%" width="140%" height="140%">
-                  <feGaussianBlur stdDeviation="4" result="blur" />
-                  <feMerge>
-                    <feMergeNode in="blur" />
-                    <feMergeNode in="SourceGraphic" />
-                  </feMerge>
-                </filter>
-              </defs>
-
-              {/* Outer subtle decorative track ring */}
               <path
-                d={describeArc(cx, cy, radius + 12, START_ANGLE, END_ANGLE)}
+                d={describeArc(miniCx, miniCy, miniR, START_ANGLE, END_ANGLE)}
                 fill="none"
-                stroke={tokens.isDark ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.08)'}
-                strokeWidth="1.25"
-              />
-
-              {/* Background Gauge Track */}
-              <path
-                d={describeArc(cx, cy, radius, START_ANGLE, END_ANGLE)}
-                fill="none"
-                stroke={tokens.isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.09)'}
-                strokeWidth="14"
+                stroke={tokens.isDark ? 'rgba(148,163,184,0.18)' : 'rgba(15,23,42,0.10)'}
+                strokeWidth="8"
                 strokeLinecap="round"
               />
-
-              {/* Active Luminous Progress Arc */}
-              {gaugeFraction > 0.002 && (
+              {miniFrac > 0.002 && (
                 <path
-                  d={describeArc(cx, cy, radius, START_ANGLE, needleAngle)}
+                  d={describeArc(miniCx, miniCy, miniR, START_ANGLE, miniAngle)}
                   fill="none"
-                  stroke={`url(#${arcGradientId})`}
-                  strokeWidth="14"
+                  stroke="url(#speedArcDownload)"
+                  strokeWidth="8"
                   strokeLinecap="round"
-                  filter={tokens.isDark ? 'url(#arcGlow)' : undefined}
                 />
               )}
-
-              {/* Minor graduation ticks between major labels */}
-              {Array.from({ length: 33 }, (_, i) => {
-                const frac = i / 32;
-                const deg = START_ANGLE + frac * SWEEP_ANGLE;
-                const isMajor = i % 4 === 0;
-                const outer = polarToCartesian(cx, cy, radius - 14, deg);
-                const inner = polarToCartesian(cx, cy, radius - (isMajor ? 24 : 19), deg);
-                const lit = frac <= gaugeFraction + 0.005;
-                return (
-                  <line
-                    key={i}
-                    x1={outer.x}
-                    y1={outer.y}
-                    x2={inner.x}
-                    y2={inner.y}
-                    stroke={
-                      lit
-                        ? isUploadPhase
-                          ? '#A855F7'
-                          : '#0EA5E9'
-                        : tokens.isDark
-                          ? 'rgba(148,163,184,0.32)'
-                          : 'rgba(100,116,139,0.35)'
-                    }
-                    strokeWidth={isMajor ? 1.8 : 1}
-                    strokeLinecap="round"
-                  />
-                );
-              })}
-
-              {/* Major Scale Labels */}
-              {GAUGE_TICKS.map((tick, idx) => {
-                const frac = idx / (GAUGE_TICKS.length - 1);
-                const deg = START_ANGLE + frac * SWEEP_ANGLE;
-                const pos = polarToCartesian(cx, cy, radius - 37, deg);
-                return (
-                  <text
-                    key={tick.label}
-                    x={pos.x}
-                    y={pos.y + 3}
-                    textAnchor="middle"
-                    className="font-mono text-[10px] font-medium"
-                    fill={tokens.isDark ? '#94A3B8' : '#64748B'}
-                  >
-                    {tick.label}
-                  </text>
-                );
-              })}
-
-              {/* Secondary Upload Reference Marker on outer ring when resting */}
-              {uploadMarkerAngle !== null && (() => {
-                const pt = polarToCartesian(cx, cy, radius + 12, uploadMarkerAngle);
-                return (
-                  <g>
-                    <circle
-                      cx={pt.x}
-                      cy={pt.y}
-                      r="4.5"
-                      fill="#A855F7"
-                      stroke={tokens.isDark ? '#0F1522' : '#FFFFFF'}
-                      strokeWidth="1.5"
-                    />
-                  </g>
-                );
-              })()}
-
-              {/* Precision Tapered Needle */}
-              <g transform={`rotate(${needleAngle} ${cx} ${cy})`}>
+              {miniUpPt && (
+                <circle
+                  cx={miniUpPt.x}
+                  cy={miniUpPt.y}
+                  r="3"
+                  fill="#A855F7"
+                  stroke={tokens.isDark ? '#0F1522' : '#FFFFFF'}
+                  strokeWidth="1.25"
+                />
+              )}
+              <g transform={`rotate(${miniAngle} ${miniCx} ${miniCy})`}>
                 <polygon
-                  points={`${cx - 3.2},${cy + 14} ${cx + 3.2},${cy + 14} ${cx + 1.1},${cy - radius + 18} ${cx - 1.1},${cy - radius + 18}`}
-                  fill={isUploadPhase ? '#A855F7' : '#0EA5E9'}
+                  points={`${miniCx - 1.8},${miniCy + 6} ${miniCx + 1.8},${miniCy + 6} ${miniCx + 0.7},${miniCy - miniR + 9} ${miniCx - 0.7},${miniCy - miniR + 9}`}
+                  fill="#0EA5E9"
                 />
                 <circle
-                  cx={cx}
-                  cy={cy}
-                  r="8"
+                  cx={miniCx}
+                  cy={miniCy}
+                  r="4"
                   fill={tokens.isDark ? '#1E293B' : '#FFFFFF'}
-                  stroke={isUploadPhase ? '#A855F7' : '#0EA5E9'}
-                  strokeWidth="3"
+                  stroke="#0EA5E9"
+                  strokeWidth="2"
                 />
-                <circle cx={cx} cy={cy} r="2.5" fill={isUploadPhase ? '#A855F7' : '#0EA5E9'} />
               </g>
             </svg>
 
-            {/* Center Digital Readout positioned cleanly in the lower opening of the 270° arc */}
-            <div className="-mt-16 flex flex-col items-center text-center">
-              <div className="flex items-baseline gap-1.5">
-                <span className="font-mono text-4xl sm:text-5xl font-bold tracking-tight tabular-nums">
-                  {formattedCenterSpeed.value}
-                </span>
-                <span className="font-mono text-sm font-semibold text-slate-500 dark:text-slate-400">
-                  {formattedCenterSpeed.unit}
+            {/* Big, easy-to-read Single-Stream details */}
+            <div className="-mt-1 flex items-baseline gap-1">
+              <span className="font-mono text-2xl font-bold tracking-tight tabular-nums">
+                {dockedSingle ? dockedSingle.downloadMbps.toFixed(1) : '0.0'}
+              </span>
+            </div>
+            <span className="-mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              Mbps
+            </span>
+
+            <div className={`mt-2 w-full border-t pt-2 space-y-1 font-mono text-xs tabular-nums ${tokens.border}`}>
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-sky-600 dark:text-sky-400">↓ Down</span>
+                <span className="font-semibold">
+                  {dockedSingle ? dockedSingle.downloadMbps.toFixed(1) : '—'}
                 </span>
               </div>
-              <div className="mt-1 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                {isRunning ? (
-                  <span className="font-mono tabular-nums">
-                    {phase === 'upload' ? 'Upload' : phase === 'download' ? 'Download' : 'Latency'} ·{' '}
-                    {progressPct}%
-                  </span>
-                ) : shownUpload !== null ? (
-                  <span className="inline-flex items-center gap-3 font-mono tabular-nums">
-                    <span className="text-sky-600 dark:text-sky-400">
-                      Down {shownDownload?.toFixed(1)}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-violet-600 dark:text-violet-400">
-                      Up {shownUpload.toFixed(1)} Mbps
-                    </span>
-                  </span>
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-violet-600 dark:text-violet-400">↑ Up</span>
+                <span className="font-semibold">
+                  {dockedSingle ? dockedSingle.uploadMbps.toFixed(1) : '—'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Stationary Centered Hero Meter Stage (position never shifts across states) */}
+          <div className="my-4 flex flex-col items-center justify-center min-h-[305px]">
+            <div className="relative flex flex-col items-center">
+              {/* Mode Pill */}
+              <div
+                className={`mb-1 inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-xs font-medium text-slate-600 dark:text-slate-300 ${tokens.surfaceSubtle}`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    isUploadPhase ? 'bg-violet-500' : 'bg-sky-500'
+                  }`}
+                />
+                <span>{heroModeLabel}</span>
+              </div>
+
+              {/* 240° Radial Precision Speedometer */}
+              <div className="relative flex items-center justify-center">
+                <svg
+                  viewBox={`0 0 ${gaugeSize} 246`}
+                  className="w-[280px] sm:w-[308px] select-none overflow-visible"
+                  role="img"
+                  aria-label={`Speedometer showing ${formattedCenterSpeed.value} ${formattedCenterSpeed.unit}`}
+                >
+                  <defs>
+                    <linearGradient id="speedArcDownload" x1="0%" y1="100%" x2="100%" y2="0%">
+                      <stop offset="0%" stopColor="#0284C7" />
+                      <stop offset="55%" stopColor="#0EA5E9" />
+                      <stop offset="100%" stopColor="#22D3EE" />
+                    </linearGradient>
+                    <linearGradient id="speedArcUpload" x1="0%" y1="100%" x2="100%" y2="0%">
+                      <stop offset="0%" stopColor="#7C3AED" />
+                      <stop offset="60%" stopColor="#A855F7" />
+                      <stop offset="100%" stopColor="#F59E0B" />
+                    </linearGradient>
+                    <filter id="arcGlow" x="-20%" y="-20%" width="140%" height="140%">
+                      <feGaussianBlur stdDeviation="4" result="blur" />
+                      <feMerge>
+                        <feMergeNode in="blur" />
+                        <feMergeNode in="SourceGraphic" />
+                      </feMerge>
+                    </filter>
+                  </defs>
+
+                  {/* Outer subtle decorative track ring */}
+                  <path
+                    d={describeArc(cx, cy, radius + 11, START_ANGLE, END_ANGLE)}
+                    fill="none"
+                    stroke={tokens.isDark ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.08)'}
+                    strokeWidth="1.25"
+                  />
+
+                  {/* Background Gauge Track */}
+                  <path
+                    d={describeArc(cx, cy, radius, START_ANGLE, END_ANGLE)}
+                    fill="none"
+                    stroke={tokens.isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.09)'}
+                    strokeWidth="14"
+                    strokeLinecap="round"
+                  />
+
+                  {/* Active Luminous Progress Arc */}
+                  {!isIdle && gaugeFraction > 0.002 && (
+                    <path
+                      d={describeArc(cx, cy, radius, START_ANGLE, needleAngle)}
+                      fill="none"
+                      stroke={`url(#${arcGradientId})`}
+                      strokeWidth="14"
+                      strokeLinecap="round"
+                      filter={tokens.isDark ? 'url(#arcGlow)' : undefined}
+                    />
+                  )}
+
+                  {/* Minor graduation ticks between major labels */}
+                  {Array.from({ length: 33 }, (_, i) => {
+                    const frac = i / 32;
+                    const deg = START_ANGLE + frac * SWEEP_ANGLE;
+                    const isMajor = i % 4 === 0;
+                    const outer = polarToCartesian(cx, cy, radius - 14, deg);
+                    const inner = polarToCartesian(cx, cy, radius - (isMajor ? 24 : 19), deg);
+                    const lit = !isIdle && frac <= gaugeFraction + 0.005;
+                    return (
+                      <line
+                        key={i}
+                        x1={outer.x}
+                        y1={outer.y}
+                        x2={inner.x}
+                        y2={inner.y}
+                        stroke={
+                          lit
+                            ? isUploadPhase
+                              ? '#A855F7'
+                              : '#0EA5E9'
+                            : tokens.isDark
+                              ? 'rgba(148,163,184,0.32)'
+                              : 'rgba(100,116,139,0.35)'
+                        }
+                        strokeWidth={isMajor ? 1.8 : 1}
+                        strokeLinecap="round"
+                      />
+                    );
+                  })}
+
+                  {/* Major Scale Labels */}
+                  {GAUGE_TICKS.map((tick, idx) => {
+                    const frac = idx / (GAUGE_TICKS.length - 1);
+                    const deg = START_ANGLE + frac * SWEEP_ANGLE;
+                    const pos = polarToCartesian(cx, cy, radius - 38, deg);
+                    return (
+                      <text
+                        key={tick.label}
+                        x={pos.x}
+                        y={pos.y + 3.5}
+                        textAnchor="middle"
+                        className="font-mono text-[11px] font-medium"
+                        fill={tokens.isDark ? '#94A3B8' : '#64748B'}
+                      >
+                        {tick.label}
+                      </text>
+                    );
+                  })}
+
+                  {/* Secondary Upload Reference Marker on outer ring when resting */}
+                  {uploadMarkerAngle !== null && (() => {
+                    const pt = polarToCartesian(cx, cy, radius + 11, uploadMarkerAngle);
+                    return (
+                      <circle
+                        cx={pt.x}
+                        cy={pt.y}
+                        r="4.5"
+                        fill="#A855F7"
+                        stroke={tokens.isDark ? '#0F1522' : '#FFFFFF'}
+                        strokeWidth="1.5"
+                      />
+                    );
+                  })()}
+
+                  {/* Precision Tapered Needle (hidden while Idle so Start Test button owns the center) */}
+                  {!isIdle && (
+                    <g transform={`rotate(${needleAngle} ${cx} ${cy})`}>
+                      <polygon
+                        points={`${cx - 3.2},${cy + 14} ${cx + 3.2},${cy + 14} ${cx + 1.1},${cy - radius + 18} ${cx - 1.1},${cy - radius + 18}`}
+                        fill={isUploadPhase ? '#A855F7' : '#0EA5E9'}
+                      />
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r="8"
+                        fill={tokens.isDark ? '#1E293B' : '#FFFFFF'}
+                        stroke={isUploadPhase ? '#A855F7' : '#0EA5E9'}
+                        strokeWidth="3"
+                      />
+                      <circle cx={cx} cy={cy} r="2.5" fill={isUploadPhase ? '#A855F7' : '#0EA5E9'} />
+                    </g>
+                  )}
+                </svg>
+
+                {/* Centered Start Test Button (Idle only; h-24 w-24 with prominent two-line Start / Test) */}
+                {isIdle && (
+                  <button
+                    type="button"
+                    onClick={handleStartTest}
+                    className="group absolute top-[148px] -translate-y-1/2 flex h-24 w-24 flex-col items-center justify-center rounded-full bg-sky-600 text-white shadow-lg ring-4 ring-sky-500/20 transition-all hover:bg-sky-500 hover:ring-sky-500/35 active:scale-95 cursor-pointer"
+                    aria-label="Start Speed Test"
+                  >
+                    <span className="text-lg font-bold tracking-wide leading-tight">Start</span>
+                    <span className="text-lg font-bold tracking-wide leading-tight">Test</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Large Non-Clipping Digital Readout cleanly below the 240° arc tips */}
+              <div className="-mt-2 flex flex-col items-center text-center min-h-[82px]">
+                {isIdle ? (
+                  <p className="mt-2 max-w-[290px] text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                    Runs <strong className="font-semibold text-slate-700 dark:text-slate-200">Single-Stream</strong> (1 connection) first, then{' '}
+                    <strong className="font-semibold text-slate-700 dark:text-slate-200">Multi-Stream</strong> ({multiStreamSpec}) automatically.
+                  </p>
                 ) : (
-                  <span>Choose Multi-Stream or Single-Stream above to measure</span>
+                  <>
+                    <div className="flex items-baseline gap-2">
+                      <span className="font-mono text-5xl sm:text-6xl font-bold tracking-tight tabular-nums">
+                        {formattedCenterSpeed.value}
+                      </span>
+                      <span className="font-mono text-base font-semibold text-slate-500 dark:text-slate-400">
+                        {formattedCenterSpeed.unit}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      {isRunning ? (
+                        <span className="font-mono tabular-nums">
+                          {activeStage === 'single' ? 'Stage 1/2' : 'Stage 2/2'} ·{' '}
+                          {phase === 'upload'
+                            ? 'Upload'
+                            : phase === 'download'
+                              ? 'Download'
+                              : 'Latency'}{' '}
+                          · {progressPct}%
+                        </span>
+                      ) : shownUpload !== null ? (
+                        <span className="inline-flex items-center gap-3 font-mono tabular-nums">
+                          <span className="font-medium text-sky-600 dark:text-sky-400">
+                            ↓ {shownDownload?.toFixed(1)}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-medium text-violet-600 dark:text-violet-400">
+                            ↑ {shownUpload.toFixed(1)} Mbps
+                          </span>
+                        </span>
+                      ) : (
+                        <span>Test interrupted</span>
+                      )}
+                    </div>
+                  </>
                 )}
               </div>
             </div>
           </div>
 
-          {/* Slim Linear Progress Bar while active */}
-          <div className="mt-4 h-1 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/[0.08]">
+          {/* Slim Linear Progress Bar */}
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/[0.08]">
             <div
               className={`h-full transition-all duration-150 ${
                 isUploadPhase
@@ -1050,12 +1337,19 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             />
           </div>
 
-          {/* Live / Recorded Dual-Series Throughput Waveform */}
+          {/* Full-Width Edge-to-Edge Dual-Series Throughput Stability Curve */}
           <div className="mt-5">
             <div className="mb-1.5 flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-600 dark:text-slate-300">
-                Throughput Stability Curve
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="font-medium text-slate-600 dark:text-slate-300">
+                  Throughput Stability Curve
+                </span>
+                {waveform.splitX !== null && (
+                  <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                    · Single → Multi ramp
+                  </span>
+                )}
+              </div>
               <div className="flex items-center gap-4 text-[11px] text-slate-500 dark:text-slate-400">
                 <span className="inline-flex items-center gap-1.5">
                   <span className="inline-block h-2 w-2 rounded-xs bg-sky-500" />
@@ -1068,10 +1362,13 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
               </div>
             </div>
 
-            <div className={`rounded-lg border px-2 py-1.5 ${tokens.surfaceSubtle}`}>
+            <div
+              ref={curveContainerRef}
+              className={`w-full rounded-lg border px-2 py-1.5 ${tokens.surfaceSubtle}`}
+            >
               <svg
                 viewBox={`0 0 ${waveform.W} ${waveform.H}`}
-                className="h-32 w-full overflow-visible"
+                className="block h-36 w-full overflow-visible"
                 role="img"
                 aria-label="Download and upload speed stability curve"
               >
@@ -1101,13 +1398,46 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                       x={waveform.padL - 8}
                       y={t.y + 3.5}
                       textAnchor="end"
-                      className="font-mono text-[10px]"
+                      className="font-mono text-[11px]"
                       fill={tokens.graphColors.label}
                     >
                       {t.label}
                     </text>
                   </g>
                 ))}
+
+                {/* Single-Stream -> Multi-Stream Phase Divider */}
+                {waveform.splitX !== null && (
+                  <g>
+                    <line
+                      x1={waveform.splitX}
+                      y1={waveform.padT}
+                      x2={waveform.splitX}
+                      y2={waveform.padT + waveform.innerH}
+                      stroke={tokens.graphColors.label}
+                      strokeOpacity="0.45"
+                      strokeDasharray="4 4"
+                    />
+                    <text
+                      x={waveform.padL + (waveform.splitX - waveform.padL) / 2}
+                      y={waveform.H - 4}
+                      textAnchor="middle"
+                      className="font-mono text-[11px]"
+                      fill={tokens.graphColors.label}
+                    >
+                      Single-Stream
+                    </text>
+                    <text
+                      x={waveform.splitX + (waveform.W - waveform.padR - waveform.splitX) / 2}
+                      y={waveform.H - 4}
+                      textAnchor="middle"
+                      className="font-mono text-[11px]"
+                      fill={tokens.graphColors.label}
+                    >
+                      Multi-Stream
+                    </text>
+                  </g>
+                )}
 
                 {/* Empty Baseline Hint */}
                 {shownDownSamples.length === 0 && shownUpSamples.length === 0 && (
@@ -1174,41 +1504,83 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                   />
                 )}
 
-                {/* X-Axis Caption */}
-                <text
-                  x={waveform.padL}
-                  y={waveform.H - 4}
-                  className="font-mono text-[10px]"
-                  fill={tokens.graphColors.label}
-                >
-                  0s
-                </text>
-                <text
-                  x={waveform.W - waveform.padR}
-                  y={waveform.H - 4}
-                  textAnchor="end"
-                  className="font-mono text-[10px]"
-                  fill={tokens.graphColors.label}
-                >
-                  Steady-state window (Mbps)
-                </text>
+                {/* Default X-Axis Captions when not phased */}
+                {waveform.splitX === null && (
+                  <>
+                    <text
+                      x={waveform.padL}
+                      y={waveform.H - 4}
+                      className="font-mono text-[11px]"
+                      fill={tokens.graphColors.label}
+                    >
+                      0s
+                    </text>
+                    <text
+                      x={waveform.W - waveform.padR}
+                      y={waveform.H - 4}
+                      textAnchor="end"
+                      className="font-mono text-[11px]"
+                      fill={tokens.graphColors.label}
+                    >
+                      Steady-state window (Mbps)
+                    </text>
+                  </>
+                )}
               </svg>
             </div>
           </div>
         </section>
 
-        {/* Right Column: Connection Details & Real-World Capability Readiness */}
-        <aside className="lg:col-span-5 flex flex-col gap-5">
+        {/* Right Column: Visual Route, Connection Details & Real-World Capability Readiness (4 cols) */}
+        <aside className="lg:col-span-4 flex flex-col gap-5">
           {/* Connection & Server Context */}
           <div className={`rounded-xl border p-5 ${tokens.surface}`}>
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold">Connection &amp; Test Server</h3>
               <span className="text-xs text-slate-500 dark:text-slate-400">
-                {shownMeta?.provider || 'Cloudflare Global Edge'}
+                {shownMeta?.provider || 'Cloudflare Edge'}
               </span>
             </div>
 
-            <dl className={`mt-4 divide-y text-xs ${tokens.divider}`}>
+            {/* Minimalist Visual Route Strip */}
+            <div
+              className={`mt-3.5 flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 ${tokens.surfaceSubtle}`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-sky-500/15 text-sky-500">
+                  <Monitor className="h-3.5 w-3.5" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold truncate">This PC</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {inspectedRecord?.localLinkLabel || localLinkLabel}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex-1 flex flex-col items-center px-1.5 min-w-[54px]">
+                <span className="font-mono text-[11px] font-medium text-sky-600 dark:text-sky-400 tabular-nums whitespace-nowrap">
+                  {shownPing !== null ? `${shownPing.toFixed(0)} ms` : '— ms'}
+                </span>
+                <div className="mt-1 w-full border-t border-dashed border-sky-500/50" />
+              </div>
+
+              <div className="flex items-center gap-2 min-w-0 text-right">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold truncate">
+                    {shownMeta?.serverColo ? formatColoName(shownMeta.serverColo).split(' (')[0] : 'Nearest Edge'}
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {shownMeta?.serverColo ? `${shownMeta.serverColo} PoP` : 'Auto'}
+                  </div>
+                </div>
+                <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-violet-500/15 text-violet-500">
+                  <Globe className="h-3.5 w-3.5" />
+                </span>
+              </div>
+            </div>
+
+            <dl className={`mt-3 divide-y text-xs ${tokens.divider}`}>
               <div className="flex items-center justify-between gap-3 py-2.5">
                 <dt className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
                   <Globe className="h-3.5 w-3.5 shrink-0" />
@@ -1239,12 +1611,12 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
               <div className="flex items-center justify-between gap-3 py-2.5">
                 <dt className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
                   <Layers className="h-3.5 w-3.5 shrink-0" />
-                  Test Mode
+                  Single Efficiency
                 </dt>
-                <dd className="font-medium text-right">
-                  {displayedMode === 'single'
-                    ? 'Single-Stream (1 down / 1 up)'
-                    : `Multi-Stream (${isWindowsDesktop ? '8 down / 6 up' : '6 down / 4 up'})`}
+                <dd className="font-mono font-medium text-right tabular-nums">
+                  {singleDownEfficiency !== null && dockedSingle && shownDownload
+                    ? `${singleDownEfficiency}% (${dockedSingle.downloadMbps.toFixed(0)} / ${shownDownload.toFixed(0)})`
+                    : 'Single (1/1) → Multi'}
                 </dd>
               </div>
 
@@ -1296,19 +1668,19 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold">Real-World Performance</h3>
               <span className="text-xs text-slate-500 dark:text-slate-400">
-                Derived from measured speed &amp; latency
+                Measured readiness
               </span>
             </div>
 
             <div className="mt-4 space-y-4">
               {/* 4K Streaming */}
               <div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="inline-flex items-center gap-2 font-medium">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-2 font-medium shrink-0">
                     <Film className="h-3.5 w-3.5 text-sky-500" />
                     4K HDR Streaming
                   </span>
-                  <span className="text-slate-600 dark:text-slate-300">
+                  <span className="text-slate-600 dark:text-slate-300 text-right truncate">
                     {readiness.streamingStatus}
                   </span>
                 </div>
@@ -1322,12 +1694,12 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
 
               {/* Gaming & Cloud Play */}
               <div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="inline-flex items-center gap-2 font-medium">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-2 font-medium shrink-0">
                     <Gamepad2 className="h-3.5 w-3.5 text-emerald-500" />
                     Online &amp; Cloud Gaming
                   </span>
-                  <span className="text-slate-600 dark:text-slate-300">
+                  <span className="text-slate-600 dark:text-slate-300 text-right truncate">
                     {readiness.gamingStatus}
                   </span>
                 </div>
@@ -1341,12 +1713,12 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
 
               {/* Video Calls */}
               <div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="inline-flex items-center gap-2 font-medium">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-2 font-medium shrink-0">
                     <Video className="h-3.5 w-3.5 text-violet-500" />
                     HD Video Conferencing
                   </span>
-                  <span className="text-slate-600 dark:text-slate-300">
+                  <span className="text-slate-600 dark:text-slate-300 text-right truncate">
                     {readiness.videoStatus}
                   </span>
                 </div>
@@ -1359,14 +1731,15 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
               </div>
 
               {/* Concrete 10 GB Transfer Estimate */}
-              <div className={`mt-2 flex items-center justify-between border-t pt-3.5 text-xs ${tokens.border}`}>
+              <div className={`mt-2 flex items-center justify-between gap-2 border-t pt-3.5 text-xs ${tokens.border}`}>
                 <span className="inline-flex items-center gap-2 font-medium text-slate-600 dark:text-slate-300">
                   <HardDriveDownload className="h-3.5 w-3.5 text-slate-400" />
-                  10 GB File Transfer
+                  10 GB Transfer
                 </span>
-                <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200">
-                  {readiness.down10Gb} down <span className="text-slate-400">·</span>{' '}
-                  {readiness.up10Gb} up
+                <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200 text-right">
+                  {readiness.singleDown10Gb
+                    ? `${readiness.singleDown10Gb} single · ${readiness.down10Gb} max`
+                    : `${readiness.down10Gb} down · ${readiness.up10Gb} up`}
                 </span>
               </div>
             </div>
@@ -1396,13 +1769,11 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             <span className="font-mono text-xs text-slate-500 dark:text-slate-400">Mbps</span>
           </div>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            {shownDownload !== null
-              ? `${(shownDownload / 8).toFixed(1)} MB/s sustained`
-              : testMode === 'single'
-                ? '1 continuous HTTPS stream'
-                : isWindowsDesktop
-                  ? '8 parallel HTTPS streams'
-                  : '6 parallel HTTPS streams'}
+            {dockedSingle && singleDownEfficiency !== null
+              ? `Single-stream: ${dockedSingle.downloadMbps.toFixed(1)} Mbps (${singleDownEfficiency}% of max)`
+              : shownDownload !== null
+                ? `${(shownDownload / 8).toFixed(1)} MB/s sustained`
+                : `1 stream → ${isWindowsDesktop ? '8' : '6'} parallel streams`}
           </div>
         </div>
 
@@ -1424,13 +1795,11 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             <span className="font-mono text-xs text-slate-500 dark:text-slate-400">Mbps</span>
           </div>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            {shownUpload !== null
-              ? `${(shownUpload / 8).toFixed(1)} MB/s sustained`
-              : testMode === 'single'
-                ? '1 continuous upload stream'
-                : isWindowsDesktop
-                  ? '6 parallel upload streams'
-                  : '4 parallel upload streams'}
+            {dockedSingle && singleUpEfficiency !== null
+              ? `Single-stream: ${dockedSingle.uploadMbps.toFixed(1)} Mbps (${singleUpEfficiency}% of max)`
+              : shownUpload !== null
+                ? `${(shownUpload / 8).toFixed(1)} MB/s sustained`
+                : `1 stream → ${isWindowsDesktop ? '6' : '4'} parallel streams`}
           </div>
         </div>
 
@@ -1527,17 +1896,8 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
               No speed tests recorded yet
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Run your first test to benchmark Download, Upload, Ping, Jitter, and Loaded Latency over time.
+              Click Start Test above to benchmark Single-Stream, Multi-Stream, Ping, Jitter, and Loaded Latency over time.
             </p>
-            <button
-              type="button"
-              onClick={() => handleStartTest('multi')}
-              disabled={isRunning}
-              className="mt-4 inline-flex items-center gap-2 rounded-md bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
-            >
-              <Play className="h-3.5 w-3.5 fill-current" />
-              Run Multi-Stream Test
-            </button>
           </div>
         ) : (
           <div className="p-5 space-y-5">
@@ -1568,7 +1928,13 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                             ? 'bg-sky-500/12 ring-1 ring-sky-500/40'
                             : 'hover:bg-slate-200/50 dark:hover:bg-white/[0.04]'
                         }`}
-                        title={`${formatRunDate(run.timestamp)} · ${run.mode === 'single' ? 'Single-Stream' : 'Multi-Stream'} · Down ${run.downloadMbps} Mbps · Up ${run.uploadMbps} Mbps · Ping ${run.pingMs} ms`}
+                        title={`${formatRunDate(run.timestamp)} · ${
+                          run.mode === 'combined'
+                            ? 'Full (Single + Multi)'
+                            : run.mode === 'single'
+                              ? 'Single-Stream'
+                              : 'Multi-Stream'
+                        } · Down ${run.downloadMbps} Mbps · Up ${run.uploadMbps} Mbps · Ping ${run.pingMs} ms`}
                       >
                         <div className="flex h-24 w-full items-end justify-center gap-1">
                           <div
@@ -1627,7 +1993,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                           {formatRunDate(run.timestamp)}
                         </td>
                         <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                          {run.mode === 'single' ? 'Single' : 'Multi'}
+                          {run.mode === 'combined' ? 'Full' : run.mode === 'single' ? 'Single' : 'Multi'}
                         </td>
                         <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
                           {run.localLinkLabel || 'Local Network'}
@@ -1637,9 +2003,19 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono font-semibold text-sky-600 dark:text-sky-400 tabular-nums whitespace-nowrap">
                           {run.downloadMbps.toFixed(1)} Mbps
+                          {run.singleStream && (
+                            <span className="ml-1.5 text-[10px] font-normal text-slate-400">
+                              ({run.singleStream.downloadMbps.toFixed(0)} 1×)
+                            </span>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono font-semibold text-violet-600 dark:text-violet-400 tabular-nums whitespace-nowrap">
                           {run.uploadMbps.toFixed(1)} Mbps
+                          {run.singleStream && (
+                            <span className="ml-1.5 text-[10px] font-normal text-slate-400">
+                              ({run.singleStream.uploadMbps.toFixed(0)} 1×)
+                            </span>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                           {run.pingMs.toFixed(1)} ms
