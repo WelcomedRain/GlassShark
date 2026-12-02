@@ -121,9 +121,17 @@ function createAiAnalyst({ app, safeStorage }) {
     return getConfig();
   }
 
-  async function callProvider({ provider, model, apiKey, ollamaUrl, systemPrompt, messages }) {
+  async function callProvider({
+    provider,
+    model,
+    apiKey,
+    ollamaUrl,
+    systemPrompt,
+    messages,
+    expectJson = false,
+  }) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30000);
+    const timeout = setTimeout(() => controller.abort(), 35000);
     const t0 = Date.now();
 
     try {
@@ -134,13 +142,19 @@ function createAiAnalyst({ app, safeStorage }) {
           role: m.role === 'assistant' ? 'model' : 'user',
           parts: [{ text: String(m.content || '') }],
         }));
+        const generationConfig = {
+          temperature: 0.2,
+          // Thinking models (Gemini 2.5/3.x) count internal reasoning tokens against maxOutputTokens
+          maxOutputTokens: 4096,
+          ...(expectJson ? { responseMimeType: 'application/json' } : {}),
+        };
         const res = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: systemPrompt }] },
             contents,
-            generationConfig: { temperature: 0.2, maxOutputTokens: 900 },
+            generationConfig,
           }),
           signal: controller.signal,
         });
@@ -148,11 +162,12 @@ function createAiAnalyst({ app, safeStorage }) {
         if (!res.ok) {
           throw new Error(data?.error?.message || `Gemini API error (${res.status})`);
         }
-        const text =
-          data?.candidates?.[0]?.content?.parts
-            ?.map((p) => p.text || '')
-            .join('')
-            .trim() || '';
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const visibleParts = parts.filter((p) => !p.thought);
+        const text = (visibleParts.length > 0 ? visibleParts : parts)
+          .map((p) => p.text || '')
+          .join('')
+          .trim();
         return { text, latencyMs: Date.now() - t0 };
       }
 
@@ -167,7 +182,8 @@ function createAiAnalyst({ app, safeStorage }) {
           body: JSON.stringify({
             model,
             temperature: 0.2,
-            max_tokens: 900,
+            max_tokens: 2048,
+            ...(expectJson ? { response_format: { type: 'json_object' } } : {}),
             messages: [
               { role: 'system', content: systemPrompt },
               ...messages.map((m) => ({
@@ -197,7 +213,7 @@ function createAiAnalyst({ app, safeStorage }) {
           },
           body: JSON.stringify({
             model,
-            max_tokens: 900,
+            max_tokens: 2048,
             temperature: 0.2,
             system: systemPrompt,
             messages: messages.map((m) => ({
@@ -421,6 +437,7 @@ Rules:
         apiKey,
         ollamaUrl: cfg.ollamaUrl,
         systemPrompt,
+        expectJson: true,
         messages: [
           {
             role: 'user',
