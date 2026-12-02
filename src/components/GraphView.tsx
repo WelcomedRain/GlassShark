@@ -31,7 +31,7 @@ import {
   TrafficPoint,
 } from '../types/network';
 import { DesignLayoutId, ThemeTokens } from '../types/theme';
-import { formatBytes, formatSpeed, formatTime } from '../utils/format';
+import { formatBytes, formatSpeed, formatTime, SpeedUnit, useSpeedUnit } from '../utils/format';
 import { explainAlert, explainAppThreat } from '../utils/threatExplainer';
 import { ThreatExplanationPanel } from './ThreatExplanationPanel';
 import { GraphDisplayMode, TrafficGraphCanvas } from './TrafficGraphCanvas';
@@ -103,6 +103,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
   onToggleFocusFullscreen,
   onMinimizeFocus,
 }) => {
+  const [speedUnit, setSpeedUnit] = useSpeedUnit();
   const [timeRange, setTimeRange] = usePersistentState<TimeRange>(
     'prismwire_graph_timeRange',
     '5m'
@@ -319,6 +320,32 @@ export const GraphView: React.FC<GraphViewProps> = ({
               onClick={() => setChannel(item.id)}
               className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
                 channel === item.id
+                  ? tokens.segmentedActive
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Speed unit toggle (MB/s vs Mbps) */}
+        <div
+          className={`inline-flex items-center rounded-md border ${tokens.border} ${tokens.segmentedBg} p-0.5`}
+          title="Switch throughput display between Bytes/sec (KB/s, MB/s) and bits/sec (Kbps, Mbps)"
+        >
+          {(
+            [
+              { id: 'bytes', label: 'MB/s' },
+              { id: 'bits', label: 'Mbps' },
+            ] as { id: SpeedUnit; label: string }[]
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setSpeedUnit(item.id)}
+              className={`rounded px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                speedUnit === item.id
                   ? tokens.segmentedActive
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
               }`}

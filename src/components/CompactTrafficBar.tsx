@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { FirewallMode, TrafficPoint } from '../types/network';
 import { ThemeTokens, ViewDensityMode } from '../types/theme';
-import { formatSpeed } from '../utils/format';
+import { formatSpeed, useSpeedUnit } from '../utils/format';
 import { LanOffIcon, LanOnIcon } from './LanPauseIcons';
 
 interface CompactTrafficBarProps {
@@ -57,6 +57,7 @@ export const CompactTrafficBar: React.FC<CompactTrafficBarProps> = ({
   onToggleLockdown,
   onOpenDesigns,
 }) => {
+  useSpeedUnit();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 

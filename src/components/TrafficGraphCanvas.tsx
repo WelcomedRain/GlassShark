@@ -8,7 +8,7 @@ import {
   TrafficPoint,
 } from '../types/network';
 import { ThemeTokens } from '../types/theme';
-import { formatSpeed, formatTime } from '../utils/format';
+import { formatSpeed, formatTime, useSpeedUnit } from '../utils/format';
 
 export type GraphDisplayMode = 'stacked' | 'dual';
 
@@ -100,6 +100,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
       hitBottom: number;
     }[]
   >([]);
+  const [speedUnit] = useSpeedUnit();
   const [size, setSize] = useState({ width: 960, height });
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [hoveredMarkerId, setHoveredMarkerId] = useState<string | null>(null);
@@ -107,6 +108,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
   const renderClockMsRef = useRef<number>(Date.now());
   const lastSampleWallRef = useRef<number>(performance.now());
   const prevLatestTsRef = useRef<number>(0);
+  const windowBoundsRef = useRef<{ startTs: number; endTs: number }>({ startTs: 0, endTs: 1 });
 
   const appMap = useMemo(() => {
     const m = new Map<string, NetworkApp>();
@@ -190,18 +192,61 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
       return cloned;
     };
 
-    if (timeRange === '5m') {
-      const latestTs = history[history.length - 1].timestamp;
-      const cutoffTs = latestTs - RANGE_SECONDS['5m'] * 1000;
-      const recent = history.filter((p) => p.timestamp >= cutoffTs);
+    const mapPoint = (p: TrafficPoint): DisplayPoint => {
+      const inBps = focusedAppId ? (p.perAppIn[focusedAppId] ?? 0) : p.totalInBps;
+      const outBps = focusedAppId ? (p.perAppOut[focusedAppId] ?? 0) : p.totalOutBps;
 
+      const perAppTotal: Record<string, number> = {};
+      const appIds = new Set([...Object.keys(p.perAppIn), ...Object.keys(p.perAppOut)]);
+      const topApps = Array.from(appIds)
+        .map((id, idx) => {
+          const app = appMap.get(id);
+          const appIn = p.perAppIn[id] ?? 0;
+          const appOut = p.perAppOut[id] ?? 0;
+          const bps =
+            channel === 'inbound'
+              ? appIn
+              : channel === 'outbound'
+                ? appOut
+                : appIn + appOut;
+          perAppTotal[id] = bps;
+          return {
+            id,
+            name: app?.name ?? id,
+            bps,
+            suspicious: app?.riskLevel === 'suspicious' || app?.riskLevel === 'elevated',
+            color: colorForApp(id, idx),
+          };
+        })
+        .filter((item) => item.bps > 0)
+        .sort((a, b) => b.bps - a.bps)
+        .slice(0, 4);
+
+      return {
+        timestamp: p.timestamp,
+        inBps,
+        outBps,
+        totalInBps: p.totalInBps,
+        totalOutBps: p.totalOutBps,
+        perAppTotal,
+        topApps,
+        markers: p.markers,
+      };
+    };
+
+    const totalSpanMs = RANGE_SECONDS[timeRange] * 1000;
+    const latestTs = history[history.length - 1].timestamp;
+    const cutoffTs = latestTs - totalSpanMs;
+    const inRange = history.filter((p) => p.timestamp >= cutoffTs);
+
+    if (timeRange === '5m') {
       // Normalize any brief wake/sleep pauses (>8s) inside the 5-minute window with zero-rate
       // samples so the X-axis always progresses linearly in true wall-clock time.
       const normalized: TrafficPoint[] = [];
-      for (let i = 0; i < recent.length; i++) {
-        const cur = recent[i];
+      for (let i = 0; i < inRange.length; i++) {
+        const cur = inRange[i];
         if (i > 0) {
-          const prev = recent[i - 1];
+          const prev = inRange[i - 1];
           const gapMs = cur.timestamp - prev.timestamp;
           if (gapMs > 8_000) {
             const fillerCount = Math.min(24, Math.floor(gapMs / 2_000) - 1);
@@ -223,153 +268,73 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
         normalized.push(cur);
       }
 
-      const slice = normalized.slice(-180);
-      const mapped = slice.map((p) => {
-        const inBps = focusedAppId ? (p.perAppIn[focusedAppId] ?? 0) : p.totalInBps;
-        const outBps = focusedAppId ? (p.perAppOut[focusedAppId] ?? 0) : p.totalOutBps;
-
-        const perAppTotal: Record<string, number> = {};
-        const topApps = Object.keys(p.perAppIn)
-          .map((id, idx) => {
-            const app = appMap.get(id);
-            const appIn = p.perAppIn[id] ?? 0;
-            const appOut = p.perAppOut[id] ?? 0;
-            const bps =
-              channel === 'inbound'
-                ? appIn
-                : channel === 'outbound'
-                  ? appOut
-                  : appIn + appOut;
-            perAppTotal[id] = bps;
-            return {
-              id,
-              name: app?.name ?? id,
-              bps,
-              suspicious: app?.riskLevel === 'suspicious' || app?.riskLevel === 'elevated',
-              color: colorForApp(id, idx),
-            };
-          })
-          .filter((item) => item.bps > 0)
-          .sort((a, b) => b.bps - a.bps)
-          .slice(0, 4);
-
-        return {
-          timestamp: p.timestamp,
-          inBps,
-          outBps,
-          totalInBps: p.totalInBps,
-          totalOutBps: p.totalOutBps,
-          perAppTotal,
-          topApps,
-          markers: p.markers,
-        };
-      });
-      return attachAlertsToPoints(mapped);
+      const slice = normalized.slice(-240);
+      return attachAlertsToPoints(slice.map(mapPoint));
     }
 
-    // Longer time ranges
-    const totalSpanMs = RANGE_SECONDS[timeRange] * 1000;
-    const buckets = 96;
-    const latest = history[history.length - 1];
-    const endTs = latest.timestamp;
-    const stepMs = totalSpanMs / buckets;
-    const liveTailCount = 12;
+    // Longer time ranges (15m, 1h, 24h): strictly 100% real recorded telemetry.
+    // Use fixed wall-clock grid buckets when dense so earlier buckets NEVER flip or shift as new samples arrive.
+    const bucketMs =
+      timeRange === '15m' ? 5_000 : timeRange === '1h' ? 20_000 : 300_000;
 
-    const avgLiveIn =
-      history
-        .slice(-20)
-        .reduce((s, p) => s + (focusedAppId ? (p.perAppIn[focusedAppId] ?? 0) : p.totalInBps), 0) /
-      Math.max(1, Math.min(20, history.length));
-    const avgLiveOut =
-      history
-        .slice(-20)
-        .reduce((s, p) => s + (focusedAppId ? (p.perAppOut[focusedAppId] ?? 0) : p.totalOutBps), 0) /
-      Math.max(1, Math.min(20, history.length));
+    if (inRange.length <= 180) {
+      return attachAlertsToPoints(inRange.map(mapPoint));
+    }
 
-    const result: DisplayPoint[] = [];
-    for (let i = 0; i < buckets; i++) {
-      const ts = endTs - (buckets - 1 - i) * stepMs;
-      const fromLive = i >= buckets - liveTailCount;
-
-      if (fromLive) {
-        const histIdx = Math.max(
-          0,
-          history.length -
-            1 -
-            (buckets - 1 - i) * Math.max(1, Math.floor(history.length / (liveTailCount * 2)))
-        );
-        const p = history[histIdx] ?? latest;
-        const inBps = focusedAppId ? (p.perAppIn[focusedAppId] ?? 0) : p.totalInBps;
-        const outBps = focusedAppId ? (p.perAppOut[focusedAppId] ?? 0) : p.totalOutBps;
-        const perAppTotal: Record<string, number> = {};
-        const topApps = Object.keys(p.perAppIn)
-          .map((id, idx) => {
-            const app = appMap.get(id);
-            const val =
-              channel === 'inbound'
-                ? (p.perAppIn[id] ?? 0)
-                : channel === 'outbound'
-                  ? (p.perAppOut[id] ?? 0)
-                  : (p.perAppIn[id] ?? 0) + (p.perAppOut[id] ?? 0);
-            perAppTotal[id] = val;
-            return {
-              id,
-              name: app?.name ?? id,
-              bps: val,
-              suspicious: app?.riskLevel === 'suspicious' || app?.riskLevel === 'elevated',
-              color: colorForApp(id, idx),
-            };
-          })
-          .filter((item) => item.bps > 0)
-          .sort((a, b) => b.bps - a.bps)
-          .slice(0, 4);
-
-        result.push({
-          timestamp: p.timestamp,
-          inBps,
-          outBps,
-          totalInBps: p.totalInBps,
-          totalOutBps: p.totalOutBps,
-          perAppTotal,
-          topApps,
-          markers: p.markers,
-        });
-      } else {
-        const seed = (i + 1) * (timeRange === '15m' ? 0.31 : timeRange === '1h' ? 0.53 : 0.77);
-        const waveIn = 0.55 + 0.42 * Math.sin(seed) + 0.22 * Math.cos(seed * 2.1);
-        const waveOut = 0.52 + 0.35 * Math.cos(seed * 0.85) + 0.18 * Math.sin(seed * 1.9);
-        const burst = i % 19 === 0 ? 1.55 : 1;
-        const inVal = Math.max(0, Math.round(Math.max(45_000, avgLiveIn) * waveIn * burst));
-        const outVal = Math.max(0, Math.round(Math.max(18_000, avgLiveOut) * waveOut));
-        const totalCombined =
-          channel === 'inbound' ? inVal : channel === 'outbound' ? outVal : inVal + outVal;
-        const perAppTotal: Record<string, number> = {};
-        const weights = [0.36, 0.24, 0.18, 0.12, 0.1];
-        stackedAppSeries.forEach((s, idx) => {
-          perAppTotal[s.id] = Math.round(
-            totalCombined * (weights[idx] ?? 0.08) * (0.85 + 0.3 * Math.sin(seed + idx))
-          );
-        });
-        result.push({
-          timestamp: ts,
-          inBps: inVal,
-          outBps: outVal,
-          totalInBps: inVal,
-          totalOutBps: outVal,
-          perAppTotal,
-          topApps: stackedAppSeries.slice(0, 3).map((s) => ({
-            id: s.id,
-            name: s.name,
-            bps: perAppTotal[s.id] ?? 0,
-            suspicious: s.color === '#EF4444',
-            color: s.color,
-          })),
-          markers: [],
-        });
+    const bucketMap = new Map<number, TrafficPoint[]>();
+    for (const pt of inRange) {
+      const key = Math.floor(pt.timestamp / bucketMs) * bucketMs;
+      let list = bucketMap.get(key);
+      if (!list) {
+        list = [];
+        bucketMap.set(key, list);
       }
+      list.push(pt);
     }
-    return attachAlertsToPoints(result);
-  }, [history, alerts, timeRange, focusedAppId, appMap, channel, stackedAppSeries, tokens.graphColors.appPalette]);
+
+    const sortedKeys = Array.from(bucketMap.keys()).sort((a, b) => a - b);
+    const bucketed: TrafficPoint[] = sortedKeys.map((key) => {
+      const pts = bucketMap.get(key)!;
+      if (pts.length === 1) return pts[0];
+      let sumIn = 0;
+      let sumOut = 0;
+      const perAppInSum: Record<string, number> = {};
+      const perAppOutSum: Record<string, number> = {};
+      const markers: TrafficEventMarker[] = [];
+      for (const pt of pts) {
+        sumIn += pt.totalInBps;
+        sumOut += pt.totalOutBps;
+        for (const [id, val] of Object.entries(pt.perAppIn)) {
+          perAppInSum[id] = (perAppInSum[id] ?? 0) + val;
+        }
+        for (const [id, val] of Object.entries(pt.perAppOut)) {
+          perAppOutSum[id] = (perAppOutSum[id] ?? 0) + val;
+        }
+        if (pt.markers.length > 0) markers.push(...pt.markers);
+      }
+      const n = pts.length;
+      const perAppIn: Record<string, number> = {};
+      const perAppOut: Record<string, number> = {};
+      for (const [id, val] of Object.entries(perAppInSum)) {
+        const avg = Math.round(val / n);
+        if (avg > 0) perAppIn[id] = avg;
+      }
+      for (const [id, val] of Object.entries(perAppOutSum)) {
+        const avg = Math.round(val / n);
+        if (avg > 0) perAppOut[id] = avg;
+      }
+      return {
+        timestamp: pts[pts.length - 1].timestamp,
+        totalInBps: Math.round(sumIn / n),
+        totalOutBps: Math.round(sumOut / n),
+        perAppIn,
+        perAppOut,
+        markers,
+      };
+    });
+
+    return attachAlertsToPoints(bucketed.map(mapPoint));
+  }, [history, alerts, timeRange, focusedAppId, appMap, channel, tokens.graphColors.appPalette]);
 
   useEffect(() => {
     const el = fillHeight ? canvasBoxRef.current : containerRef.current;
@@ -408,10 +373,10 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     }
   }, [latestPointTs]);
 
-  // Lightweight ~30fps strictly monotonic real-time clock for 5m view.
+  // Lightweight ~30fps strictly monotonic real-time clock across ALL time ranges (5m, 15m, 1h, 24h).
   // Never freezes at 2.5s (allows up to 15s between polls) and NEVER jumps backwards.
   useEffect(() => {
-    if (timeRange !== '5m' || hoverIdx !== null || displayPoints.length < 2 || !latestPointTs) {
+    if (hoverIdx !== null || displayPoints.length < 2 || !latestPointTs) {
       return;
     }
     const reducedMotion =
@@ -436,7 +401,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [timeRange, hoverIdx, displayPoints.length, latestPointTs]);
+  }, [hoverIdx, displayPoints.length, latestPointTs]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -470,15 +435,26 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
 
     const useStacked = displayMode === 'stacked' && !focusedAppId && stackedAppSeries.length > 0;
 
-    // Determine Y-axis max
-    let maxVal = 64_000;
+    const lastTs = displayPoints[displayPoints.length - 1].timestamp;
+    // Constant wall-clock span for ALL ranges (5m, 15m, 1h, 24h) so arriving samples
+    // and hover interactions NEVER stretch the X-axis or cause curves/labels to jump!
+    const windowEndTs = Math.max(lastTs, liveClockMs);
+    const windowSpanMs = RANGE_SECONDS[timeRange] * 1000;
+    const windowStartTs = windowEndTs - windowSpanMs;
+    windowBoundsRef.current = { startTs: windowStartTs, endTs: windowEndTs };
+
+    // Determine Y-axis max from currently visible points in [windowStartTs, windowEndTs]
+    // with a low 4 KB/s (~32 Kbps) floor so idle background traffic stays lively instead of flat.
+    let maxVal = 4_096;
     if (useStacked) {
       for (const p of displayPoints) {
+        if (p.timestamp < windowStartTs) continue;
         const sum = stackedAppSeries.reduce((acc, s) => acc + (p.perAppTotal[s.id] ?? 0), 0);
         if (sum > maxVal) maxVal = sum;
       }
     } else {
       for (const p of displayPoints) {
+        if (p.timestamp < windowStartTs) continue;
         if (channel === 'all' || channel === 'inbound') {
           if (p.inBps > maxVal) maxVal = p.inBps;
         }
@@ -487,34 +463,28 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
         }
       }
     }
-    const yMax = maxVal * 1.18;
+    const yMax = maxVal * 1.15;
 
-    const firstTs = displayPoints[0].timestamp;
-    const lastTs = displayPoints[displayPoints.length - 1].timestamp;
-    const useLiveWallClock = timeRange === '5m' && hoverIdx === null && lastTs > firstTs;
-    const windowEndTs = useLiveWallClock ? Math.max(lastTs, liveClockMs) : lastTs;
-    // Strictly constant 5-minute span (300,000ms) in live 5m mode so arriving samples NEVER stretch
-    // the X-axis or cause existing points / time labels to jump backwards!
-    const windowSpanMs = useLiveWallClock
-      ? RANGE_SECONDS['5m'] * 1000
-      : Math.max(1, lastTs - firstTs);
-    const windowStartTs = windowEndTs - windowSpanMs;
-
+    // Gentle GlassWire-style power curve (gamma = 0.62) keeps low background traffic clearly
+    // visible even after a large download spike, while every Y-axis grid label shows its exact speed.
+    const Y_GAMMA = 0.62;
     const xForTs = (ts: number) => padLeft + ((ts - windowStartTs) / windowSpanMs) * plotW;
     const xAt = (i: number) => {
-      if (useLiveWallClock) {
-        const pt = displayPoints[i];
-        if (!pt) return padLeft;
-        // Extend the very last point cleanly to the right edge so there's never an empty gap on the right
-        if (i === displayPoints.length - 1) return padLeft + plotW;
-        return xForTs(pt.timestamp);
+      const pt = displayPoints[i];
+      if (!pt) return padLeft;
+      // Extend the very last point cleanly to the right edge so there's never an empty gap on the right
+      if (i === displayPoints.length - 1 && windowEndTs - pt.timestamp < 15_000) {
+        return padLeft + plotW;
       }
-      return padLeft + (i / Math.max(1, displayPoints.length - 1)) * plotW;
+      return xForTs(pt.timestamp);
     };
-    const yAt = (val: number) =>
-      padTop + plotH - Math.min(1, Math.max(0, val / yMax)) * plotH;
+    const yAt = (val: number) => {
+      const linear = Math.min(1, Math.max(0, val / yMax));
+      const curved = linear > 0 ? Math.pow(linear, Y_GAMMA) : 0;
+      return padTop + plotH - curved * plotH;
+    };
 
-    // Horizontal grid lines + right labels
+    // Horizontal grid lines + right labels (exact value at each visual grid height)
     const yTicks = 4;
     ctx.font = '500 11px "IBM Plex Mono", monospace';
     ctx.textAlign = 'left';
@@ -523,7 +493,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     for (let i = 0; i <= yTicks; i++) {
       const ratio = i / yTicks;
       const y = Math.round(padTop + plotH * (1 - ratio)) + 0.5;
-      const val = yMax * ratio;
+      const val = ratio > 0 ? yMax * Math.pow(ratio, 1 / Y_GAMMA) : 0;
 
       ctx.strokeStyle = gc.grid;
       ctx.lineWidth = 1;
@@ -533,54 +503,38 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
       ctx.stroke();
 
       ctx.fillStyle = gc.label;
-      ctx.fillText(formatSpeed(val), padLeft + plotW + 10, y);
+      ctx.fillText(formatSpeed(val, speedUnit), padLeft + plotW + 10, y);
     }
 
-    // Vertical time ticks (wall-clock aligned in 5m live mode so labels glide smoothly and NEVER jump backwards or clip on the left!)
+    // Vertical time ticks (wall-clock aligned across ALL ranges so labels glide smoothly and never clip)
     ctx.textBaseline = 'top';
     const labelSafeLeft = padLeft + 44;
     const labelSafeRight = padLeft + plotW - 44;
+    const tickStepMs =
+      timeRange === '5m'
+        ? 60_000
+        : timeRange === '15m'
+          ? 180_000
+          : timeRange === '1h'
+            ? 600_000
+            : 14_400_000;
+    const firstTick = Math.ceil(windowStartTs / tickStepMs) * tickStepMs;
+    for (let ts = firstTick; ts <= windowEndTs; ts += tickStepMs) {
+      const x = Math.round(xForTs(ts)) + 0.5;
+      if (x < padLeft || x > padLeft + plotW) continue;
 
-    if (useLiveWallClock) {
-      const tickStepMs =
-        windowSpanMs >= 180_000 ? 60_000 : windowSpanMs >= 90_000 ? 30_000 : 15_000;
-      const firstTick = Math.ceil(windowStartTs / tickStepMs) * tickStepMs;
-      for (let ts = firstTick; ts <= windowEndTs; ts += tickStepMs) {
-        const x = Math.round(xForTs(ts)) + 0.5;
-        if (x < padLeft || x > padLeft + plotW) continue;
+      ctx.strokeStyle = gc.grid;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, padTop);
+      ctx.lineTo(x, padTop + plotH);
+      ctx.stroke();
 
-        ctx.strokeStyle = gc.grid;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(x, padTop);
-        ctx.lineTo(x, padTop + plotH);
-        ctx.stroke();
-
-        // Only draw time text when it fits cleanly inside the left & right edges (never clips the hour!)
-        if (x >= labelSafeLeft && x <= labelSafeRight) {
-          ctx.textAlign = 'center';
-          ctx.fillStyle = gc.label;
-          ctx.fillText(formatTime(ts, true), x, padTop + plotH + 9);
-        }
-      }
-    } else {
-      const xTicks = Math.min(6, Math.max(3, Math.floor(plotW / 145)));
-      for (let i = 0; i <= xTicks; i++) {
-        const idx = Math.round((i / xTicks) * (displayPoints.length - 1));
-        const p = displayPoints[idx];
-        if (!p) continue;
-        const x = Math.round(xAt(idx)) + 0.5;
-
-        ctx.strokeStyle = gc.grid;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(x, padTop);
-        ctx.lineTo(x, padTop + plotH);
-        ctx.stroke();
-
-        ctx.textAlign = i === 0 ? 'left' : i === xTicks ? 'right' : 'center';
+      // Only draw time text when it fits cleanly inside the left & right edges (never clips the hour!)
+      if (x >= labelSafeLeft && x <= labelSafeRight) {
+        ctx.textAlign = 'center';
         ctx.fillStyle = gc.label;
-        ctx.fillText(formatTime(p.timestamp, timeRange === '5m'), x, padTop + plotH + 9);
+        ctx.fillText(formatTime(ts, timeRange === '5m'), x, padTop + plotH + 9);
       }
     }
 
@@ -919,6 +873,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     timeRange,
     stackedAppSeries,
     liveClockMs,
+    speedUnit,
   ]);
 
   const findHitMarker = (x: number, y: number): TrafficEventMarker | null => {
@@ -956,7 +911,19 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     const padRight = 80;
     const plotW = size.width - padLeft - padRight;
     const ratio = Math.min(1, Math.max(0, (x - padLeft) / Math.max(1, plotW)));
-    setHoverIdx(Math.round(ratio * (displayPoints.length - 1)));
+    const { startTs, endTs } = windowBoundsRef.current;
+    const targetTs = startTs + ratio * Math.max(1, endTs - startTs);
+
+    let bestIdx = 0;
+    let bestDiff = Infinity;
+    for (let i = 0; i < displayPoints.length; i++) {
+      const diff = Math.abs(displayPoints[i].timestamp - targetTs);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = i;
+      }
+    }
+    setHoverIdx(bestIdx);
   };
 
   const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1005,8 +972,15 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
   );
 
   const hoverRatio =
-    hoverIdx !== null && displayPoints.length > 1
-      ? hoverIdx / (displayPoints.length - 1)
+    hoveredPoint && windowBoundsRef.current.endTs > windowBoundsRef.current.startTs
+      ? Math.min(
+          1,
+          Math.max(
+            0,
+            (hoveredPoint.timestamp - windowBoundsRef.current.startTs) /
+              (windowBoundsRef.current.endTs - windowBoundsRef.current.startTs)
+          )
+        )
       : 0;
 
   return (

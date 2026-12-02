@@ -30,7 +30,7 @@ interface AboutModalProps {
   onOpenRouterSync: () => void;
 }
 
-const FALLBACK_VERSION = '1.0.21';
+const FALLBACK_VERSION = '1.0.22';
 
 function formatCheckInterval(minutes: number): string {
   if (minutes <= 0) return 'Manual only';

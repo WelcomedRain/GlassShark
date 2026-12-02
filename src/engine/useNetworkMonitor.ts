@@ -41,7 +41,104 @@ const THREAT_POLICY_KEY = 'glassshark_threat_policy_v1';
 const SEEN_WIN_APPS_KEY = 'glassshark_seen_win_apps_v1';
 const TRUSTED_APPS_KEY = 'glassshark_trusted_apps_v1';
 const DEVICE_META_KEY = 'glassshark_device_meta_v1';
-const MAX_HISTORY_POINTS = 300; // 5 minutes of 1-second ticks
+const HISTORY_FULL_RES_MS = 15 * 60 * 1000; // 15 minutes at full native poll rate
+const HISTORY_MID_RES_MS = 60 * 60 * 1000; // 15m–1h compacted to 10s buckets
+const HISTORY_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 1h–24h compacted to 2m buckets
+
+function aggregateTrafficBucket(bucketPts: TrafficPoint[], bucketTs: number): TrafficPoint {
+  if (bucketPts.length === 1) return bucketPts[0];
+  let sumIn = 0;
+  let sumOut = 0;
+  const perAppInSum: Record<string, number> = {};
+  const perAppOutSum: Record<string, number> = {};
+  const markers: TrafficEventMarker[] = [];
+
+  for (const pt of bucketPts) {
+    sumIn += pt.totalInBps;
+    sumOut += pt.totalOutBps;
+    for (const [id, val] of Object.entries(pt.perAppIn)) {
+      perAppInSum[id] = (perAppInSum[id] ?? 0) + val;
+    }
+    for (const [id, val] of Object.entries(pt.perAppOut)) {
+      perAppOutSum[id] = (perAppOutSum[id] ?? 0) + val;
+    }
+    if (pt.markers.length > 0) {
+      markers.push(...pt.markers);
+    }
+  }
+
+  const count = bucketPts.length;
+  const perAppIn: Record<string, number> = {};
+  const perAppOut: Record<string, number> = {};
+  for (const [id, val] of Object.entries(perAppInSum)) {
+    const avg = Math.round(val / count);
+    if (avg > 0) perAppIn[id] = avg;
+  }
+  for (const [id, val] of Object.entries(perAppOutSum)) {
+    const avg = Math.round(val / count);
+    if (avg > 0) perAppOut[id] = avg;
+  }
+
+  return {
+    timestamp: bucketTs,
+    totalInBps: Math.round(sumIn / count),
+    totalOutBps: Math.round(sumOut / count),
+    perAppIn,
+    perAppOut,
+    markers,
+  };
+}
+
+function compactTrafficHistory(points: TrafficPoint[], now: number): TrafficPoint[] {
+  if (points.length === 0) return points;
+  const minTs = now - HISTORY_MAX_AGE_MS;
+  const fullCutoff = now - HISTORY_FULL_RES_MS;
+  const midCutoff = now - HISTORY_MID_RES_MS;
+
+  // Fast path: if all points are within the 15-minute full-resolution window, no bucketing needed
+  if (points[0].timestamp >= fullCutoff && points.length <= 1200) {
+    return points;
+  }
+
+  const oldBuckets = new Map<number, TrafficPoint[]>();
+  const midBuckets = new Map<number, TrafficPoint[]>();
+  const recent: TrafficPoint[] = [];
+
+  for (const pt of points) {
+    if (pt.timestamp < minTs) continue;
+    if (pt.timestamp >= fullCutoff) {
+      recent.push(pt);
+    } else if (pt.timestamp >= midCutoff) {
+      const key = Math.floor(pt.timestamp / 10_000) * 10_000;
+      let list = midBuckets.get(key);
+      if (!list) {
+        list = [];
+        midBuckets.set(key, list);
+      }
+      list.push(pt);
+    } else {
+      const key = Math.floor(pt.timestamp / 120_000) * 120_000;
+      let list = oldBuckets.get(key);
+      if (!list) {
+        list = [];
+        oldBuckets.set(key, list);
+      }
+      list.push(pt);
+    }
+  }
+
+  const result: TrafficPoint[] = [];
+  const sortedOldKeys = Array.from(oldBuckets.keys()).sort((a, b) => a - b);
+  for (const k of sortedOldKeys) {
+    result.push(aggregateTrafficBucket(oldBuckets.get(k)!, k + 60_000));
+  }
+  const sortedMidKeys = Array.from(midBuckets.keys()).sort((a, b) => a - b);
+  for (const k of sortedMidKeys) {
+    result.push(aggregateTrafficBucket(midBuckets.get(k)!, k + 5_000));
+  }
+  result.push(...recent);
+  return result;
+}
 const MAX_CAPTURED_FRAMES = 140;
 const MAX_DNS_RECORDS = 80;
 export type AlertRetentionDays = 7 | 30 | 90;
@@ -1197,7 +1294,7 @@ export function useNetworkMonitor() {
             perAppOut,
             markers,
           };
-          return [...prev, nextPt].slice(-MAX_HISTORY_POINTS);
+          return compactTrafficHistory([...prev, nextPt], now);
         });
       } catch (err) {
         if (!cancelled) {
@@ -1376,12 +1473,7 @@ export function useNetworkMonitor() {
           markers,
         };
 
-        setHistory((prev) => {
-          const next = [...prev, point];
-          return next.length > MAX_HISTORY_POINTS
-            ? next.slice(next.length - MAX_HISTORY_POINTS)
-            : next;
-        });
+        setHistory((prev) => compactTrafficHistory([...prev, point], now));
 
         if (tickFrames.length > 0) {
           setCapturedFrames((prev) => {

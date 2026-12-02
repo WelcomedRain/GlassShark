@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, Maximize2, ShieldAlert } from 'lucide-react';
 import { ThemeTokens } from '../types/theme';
-import { formatSpeed } from '../utils/format';
+import { formatSpeed, useSpeedUnit } from '../utils/format';
 
 export interface WindowSize {
   width: number;
@@ -63,6 +63,7 @@ export const ResizableDesktopWindow: React.FC<ResizableDesktopWindowProps> = ({
   onOpenExpanded,
   children,
 }) => {
+  useSpeedUnit();
   const [size, setSize] = useState<WindowSize>(() => loadWindowSize(storageKey, defaultSize));
   const [isDragging, setIsDragging] = useState(false);
   const [viewport, setViewport] = useState(() => ({

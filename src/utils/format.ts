@@ -1,4 +1,67 @@
-export function formatSpeed(bytesPerSec: number): string {
+import { useSyncExternalStore } from 'react';
+
+export type SpeedUnit = 'bytes' | 'bits';
+
+const SPEED_UNIT_STORAGE_KEY = 'glassshark_speed_unit_v1';
+const speedUnitListeners = new Set<() => void>();
+
+function readInitialSpeedUnit(): SpeedUnit {
+  try {
+    const raw = typeof window !== 'undefined' ? window.localStorage.getItem(SPEED_UNIT_STORAGE_KEY) : null;
+    if (raw === 'bits' || raw === 'bytes') return raw;
+  } catch {
+    // ignore storage access errors
+  }
+  return 'bytes';
+}
+
+let currentSpeedUnit: SpeedUnit = readInitialSpeedUnit();
+
+export function getSpeedUnit(): SpeedUnit {
+  return currentSpeedUnit;
+}
+
+export function setSpeedUnit(unit: SpeedUnit): void {
+  if (unit !== 'bytes' && unit !== 'bits') return;
+  if (currentSpeedUnit === unit) return;
+  currentSpeedUnit = unit;
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(SPEED_UNIT_STORAGE_KEY, unit);
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  speedUnitListeners.forEach((cb) => cb());
+}
+
+function subscribeSpeedUnit(listener: () => void): () => void {
+  speedUnitListeners.add(listener);
+  return () => {
+    speedUnitListeners.delete(listener);
+  };
+}
+
+export function useSpeedUnit(): [SpeedUnit, (unit: SpeedUnit) => void] {
+  const unit = useSyncExternalStore(subscribeSpeedUnit, getSpeedUnit, getSpeedUnit);
+  return [unit, setSpeedUnit];
+}
+
+export function formatSpeed(bytesPerSec: number, unitOverride?: SpeedUnit): string {
+  const unit = unitOverride ?? currentSpeedUnit;
+  if (unit === 'bits') {
+    if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '0 bps';
+    const units = ['bps', 'Kbps', 'Mbps', 'Gbps'];
+    let value = bytesPerSec * 8;
+    let idx = 0;
+    while (value >= 1000 && idx < units.length - 1) {
+      value /= 1000;
+      idx++;
+    }
+    const decimals = idx === 0 ? 0 : value >= 100 ? 0 : value >= 10 ? 1 : 2;
+    return `${value.toFixed(decimals)} ${units[idx]}`;
+  }
+
   if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '0 B/s';
   const units = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
   let value = bytesPerSec;
