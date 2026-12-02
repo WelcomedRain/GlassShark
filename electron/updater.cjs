@@ -14,6 +14,7 @@ const ALLOWED_GITHUB_HOSTS = new Set([
   'codeload.github.com',
 ]);
 
+const DEFAULT_GITHUB_REPO = 'WelcomedRain/GlassShark';
 const REPO_RE = /^[A-Za-z0-9_.-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/;
 const BRANCH_RE = /^[A-Za-z0-9._/-]{1,64}$/;
 const SAFE_ASSET_RE = /^[A-Za-z0-9._ -]{1,128}\.(exe|zip)$/i;
@@ -478,7 +479,10 @@ function createUpdater({ app, getCurrentVersion, checkIsAdmin }) {
       const raw = fs.readFileSync(configPath, 'utf8');
       const parsed = JSON.parse(raw);
       return {
-        repo: typeof parsed.repo === 'string' ? parsed.repo : '',
+        repo:
+          typeof parsed.repo === 'string' && parsed.repo.trim()
+            ? parsed.repo.trim()
+            : DEFAULT_GITHUB_REPO,
         branch: typeof parsed.branch === 'string' && parsed.branch ? parsed.branch : 'main',
         autoCheckOnStartup:
           typeof parsed.autoCheckOnStartup === 'boolean' ? parsed.autoCheckOnStartup : true,
@@ -490,7 +494,7 @@ function createUpdater({ app, getCurrentVersion, checkIsAdmin }) {
       };
     } catch {
       return {
-        repo: '',
+        repo: DEFAULT_GITHUB_REPO,
         branch: 'main',
         autoCheckOnStartup: true,
         checkIntervalMinutes: 120,
@@ -504,7 +508,10 @@ function createUpdater({ app, getCurrentVersion, checkIsAdmin }) {
   function saveConfig(patch) {
     const prev = getConfig();
     const next = {
-      repo: patch.repo !== undefined ? normalizeRepo(patch.repo) : prev.repo,
+      repo:
+        patch.repo !== undefined
+          ? normalizeRepo(patch.repo) || DEFAULT_GITHUB_REPO
+          : prev.repo || DEFAULT_GITHUB_REPO,
       branch: patch.branch !== undefined ? normalizeBranch(patch.branch) : prev.branch,
       autoCheckOnStartup:
         patch.autoCheckOnStartup !== undefined

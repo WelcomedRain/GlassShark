@@ -30,7 +30,7 @@ interface AboutModalProps {
   onOpenRouterSync: () => void;
 }
 
-const FALLBACK_VERSION = '1.0.17';
+const FALLBACK_VERSION = '1.0.18';
 
 function formatCheckInterval(minutes: number): string {
   if (minutes <= 0) return 'Manual only';
@@ -71,7 +71,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
       try {
         const storedInt = Number(localStorage.getItem('glassshark_update_interval_v1'));
         setUpdaterCfg({
-          repo: localStorage.getItem('glassshark_github_repo_v1') || '',
+          repo: localStorage.getItem('glassshark_github_repo_v1') || 'WelcomedRain/GlassShark',
           branch: localStorage.getItem('glassshark_github_branch_v1') || 'main',
           autoCheckOnStartup: true,
           checkIntervalMinutes: [0, 60, 120, 360, 1440].includes(storedInt) ? storedInt : 120,

@@ -46,12 +46,12 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       ? window.glasssharkDesktop
       : null;
 
-  const [repo, setRepo] = useState('');
+  const [repo, setRepo] = useState('WelcomedRain/GlassShark');
   const [branch, setBranch] = useState('main');
   const [autoCheckOnStartup, setAutoCheckOnStartup] = useState(true);
   const [checkIntervalMinutes, setCheckIntervalMinutes] = useState(120);
   const [autoInstallUpdates, setAutoInstallUpdates] = useState(false);
-  const [currentVersion, setCurrentVersion] = useState('1.0.17');
+  const [currentVersion, setCurrentVersion] = useState('1.0.18');
   const [installDir, setInstallDir] = useState('');
   const [lastUpdateLog, setLastUpdateLog] = useState('');
   const [showUpdateLog, setShowUpdateLog] = useState(false);
@@ -71,21 +71,21 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       desktopApi
         .getUpdaterConfig()
         .then((cfg: UpdaterConfig) => {
-          setRepo(cfg.repo || '');
+          setRepo(cfg.repo || 'WelcomedRain/GlassShark');
           setBranch(cfg.branch || 'main');
           setAutoCheckOnStartup(cfg.autoCheckOnStartup);
           setCheckIntervalMinutes(
             typeof cfg.checkIntervalMinutes === 'number' ? cfg.checkIntervalMinutes : 120
           );
           setAutoInstallUpdates(Boolean(cfg.autoInstallUpdates));
-          setCurrentVersion(cfg.currentVersion || '1.0.17');
+          setCurrentVersion(cfg.currentVersion || '1.0.18');
           setInstallDir(cfg.installDir || '');
           setLastUpdateLog(cfg.lastUpdateLog || '');
         })
         .catch(() => {});
     } else {
       try {
-        setRepo(localStorage.getItem(WEB_PREVIEW_REPO_KEY) || '');
+        setRepo(localStorage.getItem(WEB_PREVIEW_REPO_KEY) || 'WelcomedRain/GlassShark');
         setBranch(localStorage.getItem(WEB_PREVIEW_BRANCH_KEY) || 'main');
         const storedInt = Number(localStorage.getItem(WEB_PREVIEW_INTERVAL_KEY));
         if ([0, 60, 120, 360, 1440].includes(storedInt)) {
