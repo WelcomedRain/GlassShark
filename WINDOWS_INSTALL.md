@@ -31,11 +31,10 @@ When the build finishes, open the **`release/`** folder:
 - Click the GlassShark tray icon to reopen the window, or right-click it and choose **Quit GlassShark** to fully exit.
 
 ## Automatic GitHub Updates
-GlassShark includes a built-in GitHub Auto-Updater and a `.github/workflows/release-windows.yml` workflow:
-1. Push this project to your GitHub repository.
-2. In GlassShark, click **Updates** in the top bar, enter your `owner/repo`, and click **Save Repo**.
-3. Whenever you want to publish a new version, bump `version` in `package.json` and push a tag (for example `v1.0.1`), or trigger **Build & Publish Windows Release** from your repository's **Actions** tab.
-4. GlassShark automatically checks GitHub on startup and updates itself in place—whether you run the installed app or `release\win-unpacked\GlassShark.exe`.
+GlassShark ships pre-configured to check **[WelcomedRain/GlassShark](https://github.com/WelcomedRain/GlassShark/releases)** for new Windows releases with mandatory **SHA-256 checksum verification** (`SHA256SUMS.txt`):
+1. Click **Updates** in the top bar at any time to check for a new version (or let GlassShark check automatically in the background).
+2. Every downloaded update is strictly verified against the release's `SHA256SUMS.txt` before installation—downloads missing a valid checksum are automatically rejected and discarded.
+3. If you fork GlassShark to publish your own builds, you can optionally point **Updates** to your fork and publish releases using `.github/workflows/release-windows.yml`.
 
 ## Cleaning Up Firewall Rules
 Every firewall rule created by GlassShark is prefixed with `GlassShark_`, so it never touches your existing Windows Firewall rules. You can remove all GlassShark rules at any time from an elevated PowerShell prompt:

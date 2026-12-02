@@ -863,20 +863,35 @@ async function removeCustomFirewallRule(ruleId) {
 
 async function setLockdownMode(enabled) {
   if (!IS_WINDOWS) return { ok: false, error: 'Windows Defender Firewall requires Windows 11.' };
-  const ruleName = 'GlassShark_Lockdown_Out';
-  await execFileSafe(NETSH_EXE, ['advfirewall', 'firewall', 'delete', 'rule', `name=${ruleName}`]).catch(() => {});
+  const ruleNameV4 = 'GlassShark_Lockdown_Out';
+  const ruleNameV6 = 'GlassShark_Lockdown_Out_IPv6';
+  await execFileSafe(NETSH_EXE, ['advfirewall', 'firewall', 'delete', 'rule', `name=${ruleNameV4}`]).catch(() => {});
+  await execFileSafe(NETSH_EXE, ['advfirewall', 'firewall', 'delete', 'rule', `name=${ruleNameV6}`]).catch(() => {});
 
   if (enabled) {
-    // Blocks outbound non-loopback traffic while preserving local loopback
+    // Blocks outbound non-loopback IPv4 traffic while preserving 127.0.0.0/8 loopback
     await execFileSafe(NETSH_EXE, [
       'advfirewall',
       'firewall',
       'add',
       'rule',
-      `name=${ruleName}`,
+      `name=${ruleNameV4}`,
       'dir=out',
       'action=block',
       'remoteip=0.0.0.1-126.255.255.255,128.0.0.0-223.255.255.255',
+      'enable=yes',
+      'profile=any',
+    ]);
+    // Blocks outbound non-loopback IPv6 traffic while preserving ::1 loopback on dual-stack ISPs
+    await execFileSafe(NETSH_EXE, [
+      'advfirewall',
+      'firewall',
+      'add',
+      'rule',
+      `name=${ruleNameV6}`,
+      'dir=out',
+      'action=block',
+      'remoteip=::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff',
       'enable=yes',
       'profile=any',
     ]);

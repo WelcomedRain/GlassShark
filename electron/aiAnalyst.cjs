@@ -39,18 +39,12 @@ function createAiAnalyst({ app, safeStorage }) {
   }
 
   function decryptKey(raw) {
-    if (!raw) return '';
-    if (raw.encryptedApiKey && isEncryptionAvailable()) {
-      try {
-        return safeStorage.decryptString(Buffer.from(raw.encryptedApiKey, 'base64'));
-      } catch {
-        return '';
-      }
+    if (!raw || !raw.encryptedApiKey || !isEncryptionAvailable()) return '';
+    try {
+      return safeStorage.decryptString(Buffer.from(raw.encryptedApiKey, 'base64'));
+    } catch {
+      return '';
     }
-    if (typeof raw.plainApiKey === 'string') {
-      return raw.plainApiKey;
-    }
-    return '';
   }
 
   function getConfig() {
@@ -103,18 +97,19 @@ function createAiAnalyst({ app, safeStorage }) {
         patch.macOuiOnly !== undefined ? Boolean(patch.macOuiOnly) : current.macOuiOnly !== false,
     };
 
+    // Always strip any legacy plaintext key field
+    delete next.plainApiKey;
+
     if (patch.clearApiKey) {
       delete next.encryptedApiKey;
-      delete next.plainApiKey;
     } else if (typeof patch.apiKey === 'string' && patch.apiKey.trim()) {
       const trimmed = patch.apiKey.trim();
-      if (isEncryptionAvailable()) {
-        next.encryptedApiKey = safeStorage.encryptString(trimmed).toString('base64');
-        delete next.plainApiKey;
-      } else {
-        next.plainApiKey = trimmed;
-        delete next.encryptedApiKey;
+      if (!isEncryptionAvailable()) {
+        throw new Error(
+          'Windows DPAPI credential encryption is unavailable. Refusing to store API key in plaintext.'
+        );
       }
+      next.encryptedApiKey = safeStorage.encryptString(trimmed).toString('base64');
     }
 
     saveRaw(next);

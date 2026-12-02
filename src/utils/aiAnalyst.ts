@@ -3,9 +3,37 @@ import type { NetworkApp, SecurityAlert, ThreatIntervention } from '../types/net
 
 const MAC_REGEX = /\b([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b/g;
 const USER_PATH_REGEX = /[A-Za-z]:\\Users\\[^\\/\s]+/gi;
+const IPV4_REGEX = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g;
+const IPV6_REGEX = /\b(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{0,4}\b/g;
+
+function isPrivateOrLoopbackIpv4(ip: string): boolean {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return false;
+  if (parts[0] === 10 || parts[0] === 127) return true;
+  if (parts[0] === 192 && parts[1] === 168) return true;
+  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+  if (parts[0] === 169 && parts[1] === 254) return true;
+  return false;
+}
 
 export function redactWindowsPaths(text: string): string {
   return text.replace(USER_PATH_REGEX, '%USERPROFILE%');
+}
+
+export function redactSensitiveIps(text: string, allowedEndpointIp?: string): string {
+  let out = text.replace(IPV4_REGEX, (ip) => {
+    if (allowedEndpointIp && ip === allowedEndpointIp) return ip;
+    if (isPrivateOrLoopbackIpv4(ip)) {
+      const parts = ip.split('.');
+      return `${parts[0]}.${parts[1]}.${parts[2]}.x`;
+    }
+    return '[REDACTED_IP]';
+  });
+  out = out.replace(IPV6_REGEX, (ip) => {
+    if (allowedEndpointIp && ip === allowedEndpointIp) return ip;
+    return '[REDACTED_IPV6]';
+  });
+  return out;
 }
 
 export function extractMacOui(text: string): string | null {
@@ -17,17 +45,19 @@ export function extractMacOui(text: string): string | null {
 
 export function sanitizeTextForAi(
   text: string,
-  opts: { redactSensitive?: boolean; macOuiOnly?: boolean } = {}
+  opts: { redactSensitive?: boolean; macOuiOnly?: boolean; allowedEndpointIp?: string } = {}
 ): string {
   let out = text || '';
-  if (opts.redactSensitive !== false) {
-    out = redactWindowsPaths(out);
-  }
+  // Redact MAC suffixes first so 6-byte colon-separated MACs aren't mistaken for IPv6
   if (opts.macOuiOnly !== false) {
     out = out.replace(MAC_REGEX, (full) => {
       const prefix = full.toUpperCase().replace(/-/g, ':').split(':').slice(0, 3).join(':');
       return `${prefix}:XX:XX:XX`;
     });
+  }
+  if (opts.redactSensitive !== false) {
+    out = redactWindowsPaths(out);
+    out = redactSensitiveIps(out, opts.allowedEndpointIp);
   }
   return out;
 }
@@ -44,8 +74,16 @@ export function buildSanitizedAlertPayload(
   const payload: Record<string, unknown> = {
     alert_type: alert.type,
     severity: alert.severity,
-    title: sanitizeTextForAi(alert.title, { redactSensitive, macOuiOnly }),
-    description: sanitizeTextForAi(alert.description, { redactSensitive, macOuiOnly }),
+    title: sanitizeTextForAi(alert.title, {
+      redactSensitive,
+      macOuiOnly,
+      allowedEndpointIp: alert.remoteIp,
+    }),
+    description: sanitizeTextForAi(alert.description, {
+      redactSensitive,
+      macOuiOnly,
+      allowedEndpointIp: alert.remoteIp,
+    }),
     detected_time_local: new Date(alert.timestamp).toLocaleTimeString([], {
       hour: '2-digit',
       minute: '2-digit',

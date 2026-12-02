@@ -806,16 +806,22 @@ function createUpdater({ app, getCurrentVersion, checkIsAdmin }) {
     }
 
     const actualSha256 = hash.digest('hex').toLowerCase();
-    if (expectedSha256 && /^[a-f0-9]{64}$/i.test(expectedSha256)) {
-      if (actualSha256 !== expectedSha256.toLowerCase()) {
-        fs.rmSync(destPath, { force: true });
-        appendUpdateLog(`ERROR: SHA-256 mismatch (expected ${expectedSha256}, got ${actualSha256})`);
-        throw new Error('Update checksum verification failed. The download was discarded.');
-      }
-      appendUpdateLog(`Download complete (${receivedBytes} bytes). SHA-256 verified.`);
-    } else {
-      appendUpdateLog(`Download complete (${receivedBytes} bytes).`);
+    // Fail-closed integrity check: never install an unsigned binary without a valid matching SHA-256 checksum
+    if (!expectedSha256 || !/^[a-f0-9]{64}$/i.test(expectedSha256)) {
+      fs.rmSync(destPath, { force: true });
+      appendUpdateLog(
+        'ERROR: Missing or invalid SHA-256 checksum in release SHA256SUMS.txt. Refusing unverified install.'
+      );
+      throw new Error(
+        'Update checksum (SHA256SUMS.txt) is missing or invalid. Refusing to install an unverified download.'
+      );
     }
+    if (actualSha256 !== expectedSha256.toLowerCase()) {
+      fs.rmSync(destPath, { force: true });
+      appendUpdateLog(`ERROR: SHA-256 mismatch (expected ${expectedSha256}, got ${actualSha256})`);
+      throw new Error('Update checksum verification failed. The download was discarded.');
+    }
+    appendUpdateLog(`Download complete (${receivedBytes} bytes). SHA-256 verified.`);
 
     if (baseName.toLowerCase().endsWith('.exe')) {
       if (typeof onProgress === 'function') {
