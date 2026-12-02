@@ -35,13 +35,14 @@ import {
 import { usePersistentState } from '../hooks/usePersistentState';
 import { NetworkApp, RemoteHost } from '../types/network';
 import { ThemeTokens } from '../types/theme';
-import { formatBytes, formatSpeed } from '../utils/format';
+import { formatBytes, formatSpeed, useSpeedUnit } from '../utils/format';
 import { explainAppThreat } from '../utils/threatExplainer';
 
 interface WorldMapViewProps {
   apps: NetworkApp[];
   isPaused: boolean;
   tokens: ThemeTokens;
+  isFocusMode?: boolean;
   onTogglePause: () => void;
   onToggleAppBlock: (appId: string) => void;
   onToggleHostBlock: (appId: string, hostId: string) => void;
@@ -104,12 +105,16 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   apps,
   isPaused,
   tokens,
+  isFocusMode = false,
   onTogglePause,
   onToggleAppBlock,
   onToggleHostBlock,
   onAddIpRule,
   onInspectApp,
 }) => {
+  useSpeedUnit();
+  const isElectronDesktop =
+    typeof window !== 'undefined' && Boolean(window.glasssharkDesktop);
   const [filterMode, setFilterMode] = usePersistentState<MapFilterMode>(
     'prismwire_map_filter',
     'active'
@@ -957,28 +962,30 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={handleToggleFullScreen}
-          className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-            isFullScreen
-              ? 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500'
-              : `border ${tokens.border} hover:bg-slate-100 dark:hover:bg-white/5`
-          }`}
-          title={isFullScreen ? 'Exit full screen (Esc)' : 'Expand map to full screen'}
-        >
-          {isFullScreen ? (
-            <>
-              <Minimize2 className="h-3.5 w-3.5" />
-              Exit Full Screen
-            </>
-          ) : (
-            <>
-              <Maximize2 className="h-3.5 w-3.5" />
-              Full Screen
-            </>
-          )}
-        </button>
+        {!isFocusMode && (
+          <button
+            type="button"
+            onClick={handleToggleFullScreen}
+            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+              isFullScreen
+                ? 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500'
+                : `border ${tokens.border} hover:bg-slate-100 dark:hover:bg-white/5`
+            }`}
+            title={isFullScreen ? 'Exit full screen (Esc)' : 'Expand map to full screen'}
+          >
+            {isFullScreen ? (
+              <>
+                <Minimize2 className="h-3.5 w-3.5" />
+                Exit Full Screen
+              </>
+            ) : (
+              <>
+                <Maximize2 className="h-3.5 w-3.5" />
+                Full Screen
+              </>
+            )}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -988,7 +995,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     <div
       ref={containerRef}
       className={`relative flex-1 w-full overflow-hidden select-none ${
-        isFullScreen ? 'h-full min-h-0' : 'min-h-[410px] lg:min-h-[460px]'
+        isFullScreen || isFocusMode ? 'h-full min-h-0' : 'min-h-[410px] lg:min-h-[460px]'
       }`}
     >
       <canvas
@@ -1117,11 +1124,21 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     </div>
   );
 
-  // Full Screen Overlay Layout
+  // Focus Mode: render the interactive Map box directly beneath the Focus header
+  if (isFocusMode) {
+    return (
+      <div className="flex flex-1 min-h-0 h-full flex-col overflow-hidden">
+        {mapToolbar}
+        {mapCanvasViewport}
+      </div>
+    );
+  }
+
+  // Full Screen Overlay Layout (clears the 32px Electron native titlebar overlay on desktop)
   if (isFullScreen) {
     return (
       <div
-        className={`fixed inset-0 z-50 flex flex-col ${tokens.pageBg}`}
+        className={`fixed inset-x-0 bottom-0 ${isElectronDesktop ? 'top-8' : 'top-0'} z-50 flex flex-col ${tokens.pageBg}`}
         role="dialog"
         aria-modal="true"
         aria-label="Full screen world connection map"
@@ -1189,7 +1206,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
           <div className="mt-0.5 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
             {topForeignCountry
               ? formatSpeed(topForeignCountry.inBps + topForeignCountry.outBps)
-              : '0 B/s'}
+              : formatSpeed(0)}
           </div>
         </div>
       </div>

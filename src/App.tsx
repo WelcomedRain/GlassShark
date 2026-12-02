@@ -9,6 +9,7 @@ import {
   Clock,
   Cpu,
   Download,
+  Expand,
   Gauge,
   Globe,
   Info,
@@ -37,6 +38,7 @@ import { EeroConnectModal } from './components/EeroConnectModal';
 import { FirewallView } from './components/FirewallView';
 import { GraphView } from './components/GraphView';
 import { HardwareView } from './components/HardwareView';
+import { LanActivityMapView } from './components/LanActivityMapView';
 import { LanOffIcon, LanOnIcon } from './components/LanPauseIcons';
 import { PacketInspectorView } from './components/PacketInspectorView';
 import { ResizableDesktopWindow } from './components/ResizableDesktopWindow';
@@ -278,12 +280,28 @@ export default function App() {
     }
   }, [monitor.eeroStatus?.connected, setRouterProvider]);
 
-  // Sync Expanded / Focus view mode with native Electron window size & placement memory
+  const FOCUS_TABS: { id: ActiveTab; key: string; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'graph', key: 'graph', label: 'Graph', icon: Activity },
+    { id: 'map', key: 'map', label: 'Map', icon: Globe },
+    { id: 'scanner', key: 'devices', label: 'Devices', icon: Radar },
+    { id: 'speed', key: 'speed', label: 'Speed', icon: Gauge },
+    { id: 'usage', key: 'usage', label: 'Usage', icon: BarChart3 },
+    { id: 'hardware', key: 'hardware', label: 'Hardware', icon: Cpu },
+  ];
+  const activeFocusTab =
+    FOCUS_TABS.find((t) => t.id === activeTab) ?? FOCUS_TABS[0];
+
+  // Sync Expanded / per-tab Focus view mode with native Electron window size & placement memory
   useEffect(() => {
     const api = window.glasssharkDesktop;
     if (!api || typeof api.windowSetViewMode !== 'function') return;
-    api.windowSetViewMode(viewDensity).catch(() => {});
-  }, [viewDensity]);
+    api
+      .windowSetViewMode(
+        viewDensity,
+        viewDensity === 'focus' ? activeFocusTab.key : undefined
+      )
+      .catch(() => {});
+  }, [viewDensity, activeFocusTab.key]);
 
   // Handle Windows 11 system tray menu commands
   useEffect(() => {
@@ -403,7 +421,7 @@ export default function App() {
   const handleSelectDensity = (mode: ViewDensityMode) => {
     setViewDensity(mode);
     setIsMinimized(false);
-    if (mode === 'focus' && activeTab !== 'graph') {
+    if (mode === 'focus' && !FOCUS_TABS.some((t) => t.id === activeTab)) {
       setActiveTab('graph');
     }
   };
@@ -458,18 +476,29 @@ export default function App() {
     );
   }
 
-  // FOCUS MODE: Standalone resizable & minimizable chart window with top menu bar hidden
+  // FOCUS MODE: Per-page remembered desktop widgets with unified slim switcher header
   if (viewDensity === 'focus') {
+    const focusKey = activeFocusTab.key;
+    const focusDefaultSizes: Record<string, { width: number; height: number }> = {
+      graph: { width: 980, height: 340 },
+      map: { width: 860, height: 520 },
+      devices: { width: 780, height: 560 },
+      speed: { width: 580, height: 560 },
+      usage: { width: 660, height: 480 },
+      hardware: { width: 640, height: 520 },
+    };
+
     return (
       <>
         <ResizableDesktopWindow
-          storageKey="glassshark_win_focus_v1"
-          defaultSize={{ width: 980, height: 560 }}
-          minWidth={660}
-          minHeight={400}
+          key={`focus-win-${focusKey}`}
+          storageKey={`glassshark_win_focus_${focusKey}_v1`}
+          defaultSize={focusDefaultSizes[focusKey] ?? { width: 840, height: 520 }}
+          minWidth={420}
+          minHeight={260}
           isFullscreen={focusFullscreen}
           isMinimized={isMinimized}
-          modeLabel="Focus"
+          modeLabel={`Focus · ${activeFocusTab.label}`}
           currentInBps={monitor.currentInBps}
           currentOutBps={monitor.currentOutBps}
           unreadAlertsCount={monitor.unreadAlertsCount}
@@ -482,68 +511,227 @@ export default function App() {
           }}
         >
           <div
-            className={`flex flex-col ${
+            className={`flex flex-col overflow-hidden ${
               focusFullscreen ? `h-screen w-full ${tokens.pageBg}` : 'h-full w-full'
             }`}
           >
-            <GraphView
-              apps={monitor.apps}
-              alerts={monitor.alerts}
-              history={monitor.displayHistory}
-              firewallMode={monitor.firewallMode}
-              isPaused={monitor.isPaused}
-              isSnoozed={monitor.isSnoozed}
-              pausedBufferedSec={monitor.pausedBufferedSec}
-              pausedMissedAlerts={monitor.pausedMissedAlerts}
-              tokens={tokens}
-              designLayout={designLayout}
-              viewDensity="focus"
-              currentInBps={monitor.currentInBps}
-              currentOutBps={monitor.currentOutBps}
-              activeConnections={monitor.activeConnections}
-              activeThreatCount={monitor.activeThreatCount}
-              unreadAlertsCount={monitor.unreadAlertsCount}
-              focusedAppId={focusedAppId}
-              onSetFocusedAppId={setFocusedAppId}
-              onTogglePause={() => {
-                if (monitor.isSnoozed) {
-                  monitor.resumeFromSnooze();
-                } else {
-                  monitor.setIsPaused((p) => !p);
-                }
-              }}
-              onToggleAppBlock={monitor.toggleAppBlock}
-              onTrustApp={monitor.trustApp}
-              onToggleHostBlock={monitor.toggleHostBlock}
-              onBlockAllSuspicious={monitor.blockAllSuspicious}
-              onInspectApp={(id) => setInspectedAppId(id)}
-              onAcknowledgeAlert={monitor.acknowledgeAlert}
-              onAddIpRule={handleAddIpRuleFromAction}
-              onExpandFromFocus={() => {
-                setIsMinimized(false);
-                setViewDensity('expanded');
-              }}
-              onOpenAlerts={() => {
-                setIsMinimized(false);
-                setActiveTab('alerts');
-                setViewDensity('expanded');
-              }}
-              isFocusFullscreen={focusFullscreen}
-              onToggleFocusFullscreen={() => {
-                if (window.glasssharkDesktop?.isDesktop) {
-                  window.glasssharkDesktop.windowToggleFullscreen();
-                } else {
-                  setFocusFullscreen((v) => !v);
-                }
-              }}
-              onMinimizeFocus={() => {
-                if (window.glasssharkDesktop?.isDesktop) {
-                  window.glasssharkDesktop.windowMinimize();
-                } else {
-                  setIsMinimized(true);
-                }
-              }}
-            />
+            {/* Unified Slim Focus Navigation Header */}
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 border-b ${tokens.border} ${tokens.headerBg} px-3 py-1.5 shrink-0`}
+            >
+              <div className={`inline-flex items-center rounded-md p-0.5 ${tokens.segmentedBg} overflow-x-auto`}>
+                {FOCUS_TABS.map((tab) => {
+                  const Icon = tab.icon;
+                  const isActive = activeFocusTab.id === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                        isActive
+                          ? tokens.segmentedActive
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMinimized(false);
+                    setActiveTab('alerts');
+                    setViewDensity('expanded');
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                    monitor.unreadAlertsCount > 0
+                      ? 'border-red-500/40 bg-red-500/10 text-red-600 hover:bg-red-500/20 dark:text-red-400'
+                      : `${tokens.border} text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/5`
+                  }`}
+                  title="Open Security Alerts"
+                >
+                  <Bell className="h-3.5 w-3.5" />
+                  <span>Alerts</span>
+                  {monitor.unreadAlertsCount > 0 && (
+                    <span className="font-mono font-semibold tabular-nums">
+                      {monitor.unreadAlertsCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMinimized(false);
+                    setActiveTab(activeFocusTab.id);
+                    setViewDensity('expanded');
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-md border ${tokens.border} px-2.5 py-1 text-xs font-medium text-sky-600 whitespace-nowrap transition-colors hover:bg-sky-500/10 dark:text-sky-400`}
+                  title={`Expand full GlassShark app on ${activeFocusTab.label}`}
+                >
+                  <Expand className="h-3.5 w-3.5" />
+                  Expand
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.glasssharkDesktop?.isDesktop) {
+                      window.glasssharkDesktop.windowToggleFullscreen();
+                    } else {
+                      setFocusFullscreen((v) => !v);
+                    }
+                  }}
+                  className={`rounded-md border ${tokens.border} p-1 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white transition-colors`}
+                  title={
+                    focusFullscreen
+                      ? 'Switch to resizable Focus window'
+                      : 'Expand Focus window to full screen'
+                  }
+                  aria-label="Toggle Focus fullscreen"
+                >
+                  {focusFullscreen ? (
+                    <AppWindow className="h-3.5 w-3.5" />
+                  ) : (
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.glasssharkDesktop?.isDesktop) {
+                      window.glasssharkDesktop.windowMinimize();
+                    } else {
+                      setIsMinimized(true);
+                    }
+                  }}
+                  className={`rounded-md border ${tokens.border} p-1 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white transition-colors`}
+                  title="Minimize Focus window to taskbar"
+                  aria-label="Minimize Focus window"
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Active Focus Widget Body */}
+            <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
+              {activeFocusTab.id === 'graph' && (
+                <GraphView
+                  apps={monitor.apps}
+                  alerts={monitor.alerts}
+                  history={monitor.displayHistory}
+                  firewallMode={monitor.firewallMode}
+                  isPaused={monitor.isPaused}
+                  isSnoozed={monitor.isSnoozed}
+                  pausedBufferedSec={monitor.pausedBufferedSec}
+                  pausedMissedAlerts={monitor.pausedMissedAlerts}
+                  tokens={tokens}
+                  designLayout={designLayout}
+                  viewDensity="focus"
+                  currentInBps={monitor.currentInBps}
+                  currentOutBps={monitor.currentOutBps}
+                  activeConnections={monitor.activeConnections}
+                  activeThreatCount={monitor.activeThreatCount}
+                  unreadAlertsCount={monitor.unreadAlertsCount}
+                  focusedAppId={focusedAppId}
+                  onSetFocusedAppId={setFocusedAppId}
+                  onTogglePause={() => {
+                    if (monitor.isSnoozed) {
+                      monitor.resumeFromSnooze();
+                    } else {
+                      monitor.setIsPaused((p) => !p);
+                    }
+                  }}
+                  onToggleAppBlock={monitor.toggleAppBlock}
+                  onTrustApp={monitor.trustApp}
+                  onToggleHostBlock={monitor.toggleHostBlock}
+                  onBlockAllSuspicious={monitor.blockAllSuspicious}
+                  onInspectApp={(id) => setInspectedAppId(id)}
+                  onAcknowledgeAlert={monitor.acknowledgeAlert}
+                  onAddIpRule={handleAddIpRuleFromAction}
+                />
+              )}
+
+              {activeFocusTab.id === 'map' && (
+                <WorldMapView
+                  apps={monitor.apps}
+                  isPaused={monitor.isPaused}
+                  tokens={tokens}
+                  isFocusMode
+                  onTogglePause={() => monitor.setIsPaused((p) => !p)}
+                  onToggleAppBlock={monitor.toggleAppBlock}
+                  onToggleHostBlock={monitor.toggleHostBlock}
+                  onAddIpRule={handleAddIpRuleFromAction}
+                  onInspectApp={(id) => setInspectedAppId(id)}
+                />
+              )}
+
+              {activeFocusTab.id === 'scanner' && (
+                <LanActivityMapView
+                  devices={monitor.devices}
+                  isScanning={monitor.isScanningLan}
+                  tokens={tokens}
+                  isWindowsDesktop={monitor.isWindowsDesktop}
+                  isFocusMode
+                  onScanNetwork={monitor.scanNetwork}
+                  onToggleTrust={monitor.toggleDeviceTrust}
+                  onToggleBlock={monitor.toggleDeviceBlock}
+                  onToggleDestinationBlock={monitor.toggleLanDestinationBlock}
+                  onRenameDevice={monitor.renameDevice}
+                  onSetDeviceType={monitor.setDeviceType}
+                  onSetDeviceConnectionType={monitor.setDeviceConnectionType}
+                  onTrustAllDevices={monitor.trustAllDevices}
+                  onBlockIpInFirewall={handleAddIpRuleFromAction}
+                  eeroStatus={monitor.eeroStatus}
+                  eeroNodes={monitor.eeroNodes}
+                  eeroSyncing={monitor.eeroSyncing}
+                  eeroError={monitor.eeroError}
+                  routerProvider={routerProvider}
+                  onOpenRouterSync={() => setRouterSyncModalOpen(true)}
+                  onStartEeroLogin={monitor.startEeroLogin}
+                  onVerifyEeroLogin={monitor.verifyEeroLogin}
+                  onSyncEeroNow={monitor.syncEeroNow}
+                  onDisconnectEero={monitor.disconnectEero}
+                  onClearEeroError={monitor.clearEeroError}
+                />
+              )}
+
+              {activeFocusTab.id === 'speed' && (
+                <SpeedTestView
+                  devices={monitor.devices}
+                  tokens={tokens}
+                  isWindowsDesktop={monitor.isWindowsDesktop}
+                  isFocusMode
+                />
+              )}
+
+              {activeFocusTab.id === 'usage' && (
+                <UsageView
+                  apps={monitor.apps}
+                  isFocusMode
+                  onInspectApp={(id) => setInspectedAppId(id)}
+                />
+              )}
+
+              {activeFocusTab.id === 'hardware' && (
+                <HardwareView
+                  hardware={hardware}
+                  currentInBps={monitor.currentInBps}
+                  currentOutBps={monitor.currentOutBps}
+                  tokens={tokens}
+                  isFocusMode
+                  onInspectApp={(id) => setInspectedAppId(id)}
+                />
+              )}
+            </div>
           </div>
         </ResizableDesktopWindow>
 

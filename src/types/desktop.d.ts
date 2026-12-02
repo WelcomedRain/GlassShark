@@ -95,6 +95,11 @@ export interface WindowsHardwareSnapshot {
   vramTotalGB?: number;
   diskUsedGB?: number;
   diskTotalGB?: number;
+  disks?: {
+    drive: string;
+    usedGB: number;
+    totalGB: number;
+  }[];
   nicName?: string;
   nicLinkMbps?: number;
   uptimeSeconds?: number;
@@ -331,7 +336,7 @@ export interface GlassSharkDesktopApi {
   windowHideToTray: () => Promise<boolean>;
   windowToggleFullscreen: () => Promise<boolean>;
   windowRestore: () => Promise<boolean>;
-  windowSetViewMode: (mode: 'expanded' | 'focus' | 'compact') => Promise<boolean>;
+  windowSetViewMode: (mode: 'expanded' | 'focus' | 'compact', focusTab?: string) => Promise<boolean>;
   updateTrayBadge: (unreadAlertsCount: number, isSnoozed: boolean) => Promise<boolean>;
   getUpdaterConfig: () => Promise<UpdaterConfig>;
   saveUpdaterConfig: (

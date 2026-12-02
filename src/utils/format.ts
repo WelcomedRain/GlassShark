@@ -12,7 +12,7 @@ function readInitialSpeedUnit(): SpeedUnit {
   } catch {
     // ignore storage access errors
   }
-  return 'bytes';
+  return 'bits';
 }
 
 let currentSpeedUnit: SpeedUnit = readInitialSpeedUnit();

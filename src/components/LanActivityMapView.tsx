@@ -38,6 +38,7 @@ interface LanActivityMapViewProps {
   isScanning: boolean;
   tokens: ThemeTokens;
   isWindowsDesktop?: boolean;
+  isFocusMode?: boolean;
   subTabSwitcher?: React.ReactNode;
   onScanNetwork: () => void;
   onToggleTrust: (deviceId: string) => void;
@@ -228,6 +229,7 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
   isScanning,
   tokens,
   isWindowsDesktop = false,
+  isFocusMode = false,
   subTabSwitcher,
   onScanNetwork,
   onToggleTrust,
@@ -378,14 +380,14 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
   // so troubleshooting node outages is instant, while keeping Wired Ethernet on the left wing
   // and Wireless Wi-Fi on the right wing with full-contrast device cards and zero text clipping.
   const topologyGeometry = useMemo(() => {
-    const width = 1140;
+    const width = isFocusMode ? 1020 : 1140;
     const cx = width / 2;
-    const hubW = 228;
-    const hubH = 84;
-    const devW = 268;
-    const devH = 48;
-    const leftCardX = 28;
-    const rightCardX = width - 28 - devW;
+    const hubW = isFocusMode ? 204 : 228;
+    const hubH = isFocusMode ? 78 : 84;
+    const devW = isFocusMode ? 228 : 268;
+    const devH = isFocusMode ? 44 : 48;
+    const leftCardX = isFocusMode ? 18 : 28;
+    const rightCardX = width - leftCardX - devW;
 
     // Build center backbone hubs (Primary Gateway + any synced secondary eero mesh nodes)
     type BackboneHub = {
@@ -605,8 +607,9 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
   }, [selectedDevice]);
 
   return (
-    <div className="space-y-4">
+    <div className={isFocusMode ? 'flex flex-1 min-h-0 h-full flex-col overflow-hidden' : 'space-y-4'}>
       {/* Unified Top KPI Summary + Connected Devices / Subnet Scanner Switcher on one compact row */}
+      {!isFocusMode && (
       <div
         className={`flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between border-b ${tokens.border} pb-3.5`}
       >
@@ -684,9 +687,16 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Full-Width Interactive Topology Map / Matrix */}
-      <section className={`flex flex-col rounded-xl border ${tokens.surface} overflow-hidden`}>
+      <section
+        className={
+          isFocusMode
+            ? `flex flex-1 min-h-0 flex-col overflow-y-auto ${tokens.surface}`
+            : `flex flex-col rounded-xl border ${tokens.surface} overflow-hidden`
+        }
+      >
           <div
             className={`flex flex-wrap items-center justify-between gap-2.5 border-b ${tokens.border} px-4 py-3`}
           >
@@ -1371,6 +1381,8 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
         </section>
 
       {/* Horizontal Selected Device Deep Inspector (Directly Below Full-Width Topology) */}
+      {!isFocusMode && (
+      <>
       {selectedDevice && (
         <section className={`rounded-xl border ${tokens.surface} overflow-hidden`}>
           {selectedDevice.activeDestinations.some((d) => d.suspicious && !d.blocked) && (
@@ -2168,6 +2180,8 @@ export const LanActivityMapView: React.FC<LanActivityMapViewProps> = ({
           </table>
         </div>
       </section>
+      </>
+      )}
 
       <EeroConnectModal
         open={eeroModalOpen}

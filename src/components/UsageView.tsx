@@ -18,6 +18,7 @@ import { downloadCsv, formatBytes } from '../utils/format';
 
 interface UsageViewProps {
   apps: NetworkApp[];
+  isFocusMode?: boolean;
   onInspectApp: (appId: string) => void;
 }
 
@@ -333,7 +334,11 @@ const DIMENSION_META: { id: UsageDimension; label: string; noun: string }[] = [
   { id: 'countries', label: 'Countries', noun: 'countries' },
 ];
 
-export const UsageView: React.FC<UsageViewProps> = ({ apps, onInspectApp }) => {
+export const UsageView: React.FC<UsageViewProps> = ({
+  apps,
+  isFocusMode = false,
+  onInspectApp,
+}) => {
   const [rawDimension, setDimension] = usePersistentState<UsageDimension>(
     'prismwire_usage_dimension',
     'apps'
@@ -1383,8 +1388,9 @@ export const UsageView: React.FC<UsageViewProps> = ({ apps, onInspectApp }) => {
   );
 
   return (
-    <div className="space-y-6">
+    <div className={isFocusMode ? 'flex flex-1 min-h-0 h-full flex-col overflow-hidden' : 'space-y-6'}>
       {/* Summary Strip */}
+      {!isFocusMode && (
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4 border-b border-slate-200 pb-5 dark:border-slate-800">
         <div>
           <div className="text-xs text-slate-500 dark:text-slate-400">Total Data Transferred</div>
@@ -1430,9 +1436,16 @@ export const UsageView: React.FC<UsageViewProps> = ({ apps, onInspectApp }) => {
           </div>
         </div>
       </div>
+      )}
 
       {/* Controls & Raw List / Pie Chart / Split Container */}
-      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827] overflow-hidden">
+      <section
+        className={
+          isFocusMode
+            ? 'flex flex-1 min-h-0 flex-col bg-white dark:bg-[#111827] overflow-y-auto'
+            : 'rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827] overflow-hidden'
+        }
+      >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
           {/* Dimension Selector */}
           <div className="flex flex-wrap items-center gap-2.5">
@@ -1483,6 +1496,7 @@ export const UsageView: React.FC<UsageViewProps> = ({ apps, onInspectApp }) => {
           </div>
 
           {/* Prominent Raw List | Pie Chart | Chart + List Switcher + Export */}
+          {!isFocusMode && (
           <div className="flex flex-wrap items-center gap-2.5">
             <div
               className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-900"
@@ -1536,17 +1550,24 @@ export const UsageView: React.FC<UsageViewProps> = ({ apps, onInspectApp }) => {
               Export CSV
             </button>
           </div>
+          )}
         </div>
 
         {/* Display Body */}
-        {viewMode === 'list' && renderRawTableSection(false)}
-
-        {viewMode === 'pie' && renderPieSection()}
-
-        {viewMode === 'split' && (
+        {isFocusMode ? (
+          renderPieSection()
+        ) : (
           <>
-            {renderPieSection()}
-            {renderRawTableSection(true)}
+            {viewMode === 'list' && renderRawTableSection(false)}
+
+            {viewMode === 'pie' && renderPieSection()}
+
+            {viewMode === 'split' && (
+              <>
+                {renderPieSection()}
+                {renderRawTableSection(true)}
+              </>
+            )}
           </>
         )}
       </section>

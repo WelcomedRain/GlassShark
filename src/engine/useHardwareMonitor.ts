@@ -44,6 +44,7 @@ export interface HardwareSnapshot {
   diskWriteMBs: number;
   diskUsedGB: number;
   diskTotalGB: number;
+  disks?: { drive: string; usedGB: number; totalGB: number }[];
   diskActivePct: number;
   nicName: string;
   nicLinkMbps: number;
@@ -202,6 +203,7 @@ export function useHardwareMonitor(
             vramTotalGB: hw.vramTotalGB || prev.vramTotalGB,
             diskUsedGB: hw.diskUsedGB || prev.diskUsedGB,
             diskTotalGB: hw.diskTotalGB || prev.diskTotalGB,
+            disks: Array.isArray(hw.disks) && hw.disks.length > 0 ? hw.disks : prev.disks,
             nicName: hw.nicName || prev.nicName,
             nicLinkMbps: hw.nicLinkMbps || prev.nicLinkMbps,
             packetsInPerSec: Math.round(inBps / 920),

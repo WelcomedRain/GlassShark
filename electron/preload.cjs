@@ -31,8 +31,8 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
   windowHideToTray: () => ipcRenderer.invoke('glassshark:win-hide-to-tray'),
   windowToggleFullscreen: () => ipcRenderer.invoke('glassshark:win-toggle-fullscreen'),
   windowRestore: () => ipcRenderer.invoke('glassshark:win-restore'),
-  windowSetViewMode: (mode) =>
-    ipcRenderer.invoke('glassshark:win-set-view-mode', { mode }),
+  windowSetViewMode: (mode, focusTab) =>
+    ipcRenderer.invoke('glassshark:win-set-view-mode', { mode, focusTab }),
   updateTrayBadge: (unreadAlertsCount, isSnoozed) =>
     ipcRenderer.invoke('glassshark:tray-badge', {
       unreadAlertsCount: Number(unreadAlertsCount) || 0,

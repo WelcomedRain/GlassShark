@@ -11,13 +11,14 @@ import {
 import { HardwareSnapshot } from '../engine/useHardwareMonitor';
 import { usePersistentState } from '../hooks/usePersistentState';
 import { ThemeTokens } from '../types/theme';
-import { formatSpeed } from '../utils/format';
+import { formatSpeed, useSpeedUnit } from '../utils/format';
 
 interface HardwareViewProps {
   hardware: HardwareSnapshot;
   currentInBps: number;
   currentOutBps: number;
   tokens: ThemeTokens;
+  isFocusMode?: boolean;
   onInspectApp: (appId: string) => void;
 }
 
@@ -31,13 +32,76 @@ function formatUptime(sec: number): string {
   return `${days}d ${hrs}h ${mins}m`;
 }
 
+function formatDriveCapacity(gb: number): string {
+  if (gb >= 1000) return `${(gb / 1000).toFixed(1)} TB`;
+  return `${Math.round(gb)} GB`;
+}
+
+const RadialArcGauge: React.FC<{
+  pct: number;
+  color: string;
+  valueLabel: string;
+  subLabel: string;
+  size?: number;
+}> = ({ pct, color, valueLabel, subLabel, size = 86 }) => {
+  const r = 34;
+  const c = 2 * Math.PI * r;
+  const arcLen = c * 0.75; // 270° open arc
+  const fillLen = arcLen * Math.min(1, Math.max(0, pct / 100));
+  return (
+    <svg width={size} height={size} viewBox="0 0 86 86" className="shrink-0 select-none">
+      <circle
+        cx="43"
+        cy="43"
+        r={r}
+        fill="none"
+        stroke="currentColor"
+        className="text-slate-200 dark:text-white/[0.1]"
+        strokeWidth="7"
+        strokeDasharray={`${arcLen} ${c}`}
+        strokeLinecap="round"
+        transform="rotate(135 43 43)"
+      />
+      <circle
+        cx="43"
+        cy="43"
+        r={r}
+        fill="none"
+        stroke={color}
+        strokeWidth="7"
+        strokeDasharray={`${fillLen} ${c}`}
+        strokeLinecap="round"
+        transform="rotate(135 43 43)"
+      />
+      <text
+        x="43"
+        y="45"
+        textAnchor="middle"
+        className="fill-slate-900 dark:fill-slate-100 font-mono text-[15px] font-bold"
+      >
+        {valueLabel}
+      </text>
+      <text
+        x="43"
+        y="61"
+        textAnchor="middle"
+        className="fill-slate-500 dark:fill-slate-400 text-[9.5px] font-semibold"
+      >
+        {subLabel}
+      </text>
+    </svg>
+  );
+};
+
 export const HardwareView: React.FC<HardwareViewProps> = ({
   hardware,
   currentInBps,
   currentOutBps,
   tokens,
+  isFocusMode = false,
   onInspectApp,
 }) => {
+  useSpeedUnit();
   const [focus, setFocus] = usePersistentState<ResourceMetricFocus>(
     'prismwire_hardware_focus',
     'cpu'
@@ -194,6 +258,265 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
 
   const ramPct = Math.round((hardware.ramUsedGB / hardware.ramTotalGB) * 100);
   const diskCapPct = Math.round((hardware.diskUsedGB / hardware.diskTotalGB) * 100);
+
+  if (isFocusMode) {
+    const driveList =
+      hardware.disks && hardware.disks.length > 0
+        ? hardware.disks.slice(0, 4)
+        : [{ drive: 'C:\\', usedGB: hardware.diskUsedGB, totalGB: hardware.diskTotalGB }];
+    const topNetProc = [...hardware.processes].sort((a, b) => b.netBps - a.netBps)[0];
+    const cpuLoadLabel =
+      hardware.cpuPct >= 80 ? 'Heavy Load' : hardware.cpuPct >= 40 ? 'Moderate Load' : 'Minimal Load';
+    const cpuClockPct = Math.min(100, Math.round((hardware.cpuClockGhz / 6) * 100));
+    const linkLabel =
+      hardware.nicLinkMbps >= 1000
+        ? `${(hardware.nicLinkMbps / 1000).toFixed(1)} Gbps`
+        : `${hardware.nicLinkMbps} Mbps`;
+
+    return (
+      <div className="flex flex-1 min-h-0 h-full flex-col gap-2.5 overflow-y-auto p-3">
+        {/* Top Row: CPU & GPU/System Radial Arc Cards */}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div className={`rounded-xl border p-3 ${tokens.surface}`}>
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1.5">
+                <Cpu className="h-3.5 w-3.5 text-sky-500" />
+                CPU
+              </span>
+              <span className="font-mono text-[10.5px] normal-case text-emerald-600 dark:text-emerald-400">
+                {cpuLoadLabel}
+              </span>
+            </div>
+            <div className="mt-2 flex items-center gap-3">
+              <RadialArcGauge
+                pct={hardware.cpuPct}
+                color="#0EA5E9"
+                valueLabel={`${hardware.cpuPct}%`}
+                subLabel="Load"
+              />
+              <div className="flex-1 min-w-0 space-y-2 text-[11px]">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500 dark:text-slate-400">Clock</span>
+                    <span className="font-mono tabular-nums font-semibold">
+                      {hardware.cpuClockGhz.toFixed(2)} GHz
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
+                    <div
+                      className="h-full rounded-full bg-sky-500"
+                      style={{ width: `${cpuClockPct}%` }}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500 dark:text-slate-400">Logical Cores</span>
+                    <span className="font-mono tabular-nums font-semibold">
+                      {hardware.cores.length}
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
+                    <div
+                      className="h-full rounded-full bg-violet-500"
+                      style={{ width: `${Math.min(100, Math.max(12, hardware.cpuPct))}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">Uptime</span>
+                  <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                    {formatUptime(hardware.uptimeSeconds)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className={`rounded-xl border p-3 ${tokens.surface}`}>
+            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1.5 shrink-0">
+                <MonitorCog className="h-3.5 w-3.5 text-violet-500" />
+                GPU &amp; Link
+              </span>
+              <span className="truncate font-mono text-[10.5px] normal-case text-slate-500 dark:text-slate-400">
+                {hardware.gpuName}
+              </span>
+            </div>
+            <div className="mt-2 flex items-center gap-3">
+              <RadialArcGauge
+                pct={Math.max(8, hardware.gpuPct)}
+                color="#8B5CF6"
+                valueLabel={`${hardware.vramTotalGB.toFixed(0)} GB`}
+                subLabel="VRAM"
+              />
+              <div className="flex-1 min-w-0 space-y-2 text-[11px]">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500 dark:text-slate-400">NIC Link</span>
+                    <span className="font-mono tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
+                      {linkLabel}
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
+                    <div className="h-full rounded-full bg-emerald-500" style={{ width: '100%' }} />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400 shrink-0">Adapter</span>
+                  <span className="truncate font-mono text-[10.5px] text-slate-600 dark:text-slate-300">
+                    {hardware.nicName}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 dark:text-slate-400">Packets/s</span>
+                  <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                    {hardware.packetsInPerSec + hardware.packetsOutPerSec}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Middle Row: RAM Arc · Live Network · Multi-Drive Storage */}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          <div className={`rounded-xl border p-3 flex flex-col items-center justify-between ${tokens.surface}`}>
+            <div className="flex w-full items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1.5">
+                <MemoryStick className="h-3.5 w-3.5 text-emerald-500" />
+                RAM
+              </span>
+              <span className="font-mono text-[10.5px] normal-case tabular-nums">
+                {hardware.ramUsedGB.toFixed(1)}/{hardware.ramTotalGB.toFixed(0)} GB
+              </span>
+            </div>
+            <div className="mt-1">
+              <RadialArcGauge
+                pct={ramPct}
+                color="#10B981"
+                valueLabel={`${ramPct}%`}
+                subLabel="Used"
+                size={80}
+              />
+            </div>
+          </div>
+
+          <div className={`rounded-xl border p-3 flex flex-col justify-between ${tokens.surface}`}>
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1.5">
+                <Network className="h-3.5 w-3.5 text-sky-500" />
+                Network
+              </span>
+            </div>
+            <div className="my-1.5 space-y-1 text-right">
+              <div className="font-mono text-base font-bold tabular-nums text-sky-600 dark:text-sky-400">
+                ↓ {formatSpeed(currentInBps)}
+              </div>
+              <div className="font-mono text-sm font-bold tabular-nums text-amber-600 dark:text-amber-400">
+                ↑ {formatSpeed(currentOutBps)}
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-500 dark:text-slate-400">
+              <span className="truncate">
+                {topNetProc ? topNetProc.binaryName : 'Idle'}
+              </span>
+              <span className="font-mono tabular-nums shrink-0">
+                {topNetProc ? formatSpeed(topNetProc.netBps) : formatSpeed(0)}
+              </span>
+            </div>
+          </div>
+
+          <div className={`rounded-xl border p-3 flex flex-col justify-between ${tokens.surface}`}>
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1.5">
+                <HardDrive className="h-3.5 w-3.5 text-amber-500" />
+                Storage
+              </span>
+              <span className="font-mono text-[10.5px] normal-case tabular-nums">
+                {driveList.length} {driveList.length === 1 ? 'drive' : 'drives'}
+              </span>
+            </div>
+            <div className="mt-2 space-y-2">
+              {driveList.map((d) => {
+                const pct = Math.min(100, Math.max(2, Math.round((d.usedGB / Math.max(1, d.totalGB)) * 100)));
+                return (
+                  <div key={d.drive} className="text-[11px]">
+                    <div className="flex items-center justify-between font-mono tabular-nums">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        {d.drive}
+                      </span>
+                      <span className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                        {formatDriveCapacity(d.usedGB)} / {formatDriveCapacity(d.totalGB)}
+                      </span>
+                    </div>
+                    <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
+                      <div
+                        className={`h-full rounded-full ${pct >= 85 ? 'bg-red-500' : 'bg-violet-500'}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Row: Compact Top Processes */}
+        <div className={`rounded-xl border p-3 ${tokens.surface}`}>
+          <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1.5">
+            <span>Top Processes</span>
+            <span className="normal-case font-normal">Sorted by {sortBy === 'ramMB' ? 'RAM' : sortBy === 'netBps' ? 'Network' : 'CPU'}</span>
+          </div>
+          <table className="w-full text-left text-[11px]">
+            <thead>
+              <tr className={`border-b ${tokens.border} text-slate-500 dark:text-slate-400`}>
+                <th className="py-1 font-medium">Process</th>
+                <th className="py-1 font-medium text-right">
+                  <button type="button" onClick={() => setSortBy('cpuPct')} className="hover:text-slate-900 dark:hover:text-white">
+                    CPU
+                  </button>
+                </th>
+                <th className="py-1 font-medium text-right">
+                  <button type="button" onClick={() => setSortBy('ramMB')} className="hover:text-slate-900 dark:hover:text-white">
+                    RAM
+                  </button>
+                </th>
+                <th className="py-1 font-medium text-right">
+                  <button type="button" onClick={() => setSortBy('netBps')} className="hover:text-slate-900 dark:hover:text-white">
+                    Network
+                  </button>
+                </th>
+              </tr>
+            </thead>
+            <tbody className={`divide-y ${tokens.divider}`}>
+              {sortedProcesses.slice(0, 4).map((proc) => (
+                <tr
+                  key={proc.id}
+                  onClick={() => proc.appId && onInspectApp(proc.appId)}
+                  className={proc.appId ? 'cursor-pointer hover:bg-slate-50 dark:hover:bg-white/[0.03]' : ''}
+                >
+                  <td className="py-1.5 pr-2 font-medium truncate max-w-[180px]">
+                    {proc.binaryName}
+                  </td>
+                  <td className="py-1.5 px-2 text-right font-mono tabular-nums">
+                    {proc.cpuPct.toFixed(1)}%
+                  </td>
+                  <td className="py-1.5 px-2 text-right font-mono tabular-nums">
+                    {Math.round(proc.ramMB)} MB
+                  </td>
+                  <td className="py-1.5 pl-2 text-right font-mono tabular-nums text-sky-600 dark:text-sky-400">
+                    {formatSpeed(proc.netBps)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

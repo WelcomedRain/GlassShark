@@ -336,8 +336,8 @@ export const GraphView: React.FC<GraphViewProps> = ({
         >
           {(
             [
-              { id: 'bytes', label: 'MB/s' },
               { id: 'bits', label: 'Mbps' },
+              { id: 'bytes', label: 'MB/s' },
             ] as { id: SpeedUnit; label: string }[]
           ).map((item) => (
             <button

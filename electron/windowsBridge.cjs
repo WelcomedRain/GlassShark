@@ -254,7 +254,17 @@ $ErrorActionPreference = 'SilentlyContinue'
 $cpuObj = Get-CimInstance Win32_Processor | Select-Object -First 1
 $osObj = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1
 $gpuObj = Get-CimInstance Win32_VideoController | Select-Object -First 1
-$diskObj = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'" | Select-Object -First 1
+$diskObjs = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Sort-Object DeviceID | ForEach-Object {
+  $tot = if ($_.Size) { [math]::Round(([double]$_.Size / 1GB), 0) } else { 0 }
+  $free = if ($_.FreeSpace) { [math]::Round(([double]$_.FreeSpace / 1GB), 0) } else { 0 }
+  [PSCustomObject]@{
+    drive = "$($_.DeviceID)\\"
+    usedGB = [math]::Max(0, ($tot - $free))
+    totalGB = $tot
+  }
+})
+$diskObj = $diskObjs | Where-Object { $_.drive -eq 'C:\' } | Select-Object -First 1
+if ($null -eq $diskObj) { $diskObj = $diskObjs | Select-Object -First 1 }
 $nicObj = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Select-Object -First 1
 
 $topProcs = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 14 | ForEach-Object {
@@ -270,9 +280,8 @@ $totalRamGB = if ($osObj.TotalVisibleMemorySize) { [math]::Round(([double]$osObj
 $freeRamGB = if ($osObj.FreePhysicalMemory) { [math]::Round(([double]$osObj.FreePhysicalMemory / 1MB), 1) } else { 8.0 }
 $usedRamGB = [math]::Round([math]::Max(0.5, ($totalRamGB - $freeRamGB)), 1)
 
-$diskTotalGB = if ($diskObj.Size) { [math]::Round(([double]$diskObj.Size / 1GB), 0) } else { 512 }
-$diskFreeGB = if ($diskObj.FreeSpace) { [math]::Round(([double]$diskObj.FreeSpace / 1GB), 0) } else { 200 }
-$diskUsedGB = [math]::Max(0, ($diskTotalGB - $diskFreeGB))
+$diskTotalGB = if ($diskObj -and $diskObj.totalGB) { [int]$diskObj.totalGB } else { 512 }
+$diskUsedGB = if ($diskObj -and $null -ne $diskObj.usedGB) { [int]$diskObj.usedGB } else { 0 }
 
 $uptimeSec = 0
 if ($osObj.LastBootUpTime) {
@@ -296,6 +305,7 @@ $result = [PSCustomObject]@{
   vramTotalGB = if ($gpuObj.AdapterRAM -and $gpuObj.AdapterRAM -gt 0) { [math]::Round(([double]$gpuObj.AdapterRAM / 1GB), 1) } else { 4.0 }
   diskUsedGB = $diskUsedGB
   diskTotalGB = $diskTotalGB
+  disks = $diskObjs
   nicName = if ($nicObj.InterfaceDescription) { $nicObj.InterfaceDescription } else { 'Windows Network Adapter' }
   nicLinkMbps = $linkMbps
   uptimeSeconds = $uptimeSec
@@ -675,6 +685,13 @@ async function pollHardwareSnapshot() {
     vramTotalGB: Number(raw.vramTotalGB) || 4,
     diskUsedGB: Number(raw.diskUsedGB) || 0,
     diskTotalGB: Number(raw.diskTotalGB) || 512,
+    disks: asArray(raw.disks)
+      .filter((d) => d && d.drive && Number(d.totalGB) > 0)
+      .map((d) => ({
+        drive: String(d.drive),
+        usedGB: Math.max(0, Number(d.usedGB) || 0),
+        totalGB: Math.max(1, Number(d.totalGB) || 1),
+      })),
     nicName: String(raw.nicName || 'Windows Network Adapter'),
     nicLinkMbps: Number(raw.nicLinkMbps) || 1000,
     uptimeSeconds: Number(raw.uptimeSeconds) || Math.round(os.uptime()),

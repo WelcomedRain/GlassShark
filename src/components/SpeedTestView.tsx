@@ -44,6 +44,7 @@ interface SpeedTestViewProps {
   devices: NetworkDevice[];
   tokens: ThemeTokens;
   isWindowsDesktop: boolean;
+  isFocusMode?: boolean;
 }
 
 const HISTORY_STORAGE_KEY = 'glassshark_speedtest_history_v1';
@@ -146,6 +147,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
   devices,
   tokens,
   isWindowsDesktop,
+  isFocusMode = false,
 }) => {
   const [history, setHistory] = useState<SpeedTestRecord[]>(() => loadHistory());
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
@@ -898,8 +900,9 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
       : null;
 
   return (
-    <div className="space-y-5">
+    <div className={isFocusMode ? 'flex flex-1 min-h-0 h-full flex-col overflow-y-auto p-3' : 'space-y-5'}>
       {/* Clean Minimalist Section Header */}
+      {!isFocusMode && (
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-semibold tracking-tight">Internet Speed Test</h2>
@@ -942,6 +945,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {errorMessage && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-500/30 bg-red-500/[0.08] px-4 py-3 text-xs text-red-700 dark:text-red-300">
@@ -957,13 +961,21 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
       )}
 
       {/* Primary Hero Split: Wider Instrument Panel (8 cols) + Connection & Readiness Sidebar (4 cols) */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-stretch">
+      <div
+        className={
+          isFocusMode
+            ? 'flex flex-1 flex-col min-h-0'
+            : 'grid grid-cols-1 gap-5 lg:grid-cols-12 items-stretch'
+        }
+      >
         {/* Left Main Instrument Panel */}
         <section
-          className={`relative lg:col-span-8 flex flex-col justify-between rounded-xl border p-5 sm:p-6 ${tokens.surface}`}
+          className={`relative ${
+            isFocusMode ? 'flex-1' : 'lg:col-span-8'
+          } flex flex-col justify-between rounded-xl border p-4 sm:p-5 ${tokens.surface}`}
         >
-          {/* Top Bar: Idle headline disappears on start; 1. Ping -> 2. Single-Stream -> 3. Multi-Stream stays anchored right */}
-          <div className="flex flex-wrap items-center justify-between gap-2 min-h-[20px]">
+          {/* Top Bar: Focus replaces 3-step caption with Run Test / Stop button in upper-right */}
+          <div className="flex flex-wrap items-center justify-between gap-2 min-h-[24px]">
             <div
               className={`text-xs font-medium text-slate-500 dark:text-slate-400 transition-opacity duration-200 ${
                 isIdle ? 'opacity-100' : 'opacity-0 pointer-events-none select-none'
@@ -971,6 +983,29 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             >
               Ready to test your connection
             </div>
+            {isFocusMode ? (
+              <div className="ml-auto flex items-center gap-2">
+                {isRunning ? (
+                  <button
+                    type="button"
+                    onClick={handleCancelTest}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-red-600 px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-red-500 whitespace-nowrap"
+                  >
+                    <Square className="h-3 w-3 fill-current" />
+                    Stop Test
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleStartTest}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-sky-500 whitespace-nowrap"
+                  >
+                    <Play className="h-3 w-3 fill-current" />
+                    Run Test
+                  </button>
+                )}
+              </div>
+            ) : (
             <div className="ml-auto flex items-center gap-2 text-xs font-medium">
               <span
                 className={
@@ -1012,6 +1047,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                 3. Multi-Stream
               </span>
             </div>
+            )}
           </div>
 
           {/* Upper-Left Docked Compact Single-Stream Box (glides into upper-left corner without shifting Hero Meter) */}
@@ -1532,6 +1568,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
         </section>
 
         {/* Right Column: Visual Route, Connection Details & Real-World Capability Readiness (4 cols) */}
+        {!isFocusMode && (
         <aside className="lg:col-span-4 flex flex-col gap-5">
           {/* Connection & Server Context */}
           <div className={`rounded-xl border p-5 ${tokens.surface}`}>
@@ -1745,9 +1782,12 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             </div>
           </div>
         </aside>
+        )}
       </div>
 
-      {/* 4-Column Structured Telemetry Strip */}
+      {/* 4-Column Structured Telemetry Strip + Persistent Run History */}
+      {!isFocusMode && (
+      <>
       <div
         className={`grid grid-cols-1 divide-y sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x rounded-xl border ${tokens.surface} ${tokens.divider}`}
       >
@@ -2061,6 +2101,8 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
           </div>
         )}
       </section>
+      </>
+      )}
     </div>
   );
 };

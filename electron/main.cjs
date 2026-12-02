@@ -15,12 +15,21 @@ const ICON_ICO_PATH = path.join(__dirname, '..', 'build', 'icon.ico');
 const ICON_PNG_PATH = path.join(__dirname, '..', 'build', 'icon.png');
 const TRAY_ICON_PATH = path.join(__dirname, '..', 'build', 'tray-icon.png');
 
-const MIN_WIN_WIDTH = 500;
-const MIN_WIN_HEIGHT = 360;
+const MIN_WIN_WIDTH = 420;
+const MIN_WIN_HEIGHT = 260;
 const TASKBAR_SNAP_PX = 14;
+const VALID_FOCUS_TABS = new Set(['graph', 'map', 'devices', 'speed', 'usage', 'hardware']);
 const DEFAULT_MODE_BOUNDS = {
   expanded: { width: 1360, height: 860 },
-  focus: { width: 840, height: 520 },
+  focus: { width: 980, height: 340 },
+};
+const DEFAULT_FOCUS_VIEW_BOUNDS = {
+  graph: { width: 980, height: 340 },
+  map: { width: 860, height: 520 },
+  devices: { width: 780, height: 560 },
+  speed: { width: 580, height: 560 },
+  usage: { width: 660, height: 480 },
+  hardware: { width: 640, height: 520 },
 };
 
 let mainWindow = null;
@@ -31,6 +40,7 @@ let updater = null;
 let eeroClient = null;
 let aiAnalyst = null;
 let currentViewMode = 'expanded';
+let currentFocusTab = 'graph';
 let isApplyingBounds = false;
 let modeBoundsStore = null;
 let updateCheckStartupTimer = null;
@@ -87,12 +97,25 @@ function normalizeBoundsEntry(b, fallback) {
   return out;
 }
 
+function buildDefaultFocusViews(legacyFocus) {
+  const out = {};
+  for (const tab of VALID_FOCUS_TABS) {
+    out[tab] =
+      tab === 'graph' && isValidBoundsObj(legacyFocus)
+        ? normalizeBoundsEntry(legacyFocus, DEFAULT_FOCUS_VIEW_BOUNDS.graph)
+        : { ...DEFAULT_FOCUS_VIEW_BOUNDS[tab] };
+  }
+  return out;
+}
+
 function loadModeBoundsStore() {
   if (modeBoundsStore) return modeBoundsStore;
   const fallback = {
     activeMode: 'expanded',
+    activeFocusTab: 'graph',
     expanded: { ...DEFAULT_MODE_BOUNDS.expanded },
     focus: { ...DEFAULT_MODE_BOUNDS.focus },
+    focusViews: buildDefaultFocusViews(null),
   };
   try {
     const raw = fs.readFileSync(getBoundsStorePath(), 'utf8');
@@ -102,15 +125,32 @@ function loadModeBoundsStore() {
       if (isValidBoundsObj(parsed) && !parsed.expanded && !parsed.focus) {
         modeBoundsStore = {
           activeMode: 'expanded',
+          activeFocusTab: 'graph',
           expanded: normalizeBoundsEntry(parsed, DEFAULT_MODE_BOUNDS.expanded),
           focus: { ...DEFAULT_MODE_BOUNDS.focus },
+          focusViews: buildDefaultFocusViews(null),
         };
         return modeBoundsStore;
       }
+      const focusViews = buildDefaultFocusViews(parsed.focus);
+      if (parsed.focusViews && typeof parsed.focusViews === 'object') {
+        for (const tab of VALID_FOCUS_TABS) {
+          if (parsed.focusViews[tab]) {
+            focusViews[tab] = normalizeBoundsEntry(
+              parsed.focusViews[tab],
+              DEFAULT_FOCUS_VIEW_BOUNDS[tab]
+            );
+          }
+        }
+      }
       modeBoundsStore = {
         activeMode: parsed.activeMode === 'focus' ? 'focus' : 'expanded',
+        activeFocusTab: VALID_FOCUS_TABS.has(parsed.activeFocusTab)
+          ? parsed.activeFocusTab
+          : 'graph',
         expanded: normalizeBoundsEntry(parsed.expanded, DEFAULT_MODE_BOUNDS.expanded),
         focus: normalizeBoundsEntry(parsed.focus, DEFAULT_MODE_BOUNDS.focus),
+        focusViews,
       };
       return modeBoundsStore;
     }
@@ -259,7 +299,7 @@ function enforceTaskbarBoundary(win, { isResize = false, snapToTaskbar = false }
   }
 }
 
-function saveWindowBounds(win, explicitMode) {
+function saveWindowBounds(win, explicitMode, explicitFocusTab) {
   if (
     !win ||
     win.isDestroyed() ||
@@ -276,29 +316,49 @@ function saveWindowBounds(win, explicitMode) {
   const store = loadModeBoundsStore();
   const bounds = win.getBounds();
   if (!isValidBoundsObj(bounds)) return;
-  store[mode] = {
+  const entry = {
     x: bounds.x,
     y: bounds.y,
     width: bounds.width,
     height: bounds.height,
   };
+  if (mode === 'focus') {
+    const tab = VALID_FOCUS_TABS.has(explicitFocusTab) ? explicitFocusTab : currentFocusTab;
+    if (!store.focusViews) store.focusViews = buildDefaultFocusViews(store.focus);
+    store.focusViews[tab] = entry;
+    store.focus = entry;
+    store.activeFocusTab = tab;
+  } else {
+    store.expanded = entry;
+  }
   store.activeMode = mode;
   writeModeBoundsStore();
 }
 
-function applyViewModeBounds(nextMode) {
+function applyViewModeBounds(nextMode, nextFocusTab) {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   if (nextMode !== 'expanded' && nextMode !== 'focus' && nextMode !== 'compact') {
     return false;
   }
 
   const prevMode = currentViewMode;
-  // Save the outgoing mode's exact manual size & placement before switching away
-  if ((prevMode === 'expanded' || prevMode === 'focus') && prevMode !== nextMode) {
-    saveWindowBounds(mainWindow, prevMode);
+  const prevFocusTab = currentFocusTab;
+  const targetFocusTab =
+    nextMode === 'focus' && VALID_FOCUS_TABS.has(nextFocusTab)
+      ? nextFocusTab
+      : currentFocusTab;
+
+  // Save the outgoing mode/tab's exact manual size & placement before switching away
+  const modeChanged = prevMode !== nextMode;
+  const focusTabChanged = prevMode === 'focus' && nextMode === 'focus' && prevFocusTab !== targetFocusTab;
+  if ((prevMode === 'expanded' || prevMode === 'focus') && (modeChanged || focusTabChanged)) {
+    saveWindowBounds(mainWindow, prevMode, prevFocusTab);
   }
 
   currentViewMode = nextMode;
+  if (nextMode === 'focus') {
+    currentFocusTab = targetFocusTab;
+  }
 
   // Compact mode leaves native bounds unchanged per user preference
   if (nextMode === 'compact') {
@@ -307,9 +367,17 @@ function applyViewModeBounds(nextMode) {
 
   const store = loadModeBoundsStore();
   store.activeMode = nextMode;
+  if (nextMode === 'focus') {
+    store.activeFocusTab = targetFocusTab;
+  }
   writeModeBoundsStore();
 
-  const savedEntry = store[nextMode] || DEFAULT_MODE_BOUNDS[nextMode];
+  const savedEntry =
+    nextMode === 'focus'
+      ? (store.focusViews && store.focusViews[targetFocusTab]) ||
+        DEFAULT_FOCUS_VIEW_BOUNDS[targetFocusTab] ||
+        DEFAULT_MODE_BOUNDS.focus
+      : store.expanded || DEFAULT_MODE_BOUNDS.expanded;
   const target = clampBoundsToWorkArea(savedEntry, {
     snapToTaskbar: false,
     constrainX: true,
@@ -448,8 +516,15 @@ function createTray() {
 function createMainWindow() {
   const store = loadModeBoundsStore();
   currentViewMode = store.activeMode === 'focus' ? 'focus' : 'expanded';
+  currentFocusTab = VALID_FOCUS_TABS.has(store.activeFocusTab) ? store.activeFocusTab : 'graph';
+  const startupEntry =
+    currentViewMode === 'focus'
+      ? (store.focusViews && store.focusViews[currentFocusTab]) ||
+        DEFAULT_FOCUS_VIEW_BOUNDS[currentFocusTab] ||
+        DEFAULT_MODE_BOUNDS.focus
+      : store.expanded || DEFAULT_MODE_BOUNDS.expanded;
   const initialBounds = clampBoundsToWorkArea(
-    store[currentViewMode] || DEFAULT_MODE_BOUNDS[currentViewMode],
+    startupEntry,
     { snapToTaskbar: false, constrainX: true }
   );
   const windowIcon = loadNativeImageFromCandidates([ICON_PNG_PATH, ICON_ICO_PATH]);
@@ -647,7 +722,8 @@ function registerIpcHandlers() {
   ipcMain.handle('glassshark:win-set-view-mode', (event, payload) => {
     if (!isTrustedSender(event)) return false;
     const mode = payload && typeof payload.mode === 'string' ? payload.mode : '';
-    return applyViewModeBounds(mode);
+    const focusTab = payload && typeof payload.focusTab === 'string' ? payload.focusTab : undefined;
+    return applyViewModeBounds(mode, focusTab);
   });
 
   ipcMain.handle('glassshark:tray-badge', (event, payload) => {
