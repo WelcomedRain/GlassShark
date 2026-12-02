@@ -43,15 +43,15 @@ Modern Windows systems constantly open dozens of background connections—update
 
 ### Privacy-First AI Threat Analyst (Optional, Bring Your Own Key or 100% Offline)
 ![GlassShark Security Alerts with AI Threat Analyst](docs/screenshots/alerts-ai.png)
-* Off by default—nothing is ever sent automatically or in the background.
+* Off by default (`AI: Off` / `AI: Ready` standby indicator)—nothing is ever sent automatically or in the background.
 * Supports **Google Gemini**, **OpenAI**, **Anthropic Claude**, and **Local Ollama** (100% offline on your PC).
-* Click **Evaluate with AI** on any Traffic Warning, New LAN Device alert, or live Threat Popup to get a plain-English verdict, red-flag breakdown, recommended next steps, and inline follow-up questions.
-* **Built-in privacy guardrails:** Redacts your public IP, Windows username paths, and device MAC suffixes (sending only the 3-byte hardware vendor OUI like `EC:30:DD`), never sends packet payloads, and lets you inspect the exact redacted JSON before trusting any output.
+* Click **Analyze** on any Traffic Warning, New LAN Device alert, or live Threat Popup to get a plain-English verdict, red-flag breakdown, recommended next steps, and inline follow-up questions. Reviewed alerts collapse cleanly behind a single **Review** toggle.
+* **Built-in privacy guardrails:** Redacts incidental IPv4/IPv6 addresses, Windows username paths, and device MAC suffixes (sending only the 3-byte hardware vendor OUI like `EC:30:DD`), never sends packet payloads, and lets you inspect the exact redacted JSON sent to the AI.
 
 ### Visual Bandwidth Usage & Host Firewall
 ![GlassShark Usage Breakdown](docs/screenshots/usage.png)
 * Interactive donut + table breakdown across **Applications**, **Connection Types**, **Traffic Types**, **Remote Hosts**, **Categories**, and **Countries**, with CSV export.
-* Real **Windows Defender Firewall** integration (block/unblock executables, custom IP/port/domain rules, Ask-to-Connect mode, and one-click **Pause Internet** lockdown).
+* Real **Windows Defender Firewall** integration (block/unblock executables, custom IP/port/domain rules, Ask-to-Connect mode, and one-click dual-stack **IPv4 + IPv6 Pause Internet** lockdown).
 
 ### World Connection Map
 ![GlassShark World Connection Map](docs/screenshots/world-map.png)
@@ -72,7 +72,7 @@ Modern Windows systems constantly open dozens of background connections—update
   * **Focus:** Streamlined compact monitor for keeping an eye on live throughput and threats while working in other apps.
   * **Compact:** Minimal floating traffic bar for at-a-glance In/Out speed and alert badges.
 * **Smart Per-Mode Window Memory & Dynamic Scaling:** GlassShark remembers your exact window size and screen position separately for **Expanded** and **Focus** modes, snaps cleanly above the Windows 11 taskbar, dynamically scales charts and layouts as you resize, and minimizes quietly to the Windows system tray.
-* **Themes & Navigation Layouts:** Switch between **Arctic Glass** (default light), **Obsidian**, and **Midnight** themes across **Horizontal Glass**, **Command Rail**, and **Instrument** layouts—with built-in GitHub release update checks.
+* **Themes, Shortcuts & Verified Updates:** Switch between **Arctic Glass** (default light), **Obsidian**, and **Midnight** themes across **Horizontal Glass**, **Command Rail**, and **Instrument** layouts—with a first-launch Desktop shortcut & Windows startup setup prompt, plus pre-configured GitHub updates verified with mandatory **SHA-256** checksums.
 
 ---
 
@@ -127,8 +127,9 @@ npm run dist:win
 
 ## Privacy & Security
 
-* **100% local telemetry:** GlassShark runs locally on your machine and has no telemetry backend.
-* **Encrypted local storage:** Optional eero sync tokens and AI API keys are encrypted at rest with Windows DPAPI (`Electron safeStorage`).
+* **100% local telemetry & zero startup calls:** GlassShark runs locally on your machine with no telemetry backend and no external font/CDN fetches on launch.
+* **Fail-closed encrypted local storage:** Optional eero sync tokens and AI API keys are encrypted at rest with Windows DPAPI (`Electron safeStorage`) and are never written in plaintext—GlassShark refuses to store credentials if OS encryption is unavailable.
+* **Fail-closed SHA-256 update verification:** Built-in GitHub updates strictly verify every downloaded release against `SHA256SUMS.txt` and discard unverified downloads.
 * See [SECURITY.md](SECURITY.md) for vulnerability reporting and security architecture details.
 
 ---
