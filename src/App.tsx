@@ -128,7 +128,7 @@ export default function App() {
     'none'
   );
   const autoSelectedEeroRef = useRef(false);
-  const [currentAppVersion, setCurrentAppVersion] = useState('1.0.19');
+  const [currentAppVersion, setCurrentAppVersion] = useState('1.0.20');
 
   useEffect(() => {
     const api = typeof window !== 'undefined' ? window.glasssharkDesktop : undefined;

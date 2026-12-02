@@ -238,7 +238,7 @@ export const ThreatInterventionPopup: React.FC<ThreatInterventionPopupProps> = (
             className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-500/20 dark:text-sky-300 whitespace-nowrap transition-colors"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            {showAiEval ? 'Hide AI' : 'Evaluate with AI'}
+            {showAiEval ? 'Hide AI' : 'Analyze'}
           </button>
           <button
             type="button"

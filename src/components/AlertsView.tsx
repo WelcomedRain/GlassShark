@@ -238,11 +238,16 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   const [search, setSearch] = useState('');
   // All threat assessments always start collapsed on every visit to Alerts
   const [expandedAlertIds, setExpandedAlertIds] = useState<Record<string, boolean>>({});
+  const [reviewOpenIds, setReviewOpenIds] = useState<Record<string, boolean>>({});
   const [aiOpenIds, setAiOpenIds] = useState<Record<string, boolean>>({});
   const [aiCache, setAiCache] = useState<Record<string, AiEvaluationResult>>({});
 
   const toggleExplain = (id: string) => {
     setExpandedAlertIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const toggleReviewActions = (id: string) => {
+    setReviewOpenIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   const toggleAiEval = (id: string) => {
@@ -366,11 +371,17 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
             <button
               type="button"
               onClick={onOpenAiSettings}
-              className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/35 bg-sky-500/[0.08] px-2.5 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-500/15 dark:text-sky-300 whitespace-nowrap"
-              title="Configure AI Threat Analyst provider, encrypted API key, and privacy guardrails"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap transition-colors"
+              title="Configure on-demand AI Threat Analyst settings"
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>AI Analyst{aiConfig?.enabled ? ' · On' : ''}</span>
+              <Sparkles
+                className={`h-3.5 w-3.5 ${
+                  aiConfig?.enabled
+                    ? 'text-sky-600 dark:text-sky-400'
+                    : 'text-slate-400 dark:text-slate-500'
+                }`}
+              />
+              <span>{aiConfig?.enabled ? 'AI: Ready' : 'AI: Off'}</span>
             </button>
           )}
           <div
@@ -567,69 +578,101 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Column 3: Direct Remediation Actions */}
+                  {/* Column 3: Direct Remediation Actions (Reviewed alerts collapse cleanly behind a single Review button) */}
                   <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => toggleAiEval(alert.id)}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-500/20 dark:text-sky-300 whitespace-nowrap transition-colors"
-                      title="Ask AI Threat Analyst to evaluate sanitized metadata for this alert"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>{aiOpenIds[alert.id] ? 'Hide AI' : 'Evaluate with AI'}</span>
-                    </button>
-
-                    {linkedApp && (
+                    {alert.acknowledged && !reviewOpenIds[alert.id] ? (
                       <button
                         type="button"
-                        onClick={() => onBlockApp(linkedApp.id)}
-                        disabled={isAppBlocked}
-                        className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                          isAppBlocked
-                            ? 'border border-slate-200 text-slate-500 dark:border-slate-700 dark:text-slate-400'
-                            : 'bg-red-600 text-white hover:bg-red-500'
-                        }`}
+                        onClick={() => toggleReviewActions(alert.id)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100 whitespace-nowrap transition-colors"
+                        title="Show Analyze, Block, and Delete options for this reviewed alert"
                       >
-                        <ShieldBan className="h-3.5 w-3.5" />
-                        {isAppBlocked ? 'Process Blocked' : 'Block Process'}
+                        <span>Review</span>
+                        <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
                       </button>
-                    )}
-
-                    {alert.remoteIp &&
-                      !alert.remoteIp.startsWith('192.168.') &&
-                      alert.remoteIp !== '1.1.1.1' && (
+                    ) : (
+                      <>
                         <button
                           type="button"
-                          onClick={() =>
-                            onAddIpRule(alert.remoteIp!, `Blocked from alert: ${alert.type}`)
-                          }
-                          className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 whitespace-nowrap hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                          onClick={() => toggleAiEval(alert.id)}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-500/20 dark:text-sky-300 whitespace-nowrap transition-colors"
+                          title="Analyze sanitized metadata for this alert with AI"
                         >
-                          Block IP
+                          <Sparkles className="h-3.5 w-3.5" />
+                          <span>{aiOpenIds[alert.id] ? 'Hide AI' : 'Analyze'}</span>
                         </button>
-                      )}
 
-                    {!alert.acknowledged && (
-                      <button
-                        type="button"
-                        onClick={() => onAcknowledge(alert.id)}
-                        className="rounded-md border border-slate-300 p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-                        title="Mark as reviewed"
-                        aria-label="Mark alert as reviewed"
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                      </button>
+                        {linkedApp && (
+                          <button
+                            type="button"
+                            onClick={() => onBlockApp(linkedApp.id)}
+                            disabled={isAppBlocked}
+                            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                              isAppBlocked
+                                ? 'border border-slate-200 text-slate-500 dark:border-slate-700 dark:text-slate-400'
+                                : 'bg-red-600 text-white hover:bg-red-500'
+                            }`}
+                          >
+                            <ShieldBan className="h-3.5 w-3.5" />
+                            {isAppBlocked ? 'Process Blocked' : 'Block Process'}
+                          </button>
+                        )}
+
+                        {alert.remoteIp &&
+                          !alert.remoteIp.startsWith('192.168.') &&
+                          alert.remoteIp !== '1.1.1.1' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onAddIpRule(alert.remoteIp!, `Blocked from alert: ${alert.type}`)
+                              }
+                              className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 whitespace-nowrap hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                            >
+                              Block IP
+                            </button>
+                          )}
+
+                        {!alert.acknowledged && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReviewOpenIds((prev) => {
+                                const next = { ...prev };
+                                delete next[alert.id];
+                                return next;
+                              });
+                              onAcknowledge(alert.id);
+                            }}
+                            className="rounded-md border border-slate-300 p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                            title="Mark as reviewed"
+                            aria-label="Mark alert as reviewed"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => onDismiss(alert.id)}
+                          className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-red-600 dark:hover:bg-slate-800 dark:hover:text-red-400"
+                          title="Delete alert"
+                          aria-label="Delete alert"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+
+                        {alert.acknowledged && (
+                          <button
+                            type="button"
+                            onClick={() => toggleReviewActions(alert.id)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                            title="Collapse review options"
+                          >
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </>
                     )}
-
-                    <button
-                      type="button"
-                      onClick={() => onDismiss(alert.id)}
-                      className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                      title="Dismiss alert"
-                      aria-label="Dismiss alert"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
                   </div>
                 </div>
 

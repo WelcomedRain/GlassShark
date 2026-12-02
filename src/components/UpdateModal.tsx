@@ -51,7 +51,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const [autoCheckOnStartup, setAutoCheckOnStartup] = useState(true);
   const [checkIntervalMinutes, setCheckIntervalMinutes] = useState(120);
   const [autoInstallUpdates, setAutoInstallUpdates] = useState(false);
-  const [currentVersion, setCurrentVersion] = useState('1.0.19');
+  const [currentVersion, setCurrentVersion] = useState('1.0.20');
   const [installDir, setInstallDir] = useState('');
   const [lastUpdateLog, setLastUpdateLog] = useState('');
   const [showUpdateLog, setShowUpdateLog] = useState(false);
@@ -78,7 +78,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             typeof cfg.checkIntervalMinutes === 'number' ? cfg.checkIntervalMinutes : 120
           );
           setAutoInstallUpdates(Boolean(cfg.autoInstallUpdates));
-          setCurrentVersion(cfg.currentVersion || '1.0.19');
+          setCurrentVersion(cfg.currentVersion || '1.0.20');
           setInstallDir(cfg.installDir || '');
           setLastUpdateLog(cfg.lastUpdateLog || '');
         })
