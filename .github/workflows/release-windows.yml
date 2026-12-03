@@ -93,13 +93,65 @@ jobs:
           }
           $lines | Set-Content -Path release/SHA256SUMS.txt -Encoding ascii
 
+      - name: Build release notes from CHANGELOG.md
+        if: steps.meta.outputs.should_build == 'true'
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $version = $tag -replace '^[vV]', ''
+          $section = $null
+          $prevVersion = $null
+
+          if (Test-Path CHANGELOG.md) {
+            $lines = @(Get-Content CHANGELOG.md)
+            $startRe = '^##\s+\[?[vV]?' + [regex]::Escape($version) + '\]?(\s|$)'
+            $start = -1
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+              if ($lines[$i] -match $startRe) { $start = $i; break }
+            }
+            if ($start -ge 0) {
+              $end = $lines.Count
+              for ($j = $start + 1; $j -lt $lines.Count; $j++) {
+                if ($lines[$j] -match '^##\s') {
+                  $end = $j
+                  if ($lines[$j] -match '^##\s+\[?[vV]?([0-9]+\.[0-9]+\.[0-9]+)') {
+                    $prevVersion = $Matches[1]
+                  }
+                  break
+                }
+              }
+              if ($end -gt ($start + 1)) {
+                $section = ($lines[($start + 1)..($end - 1)] -join "`n").Trim()
+              }
+            }
+          }
+
+          if ([string]::IsNullOrWhiteSpace($section)) {
+            Write-Host "::warning title=No changelog entry::CHANGELOG.md has no section for $version. Publishing $tag with a minimal body - add a '## [$version] - YYYY-MM-DD' section and edit the release."
+            $body = "GlassShark $tag"
+          } else {
+            Write-Host "Using CHANGELOG.md section for $version."
+            $body = $section
+          }
+
+          if ($prevVersion) {
+            $body = $body + "`n`n**Full Changelog**: https://github.com/$env:REPO/compare/v$prevVersion...$tag"
+          }
+
+          Set-Content -Path release-notes.md -Value $body -Encoding utf8
+          Write-Host "--- release-notes.md ---"
+          Get-Content release-notes.md
+
       - name: Publish GitHub Release
         if: steps.meta.outputs.should_build == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: GlassShark ${{ steps.meta.outputs.tag }}
-          generate_release_notes: true
+          body_path: release-notes.md
           files: |
             release/*.exe
             release/*.zip

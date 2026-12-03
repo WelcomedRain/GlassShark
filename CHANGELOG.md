@@ -1,0 +1,57 @@
+# Changelog
+
+All notable changes to GlassShark are recorded here.
+
+The release workflow reads this file: when a release is published, the section
+matching that version becomes the GitHub release notes, which GlassShark also
+shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
+at the top before bumping the version in `package.json`.
+
+## [1.0.25] - 2026-12-03
+
+- Roughly 80% less CPU used by the Dashboard.
+- The Global Map now resolves endpoints to city level, and detects both local and remote VPN connections.
+- Fixed saved Dashboard tiles being rescaled when the window changed size programmatically.
+- The "Expanded" view is now called "Normal."
+
+## [1.0.24] - 2026-12-03
+
+- Tray and taskbar alert badges now persist.
+- Focus All desktop widgets.
+- Fixed Dashboard tile drag and resize.
+- "All" moved to the end of the Focus bar.
+- Clearer Dashboard Locked/Unlocked label, with a hint explaining what it does.
+
+## [1.0.23] - 2026-12-03
+
+New: Dashboard.
+
+- A single-window, magnetic snap-tile Dashboard with a detached, resizable nav bar.
+- Multiple named dashboards, each remembering its own window size and position.
+- Unit Lock scales tiles proportionally as you resize the window.
+- Zero-margin perimeter Fit Window snap, and a draggable height for the Graph throughput row.
+- Reset Layout moved into the Dashboard menu.
+
+Focus mode:
+
+- Focus widgets are now remembered per page for Graph, Map, Devices, Speed, Usage and Hardware.
+- Mbps is now the default unit; fixed Map fullscreen.
+- Speed test handles HTTP 429 from the test endpoint and remembers your last run.
+- Larger hardware gauges, a network sparkline, and a minimum width for the usage donut.
+- Fixed the upload phase using the wrong byte counter.
+
+## [1.0.22] - 2026-12-02
+
+- Fixed streaming on the 15m, 1h and 24h traffic graphs.
+- Improved Y-axis scaling so throughput spikes no longer flatten the rest of the timeline.
+- Added a MB/s ↔ Mbps toggle.
+
+## [1.0.21] - 2026-12-02
+
+Security hardening release.
+
+- Updates now refuse to install unless the download's SHA-256 matches the published checksum. Previously a missing or unreadable `SHA256SUMS.txt` let the installer run unverified.
+- Pause Internet now blocks IPv6 as well as IPv4. On a dual-stack connection, lockdown previously left IPv6 traffic untouched.
+- AI Threat Analyst API keys are never written to disk in plaintext. If Windows DPAPI is unavailable, the key is kept in memory only instead of falling back to an unencrypted file.
+- Alert metadata sent to an AI provider now has IP addresses redacted: public addresses are removed entirely, private addresses are masked to their subnet, and only the single endpoint you asked about is preserved.
+- Removed the Google Fonts request from startup. GlassShark no longer makes any network request you didn't ask for. Fonts are bundled locally.
