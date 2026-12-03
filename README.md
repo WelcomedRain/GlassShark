@@ -25,9 +25,10 @@ Modern Windows systems constantly open dozens of background connections—update
 ## Key Features
 
 ### Live Traffic Graph & Per-App Bandwidth
-* Smooth, continuous real-time inbound/outbound throughput ribbons (`5m`, `15m`, `1h`, `24h`) with per-application stacked breakdown.
+* Smooth, continuous real-time inbound/outbound throughput ribbons (`5m`, `15m`, `1h`, `24h`) backed by tiered 24-hour real history retention and per-application stacked breakdown.
+* One-click **`Mbps` | `MB/s`** unit toggle (defaulting to `Mbps` to match Windows Task Manager and ISP speeds) with responsive power-curve Y-axis scaling and a draggable **Inbound Throughput** row height in Focus and Dashboard modes.
 * Inline security alert markers plotted directly on the traffic timeline so you can correlate traffic spikes with suspicious events.
-* Filter active processes, inspect remote hosts/ports/countries, and block or trust any executable in one click.
+* Filter active processes, inspect remote hosts/ports/cities, and block or trust any executable in one click.
 
 ### Hybrid Local Network Topology & Optional eero Mesh Sync
 ![GlassShark Local Network Topology](docs/screenshots/topology.png)
@@ -53,26 +54,36 @@ Modern Windows systems constantly open dozens of background connections—update
 * Interactive donut + table breakdown across **Applications**, **Connection Types**, **Traffic Types**, **Remote Hosts**, **Categories**, and **Countries**, with CSV export.
 * Real **Windows Defender Firewall** integration (block/unblock executables, custom IP/port/domain rules, Ask-to-Connect mode, and one-click dual-stack **IPv4 + IPv6 Pause Internet** lockdown).
 
-### World Connection Map
+### World Connection Map & VPN Detection
 ![GlassShark World Connection Map](docs/screenshots/world-map.png)
-* Interactive geographic map plotting active outbound and inbound endpoints by country and ASN, with instant flagging and one-click host, app, or IP blocking.
+* Interactive city-level geographic map plotting live remote streams across the globe using cached HTTPS GeoIP (with a 1-click **`GeoIP: On / Off`** privacy toggle on the map toolbar).
+* **Local & remote VPN awareness:** Automatically detects active Windows VPN tunnels (WireGuard, NordVPN, Mullvad, Proton VPN, Tailscale, Cloudflare WARP, OpenVPN, Cisco AnyConnect, etc.) with a live **`VPN`** toolbar indicator and highlights VPN endpoints in violet.
+* Instant flagging and one-click host, app, or IP blocking, plus a full-screen map view.
 
 ### Live Stream & DNS Inspector
 ![GlassShark Live Packet Stream and Protocol Dissector](docs/screenshots/inspect.png)
 * Real-time packet stream, protocol dissector, and DNS query log showing protocols (HTTPS, TLS, WebRTC, DNS, SSH, raw TCP), ports, encryption status, and filterable display expressions.
 
-### Hardware Resources
+### Hardware Resources & Radial Gauge HUD
 ![GlassShark Hardware Resources Monitor](docs/screenshots/hardware.png)
-* Live CPU utilization and per-core breakdown, memory pressure, GPU/VRAM, NVMe storage I/O, and network adapter telemetry—plus per-process resource and network correlation.
+* Live CPU utilization and per-core breakdown, memory pressure, discrete GPU/VRAM, multi-drive local storage capacity (`C:\`, `D:\`, etc.), and network adapter telemetry—plus per-process resource and network correlation.
+* Includes a dedicated **Hardware Focus HUD** featuring open 270° radial load arcs for CPU, GPU/VRAM, and RAM alongside a live dual-series Network sparkline and compact Top Processes table:
 
-### Adaptive Desktop Window Modes & Layouts
-![GlassShark Focus Mode](docs/screenshots/focus-mode.png)
-* **Three Density Modes (`Expanded`, `Focus`, `Compact`):**
-  * **Expanded:** Full multi-panel workstation dashboard.
-  * **Focus:** Streamlined compact monitor for keeping an eye on live throughput and threats while working in other apps.
+<p align="center">
+  <img src="docs/screenshots/hardware-focus.png" alt="GlassShark Hardware Focus HUD" width="600" />
+</p>
+
+### Adaptive Window Modes, Multi-Page Focus & Custom Dashboards
+![GlassShark Custom Snapping Dashboard](docs/screenshots/dashboard.png)
+* **Four View Modes (`Normal`, `Focus`, `Dashboard`, `Compact`):**
+  * **Normal:** Full multi-page workstation view with every detail table and inspector.
+  * **Focus:** Six dedicated compact visual widgets—**Graph, Map, Devices, Speed, Usage, and Hardware**—each remembering its own independent window size and monitor position. Click **`All`** on the Focus bar to open all 6 Focus boxes on your desktop at once (sharing a single background telemetry poll) so you can keep and position whichever widgets you want.
+  * **Dashboard:** Create **multiple named custom dashboards** combining any subset of the 6 Focus widgets with a detached, draggable navigation bar. Features magnetic edge-to-edge snapping with alignment guides, **`Fit Window`** zero-margin perimeter snapping, **`Locked (Unit)`** proportional outer-window scaling, and per-dashboard remembered window bounds.
   * **Compact:** Minimal floating traffic bar for at-a-glance In/Out speed and alert badges.
-* **Smart Per-Mode Window Memory & Dynamic Scaling:** GlassShark remembers your exact window size and screen position separately for **Expanded** and **Focus** modes, snaps cleanly above the Windows 11 taskbar, dynamically scales charts and layouts as you resize, and minimizes quietly to the Windows system tray.
+* **Persistent System Tray & Taskbar Alert Badges:** Unread security alert badges persist on **both** the Windows taskbar icon and directly on the **System Tray icon** while minimized until you review or clear them.
 * **Themes, Shortcuts & Verified Updates:** Switch between **Arctic Glass** (default light), **Obsidian**, and **Midnight** themes across **Horizontal Glass**, **Command Rail**, and **Instrument** layouts—with a first-launch Desktop shortcut & Windows startup setup prompt, plus pre-configured GitHub updates verified with mandatory **SHA-256** checksums.
+
+![GlassShark Focus Mode](docs/screenshots/focus-mode.png)
 
 ---
 
@@ -127,7 +138,7 @@ npm run dist:win
 
 ## Privacy & Security
 
-* **100% local telemetry & zero startup calls:** GlassShark runs locally on your machine with no telemetry backend and no external font/CDN fetches on launch.
+* **Local-first telemetry & transparent optional lookups:** GlassShark runs locally on your machine with no analytics backend and no external font/CDN fetches on launch. Remote public IP geolocation for the World Map is cached locally on disk for 7 days and can be turned off in one click (`GeoIP: Off`).
 * **Fail-closed encrypted local storage:** Optional eero sync tokens and AI API keys are encrypted at rest with Windows DPAPI (`Electron safeStorage`) and are never written in plaintext—GlassShark refuses to store credentials if OS encryption is unavailable.
 * **Fail-closed SHA-256 update verification:** Built-in GitHub updates strictly verify every downloaded release against `SHA256SUMS.txt` and discard unverified downloads.
 * See [SECURITY.md](SECURITY.md) for vulnerability reporting and security architecture details.
