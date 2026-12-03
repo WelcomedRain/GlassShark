@@ -903,7 +903,9 @@ export const UsageView: React.FC<UsageViewProps> = ({
 
       {/* Wide Centered SVG Pie Chart with Dynamic Vertical Height & Scrollable Fallback */}
       <div
-        className={`mt-1.5 w-full overflow-x-auto overflow-y-auto max-h-[520px] ${selectedSliceId ? 'cursor-pointer' : ''}`}
+        className={`mt-1.5 w-full overflow-x-auto overflow-y-auto ${
+          isFocusMode ? 'flex-1 min-h-0' : 'max-h-[520px]'
+        } ${selectedSliceId ? 'cursor-pointer' : ''}`}
         onClick={() => {
           if (selectedSliceId) {
             setSelectedSliceId(null);
@@ -912,7 +914,13 @@ export const UsageView: React.FC<UsageViewProps> = ({
         }}
         title={selectedSliceId ? 'Click empty space to return to Total Transfer' : undefined}
       >
-        <div className="mx-auto w-full max-w-[clamp(480px,62vw,980px)]">
+        <div
+          className={
+            isFocusMode
+              ? 'mx-auto min-w-[660px] max-w-[780px]'
+              : 'mx-auto w-full max-w-[clamp(480px,62vw,980px)]'
+          }
+        >
           <svg
             viewBox={`0 0 760 ${pieSvgHeight}`}
             className="h-auto w-full overflow-visible"

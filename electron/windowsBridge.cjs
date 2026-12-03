@@ -253,7 +253,8 @@ $ErrorActionPreference = 'SilentlyContinue'
 
 $cpuObj = Get-CimInstance Win32_Processor | Select-Object -First 1
 $osObj = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1
-$gpuObj = Get-CimInstance Win32_VideoController | Select-Object -First 1
+$gpuObj = Get-CimInstance Win32_VideoController | Where-Object { $_.Name -and $_.Name -notmatch 'Virtual|Remote|Basic Display|Parsec|Meta' } | Sort-Object AdapterRAM -Descending | Select-Object -First 1
+if ($null -eq $gpuObj) { $gpuObj = Get-CimInstance Win32_VideoController | Sort-Object AdapterRAM -Descending | Select-Object -First 1 }
 $diskObjs = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Sort-Object DeviceID | ForEach-Object {
   $tot = if ($_.Size) { [math]::Round(([double]$_.Size / 1GB), 0) } else { 0 }
   $free = if ($_.FreeSpace) { [math]::Round(([double]$_.FreeSpace / 1GB), 0) } else { 0 }

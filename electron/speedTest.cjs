@@ -310,28 +310,55 @@ async function runDownloadPhase(signal, mode, onSample) {
   const spawnStream = (streamIdx) =>
     new Promise((resolve) => {
       let wave = 0;
+      let rateLimitBackoffs = 0;
+      let dynamicMaxBytes = cfg.steadyDownBytes;
       const nextChunk = () => {
         if (signal.aborted || performance.now() >= endTime) {
           resolve();
           return;
         }
         wave++;
-        // Large continuous payloads avoid HTTP round-trip stalls on gigabit+ lines while cleanly aborting at endTime on slower lines
-        const chunkBytes = wave === 1 ? cfg.initialDownBytes : cfg.steadyDownBytes;
+        // Large continuous payloads avoid HTTP round-trip stalls on gigabit+ lines while cleanly stepping down if rate-limited
+        const requestedBytes = wave === 1 ? Math.min(cfg.initialDownBytes, dynamicMaxBytes) : dynamicMaxBytes;
         const req = https.request(
           {
             hostname: SPEED_HOST,
             port: 443,
-            path: `/__down?bytes=${chunkBytes}&s=${streamIdx}&w=${wave}&r=${Math.floor(Math.random() * 1e9)}`,
+            path: `/__down?bytes=${requestedBytes}&s=${streamIdx}&w=${wave}&r=${Math.floor(Math.random() * 1e9)}`,
             method: 'GET',
             agent,
             timeout: 10000,
             headers: {
-              'User-Agent': 'GlassShark-SpeedTest/1.1',
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+              Referer: 'https://speed.cloudflare.com/',
               'Cache-Control': 'no-store',
             },
           },
           (res) => {
+            const status = res.statusCode || 0;
+            if (status >= 400) {
+              res.resume();
+              res.on('end', () => {
+                activeRequests.delete(req);
+                if (signal.aborted || performance.now() >= endTime) {
+                  resolve();
+                  return;
+                }
+                rateLimitBackoffs++;
+                // Step down chunk size cleanly if Cloudflare rate-limits large bursts (HTTP 429)
+                dynamicMaxBytes = Math.max(1_000_000, Math.floor(dynamicMaxBytes / 2));
+                if (rateLimitBackoffs <= 4) {
+                  setTimeout(nextChunk, 350 * rateLimitBackoffs);
+                } else {
+                  resolve();
+                }
+              });
+              res.on('error', () => {
+                activeRequests.delete(req);
+                resolve();
+              });
+              return;
+            }
             res.on('data', (chunk) => {
               totalBytes += chunk.length;
               if (performance.now() >= endTime) {
@@ -426,6 +453,9 @@ async function runDownloadPhase(signal, mode, onSample) {
   await loadedPingLoop.catch(() => {});
 
   if (signal.aborted) throw new Error('Cancelled');
+  if (totalBytes <= 0) {
+    throw new Error('Download test was temporarily rate-limited by Cloudflare (HTTP 429). Wait a few seconds and try again.');
+  }
 
   const totalElapsedMs = Math.max(250, performance.now() - startTime);
   const steadyMs = rampRecorded ? Math.max(500, totalElapsedMs - RAMP_UP_DISCARD_MS) : totalElapsedMs;
@@ -640,6 +670,9 @@ async function runUploadPhase(signal, mode, onSample) {
   await loadedPingLoop.catch(() => {});
 
   if (signal.aborted) throw new Error('Cancelled');
+  if (totalBytes <= 0) {
+    throw new Error('Download test was temporarily rate-limited by Cloudflare (HTTP 429). Wait a few seconds and try again.');
+  }
 
   const totalElapsedMs = Math.max(250, performance.now() - startTime);
   const steadyMs = rampRecorded ? Math.max(500, totalElapsedMs - RAMP_UP_DISCARD_MS) : totalElapsedMs;

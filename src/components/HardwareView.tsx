@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
   Cpu,
@@ -110,8 +110,17 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
     'prismwire_hardware_sortBy',
     'cpuPct'
   );
+  const [netSpark, setNetSpark] = useState<{ inBps: number; outBps: number }[]>([]);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  // Rolling 28-sample mini sparkline buffer for the Hardware Focus Network card
+  useEffect(() => {
+    setNetSpark((prev) => {
+      const next = [...prev, { inBps: currentInBps, outBps: currentOutBps }];
+      return next.length > 28 ? next.slice(next.length - 28) : next;
+    });
+  }, [currentInBps, currentOutBps]);
 
   // Draw crisp retina resource timeline chart
   useEffect(() => {
@@ -273,9 +282,40 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
         ? `${(hardware.nicLinkMbps / 1000).toFixed(1)} Gbps`
         : `${hardware.nicLinkMbps} Mbps`;
 
+    // Build live mini dual-series sparkline SVG paths for the Network card
+    const sparkW = 190;
+    const sparkH = 54;
+    const sparkPts =
+      netSpark.length >= 2
+        ? netSpark
+        : [
+            { inBps: currentInBps, outBps: currentOutBps },
+            { inBps: currentInBps, outBps: currentOutBps },
+          ];
+    const sparkMax = Math.max(
+      4_096,
+      ...sparkPts.map((p) => Math.max(p.inBps, p.outBps))
+    ) * 1.15;
+    const buildSparkPath = (vals: number[]) => {
+      const coords = vals.map((v, idx) => {
+        const x = (idx / Math.max(1, vals.length - 1)) * sparkW;
+        const norm = Math.min(1, Math.max(0, v / sparkMax));
+        const curved = norm > 0 ? Math.pow(norm, 0.65) : 0;
+        const y = sparkH - 3 - curved * (sparkH - 8);
+        return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)) };
+      });
+      const line = coords
+        .map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x} ${c.y}`)
+        .join(' ');
+      const area = `${line} L ${sparkW} ${sparkH} L 0 ${sparkH} Z`;
+      return { line, area };
+    };
+    const inSpark = buildSparkPath(sparkPts.map((p) => p.inBps));
+    const outSpark = buildSparkPath(sparkPts.map((p) => p.outBps));
+
     return (
       <div className="flex flex-1 min-h-0 h-full flex-col gap-2.5 overflow-y-auto p-3">
-        {/* Top Row: CPU & GPU/System Radial Arc Cards */}
+        {/* Top Row: CPU & GPU/System Large Radial Arc Cards */}
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <div className={`rounded-xl border p-3 ${tokens.surface}`}>
             <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
@@ -287,16 +327,17 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                 {cpuLoadLabel}
               </span>
             </div>
-            <div className="mt-2 flex items-center gap-3">
+            <div className="mt-2 flex items-center gap-3.5">
               <RadialArcGauge
                 pct={hardware.cpuPct}
                 color="#0EA5E9"
                 valueLabel={`${hardware.cpuPct}%`}
                 subLabel="Load"
+                size={112}
               />
               <div className="flex-1 min-w-0 space-y-2 text-[11px]">
                 <div>
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-1">
                     <span className="text-slate-500 dark:text-slate-400">Clock</span>
                     <span className="font-mono tabular-nums font-semibold">
                       {hardware.cpuClockGhz.toFixed(2)} GHz
@@ -310,8 +351,8 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                   </div>
                 </div>
                 <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500 dark:text-slate-400">Logical Cores</span>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-slate-500 dark:text-slate-400">Cores</span>
                     <span className="font-mono tabular-nums font-semibold">
                       {hardware.cores.length}
                     </span>
@@ -323,7 +364,7 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                     />
                   </div>
                 </div>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-1">
                   <span className="text-slate-500 dark:text-slate-400">Uptime</span>
                   <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
                     {formatUptime(hardware.uptimeSeconds)}
@@ -343,16 +384,17 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                 {hardware.gpuName}
               </span>
             </div>
-            <div className="mt-2 flex items-center gap-3">
+            <div className="mt-2 flex items-center gap-3.5">
               <RadialArcGauge
                 pct={Math.max(8, hardware.gpuPct)}
                 color="#8B5CF6"
                 valueLabel={`${hardware.vramTotalGB.toFixed(0)} GB`}
                 subLabel="VRAM"
+                size={112}
               />
               <div className="flex-1 min-w-0 space-y-2 text-[11px]">
                 <div>
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-1">
                     <span className="text-slate-500 dark:text-slate-400">NIC Link</span>
                     <span className="font-mono tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
                       {linkLabel}
@@ -368,7 +410,7 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                     {hardware.nicName}
                   </span>
                 </div>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-1">
                   <span className="text-slate-500 dark:text-slate-400">Packets/s</span>
                   <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
                     {hardware.packetsInPerSec + hardware.packetsOutPerSec}
@@ -379,7 +421,7 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
           </div>
         </div>
 
-        {/* Middle Row: RAM Arc · Live Network · Multi-Drive Storage */}
+        {/* Middle Row: Large RAM Arc · Live Network Sparkline · Multi-Drive Storage */}
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
           <div className={`rounded-xl border p-3 flex flex-col items-center justify-between ${tokens.surface}`}>
             <div className="flex w-full items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
@@ -391,13 +433,13 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                 {hardware.ramUsedGB.toFixed(1)}/{hardware.ramTotalGB.toFixed(0)} GB
               </span>
             </div>
-            <div className="mt-1">
+            <div className="flex flex-1 items-center justify-center py-1">
               <RadialArcGauge
                 pct={ramPct}
                 color="#10B981"
                 valueLabel={`${ramPct}%`}
                 subLabel="Used"
-                size={80}
+                size={130}
               />
             </div>
           </div>
@@ -408,18 +450,47 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                 <Network className="h-3.5 w-3.5 text-sky-500" />
                 Network
               </span>
+              <span className="font-mono text-[10px] normal-case text-slate-400">Live</span>
             </div>
-            <div className="my-1.5 space-y-1 text-right">
-              <div className="font-mono text-base font-bold tabular-nums text-sky-600 dark:text-sky-400">
+
+            <div className="mt-1.5 flex items-center justify-between gap-2 text-xs font-mono tabular-nums">
+              <span className="font-bold text-sky-600 dark:text-sky-400">
                 ↓ {formatSpeed(currentInBps)}
-              </div>
-              <div className="font-mono text-sm font-bold tabular-nums text-amber-600 dark:text-amber-400">
+              </span>
+              <span className="font-bold text-amber-600 dark:text-amber-400">
                 ↑ {formatSpeed(currentOutBps)}
-              </div>
+              </span>
             </div>
+
+            {/* Live Dual-Series Mini Throughput Sparkline */}
+            <div className="my-1.5 w-full rounded-lg border border-slate-200/70 bg-slate-50/70 px-1.5 py-1 dark:border-white/[0.06] dark:bg-slate-950/40">
+              <svg
+                viewBox={`0 0 ${sparkW} ${sparkH}`}
+                className="h-[58px] w-full overflow-visible"
+                preserveAspectRatio="none"
+                role="img"
+                aria-label="Live inbound and outbound network throughput sparkline"
+              >
+                <defs>
+                  <linearGradient id="hwNetInGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#0EA5E9" stopOpacity="0.35" />
+                    <stop offset="100%" stopColor="#0EA5E9" stopOpacity="0.02" />
+                  </linearGradient>
+                  <linearGradient id="hwNetOutGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.25" />
+                    <stop offset="100%" stopColor="#F59E0B" stopOpacity="0.02" />
+                  </linearGradient>
+                </defs>
+                <path d={inSpark.area} fill="url(#hwNetInGrad)" />
+                <path d={inSpark.line} fill="none" stroke="#0EA5E9" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                <path d={outSpark.area} fill="url(#hwNetOutGrad)" />
+                <path d={outSpark.line} fill="none" stroke="#F59E0B" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </div>
+
             <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-500 dark:text-slate-400">
               <span className="truncate">
-                {topNetProc ? topNetProc.binaryName : 'Idle'}
+                Top: {topNetProc ? topNetProc.binaryName : 'Idle'}
               </span>
               <span className="font-mono tabular-nums shrink-0">
                 {topNetProc ? formatSpeed(topNetProc.netBps) : formatSpeed(0)}

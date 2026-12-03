@@ -150,7 +150,9 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
   isFocusMode = false,
 }) => {
   const [history, setHistory] = useState<SpeedTestRecord[]>(() => loadHistory());
-  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
+  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(() =>
+    isFocusMode ? (loadHistory()[0]?.id ?? null) : null
+  );
   const [activeStage, setActiveStage] = useState<'single' | 'multi'>('single');
   const [phase, setPhase] = useState<SpeedTestPhase>('idle');
   const [progressPct, setProgressPct] = useState(0);
@@ -1299,8 +1301,8 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                   )}
                 </svg>
 
-                {/* Centered Start Test Button (Idle only; h-24 w-24 with prominent two-line Start / Test) */}
-                {isIdle && (
+                {/* Centered Start Test Button (Expanded Idle only; Focus uses upper-right Run Test button) */}
+                {isIdle && !isFocusMode && (
                   <button
                     type="button"
                     onClick={handleStartTest}
