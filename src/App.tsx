@@ -132,7 +132,7 @@ export default function App() {
     'none'
   );
   const autoSelectedEeroRef = useRef(false);
-  const [currentAppVersion, setCurrentAppVersion] = useState('1.0.23');
+  const [currentAppVersion, setCurrentAppVersion] = useState('1.0.24');
 
   useEffect(() => {
     const api = typeof window !== 'undefined' ? window.glasssharkDesktop : undefined;
@@ -812,21 +812,6 @@ export default function App() {
               className={`flex flex-wrap items-center justify-between gap-2 border-b ${tokens.border} ${tokens.headerBg} px-3 py-1.5 shrink-0`}
             >
               <div className={`inline-flex items-center rounded-md p-0.5 ${tokens.segmentedBg} overflow-x-auto`}>
-                {window.glasssharkDesktop?.isDesktop && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      window.glasssharkDesktop
-                        ?.focusOpenAllWidgets?.(activeFocusTab.key)
-                        .catch(() => {});
-                    }}
-                    className="inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-semibold text-sky-600 hover:bg-sky-500/10 dark:text-sky-400 whitespace-nowrap transition-colors border-r border-slate-200/80 dark:border-white/10 mr-0.5"
-                    title="Open all 6 Focus boxes on your desktop so you can keep and position whichever ones you want"
-                  >
-                    <Layers className="h-3.5 w-3.5" />
-                    All
-                  </button>
-                )}
                 {FOCUS_TABS.map((tab) => {
                   const Icon = tab.icon;
                   const isActive = activeFocusTab.id === tab.id;
@@ -846,6 +831,21 @@ export default function App() {
                     </button>
                   );
                 })}
+                {window.glasssharkDesktop?.isDesktop && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.glasssharkDesktop
+                        ?.focusOpenAllWidgets?.(activeFocusTab.key)
+                        .catch(() => {});
+                    }}
+                    className="inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-semibold text-sky-600 hover:bg-sky-500/10 dark:text-sky-400 whitespace-nowrap transition-colors border-l border-slate-200/80 dark:border-white/10 ml-0.5"
+                    title="Open all 6 Focus boxes on your desktop so you can keep and position whichever ones you want"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    All
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">

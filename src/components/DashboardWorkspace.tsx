@@ -345,6 +345,19 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
   );
   const [activeTileId, setActiveTileId] = useState<DashboardTileId | null>(null);
   const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
+  const [lockedHintVisible, setLockedHintVisible] = useState(false);
+  const lockedHintTimerRef = useRef<number | null>(null);
+
+  const flashLockedHint = useCallback(() => {
+    setLockedHintVisible(true);
+    if (lockedHintTimerRef.current !== null) {
+      window.clearTimeout(lockedHintTimerRef.current);
+    }
+    lockedHintTimerRef.current = window.setTimeout(() => {
+      setLockedHintVisible(false);
+      lockedHintTimerRef.current = null;
+    }, 2200);
+  }, []);
 
   // Dashboard switcher dropdown state
   const [menuOpen, setMenuOpen] = useState(false);
@@ -650,7 +663,11 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
   }, [canvasSize.w, canvasSize.h, collectSnapTargets, updateActiveLayout]);
 
   const startDrag = (id: DashboardTileId, e: React.PointerEvent) => {
-    if (isLocked || e.button !== 0) return;
+    if (e.button !== 0) return;
+    if (isLocked) {
+      flashLockedHint();
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     bringToFront(id);
@@ -893,6 +910,14 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
         backgroundSize: '20px 20px',
       }}
     >
+      {/* Subtle hint banner if user tries to drag a tile while Locked */}
+      {lockedHintVisible && (
+        <div className="pointer-events-none fixed bottom-4 left-1/2 -translate-x-1/2 z-[80] flex items-center gap-2 rounded-lg border border-amber-500/40 bg-slate-900/95 px-3.5 py-2 text-xs font-medium text-amber-300 shadow-xl backdrop-blur-md">
+          <Lock className="h-3.5 w-3.5 shrink-0" />
+          <span>Dashboard is locked — click &ldquo;Locked (Unit)&rdquo; on the bar to move or resize tiles</span>
+        </div>
+      )}
+
       {/* Magnetic Snap Alignment Guide Lines */}
       {snapGuides.map((g, i) =>
         g.axis === 'x' ? (
@@ -1143,7 +1168,7 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
             }
           >
             {isLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-            <span className="hidden md:inline">{isLocked ? 'Unit Lock' : 'Edit'}</span>
+            <span className="hidden md:inline">{isLocked ? 'Locked (Unit)' : 'Unlocked'}</span>
           </button>
 
           <button
