@@ -1236,10 +1236,10 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
             type="button"
             onClick={onExpandToGraph}
             className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-500 whitespace-nowrap transition-colors"
-            title="Expand full GlassShark app (Graph page)"
+            title="Switch to Normal view (Graph page)"
           >
             <Expand className="h-3 w-3" />
-            Expand
+            Normal
           </button>
         </div>
       </div>

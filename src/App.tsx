@@ -132,7 +132,7 @@ export default function App() {
     'none'
   );
   const autoSelectedEeroRef = useRef(false);
-  const [currentAppVersion, setCurrentAppVersion] = useState('1.0.24');
+  const [currentAppVersion, setCurrentAppVersion] = useState('1.0.25');
 
   useEffect(() => {
     const api = typeof window !== 'undefined' ? window.glasssharkDesktop : undefined;
@@ -679,10 +679,10 @@ export default function App() {
                 window.glasssharkDesktop?.focusExpandTab?.(detachedFocusWidget).catch(() => {});
               }}
               className={`inline-flex items-center gap-1 rounded-md border ${tokens.border} px-2 py-0.5 text-[11px] font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400 transition-colors`}
-              title={`Expand full GlassShark app on ${meta.label}`}
+              title={`Open Normal view on ${meta.label}`}
             >
               <Expand className="h-3 w-3" />
-              Expand
+              Normal
             </button>
           </div>
           <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
@@ -907,10 +907,10 @@ export default function App() {
                     setViewDensity('expanded');
                   }}
                   className={`inline-flex items-center gap-1.5 rounded-md border ${tokens.border} px-2.5 py-1 text-xs font-medium text-sky-600 whitespace-nowrap transition-colors hover:bg-sky-500/10 dark:text-sky-400`}
-                  title={`Expand full GlassShark app on ${activeFocusTab.label}`}
+                  title={`Switch to Normal view on ${activeFocusTab.label}`}
                 >
                   <Expand className="h-3.5 w-3.5" />
-                  Expand
+                  Normal
                 </button>
 
                 <button
@@ -1005,7 +1005,7 @@ export default function App() {
     >
       {(
         [
-          { id: 'expanded', label: 'Expanded' },
+          { id: 'expanded', label: 'Normal' },
           { id: 'focus', label: 'Focus' },
           { id: 'dashboard', label: 'Dashboard' },
           { id: 'compact', label: 'Compact' },
@@ -1832,7 +1832,7 @@ export default function App() {
         minHeight={520}
         isFullscreen={expandedFullscreen}
         isMinimized={isMinimized}
-        modeLabel="Expanded"
+        modeLabel="Normal"
         currentInBps={monitor.currentInBps}
         currentOutBps={monitor.currentOutBps}
         unreadAlertsCount={monitor.unreadAlertsCount}
