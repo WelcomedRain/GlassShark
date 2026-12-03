@@ -42,6 +42,13 @@ let eeroClient = null;
 let aiAnalyst = null;
 let currentViewMode = 'expanded';
 let currentFocusTab = 'graph';
+let currentDashboardId = 'default';
+
+function sanitizeDashboardId(raw) {
+  if (typeof raw !== 'string') return 'default';
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+  return cleaned || 'default';
+}
 let isApplyingBounds = false;
 let modeBoundsStore = null;
 let updateCheckStartupTimer = null;
@@ -114,10 +121,12 @@ function loadModeBoundsStore() {
   const fallback = {
     activeMode: 'expanded',
     activeFocusTab: 'graph',
+    activeDashboardId: 'default',
     expanded: { ...DEFAULT_MODE_BOUNDS.expanded },
     focus: { ...DEFAULT_MODE_BOUNDS.focus },
     dashboard: { ...DEFAULT_MODE_BOUNDS.dashboard },
     focusViews: buildDefaultFocusViews(null),
+    dashboardViews: { default: { ...DEFAULT_MODE_BOUNDS.dashboard } },
   };
   try {
     const raw = fs.readFileSync(getBoundsStorePath(), 'utf8');
@@ -145,6 +154,17 @@ function loadModeBoundsStore() {
           }
         }
       }
+      const dashboardViews = {
+        default: normalizeBoundsEntry(parsed.dashboard, DEFAULT_MODE_BOUNDS.dashboard),
+      };
+      if (parsed.dashboardViews && typeof parsed.dashboardViews === 'object') {
+        for (const [k, v] of Object.entries(parsed.dashboardViews)) {
+          const id = sanitizeDashboardId(k);
+          if (v && isValidBoundsObj(v)) {
+            dashboardViews[id] = normalizeBoundsEntry(v, DEFAULT_MODE_BOUNDS.dashboard);
+          }
+        }
+      }
       modeBoundsStore = {
         activeMode:
           parsed.activeMode === 'focus' || parsed.activeMode === 'dashboard'
@@ -153,10 +173,12 @@ function loadModeBoundsStore() {
         activeFocusTab: VALID_FOCUS_TABS.has(parsed.activeFocusTab)
           ? parsed.activeFocusTab
           : 'graph',
+        activeDashboardId: sanitizeDashboardId(parsed.activeDashboardId),
         expanded: normalizeBoundsEntry(parsed.expanded, DEFAULT_MODE_BOUNDS.expanded),
         focus: normalizeBoundsEntry(parsed.focus, DEFAULT_MODE_BOUNDS.focus),
         dashboard: normalizeBoundsEntry(parsed.dashboard, DEFAULT_MODE_BOUNDS.dashboard),
         focusViews,
+        dashboardViews,
       };
       return modeBoundsStore;
     }
@@ -335,7 +357,11 @@ function saveWindowBounds(win, explicitMode, explicitFocusTab) {
     store.focus = entry;
     store.activeFocusTab = tab;
   } else if (mode === 'dashboard') {
+    const dashId = explicitFocusTab ? sanitizeDashboardId(explicitFocusTab) : currentDashboardId;
+    if (!store.dashboardViews) store.dashboardViews = {};
+    store.dashboardViews[dashId] = entry;
     store.dashboard = entry;
+    store.activeDashboardId = dashId;
   } else {
     store.expanded = entry;
   }
@@ -343,7 +369,7 @@ function saveWindowBounds(win, explicitMode, explicitFocusTab) {
   writeModeBoundsStore();
 }
 
-function applyViewModeBounds(nextMode, nextFocusTab) {
+function applyViewModeBounds(nextMode, nextSubKey) {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   if (
     nextMode !== 'expanded' &&
@@ -356,24 +382,37 @@ function applyViewModeBounds(nextMode, nextFocusTab) {
 
   const prevMode = currentViewMode;
   const prevFocusTab = currentFocusTab;
+  const prevDashboardId = currentDashboardId;
   const targetFocusTab =
-    nextMode === 'focus' && VALID_FOCUS_TABS.has(nextFocusTab)
-      ? nextFocusTab
+    nextMode === 'focus' && VALID_FOCUS_TABS.has(nextSubKey)
+      ? nextSubKey
       : currentFocusTab;
+  const targetDashboardId =
+    nextMode === 'dashboard' && nextSubKey
+      ? sanitizeDashboardId(nextSubKey)
+      : currentDashboardId;
 
-  // Save the outgoing mode/tab's exact manual size & placement before switching away
+  // Save the outgoing mode/tab/dashboard's exact manual size & placement before switching away
   const modeChanged = prevMode !== nextMode;
   const focusTabChanged = prevMode === 'focus' && nextMode === 'focus' && prevFocusTab !== targetFocusTab;
+  const dashboardChanged =
+    prevMode === 'dashboard' && nextMode === 'dashboard' && prevDashboardId !== targetDashboardId;
   if (
     (prevMode === 'expanded' || prevMode === 'focus' || prevMode === 'dashboard') &&
-    (modeChanged || focusTabChanged)
+    (modeChanged || focusTabChanged || dashboardChanged)
   ) {
-    saveWindowBounds(mainWindow, prevMode, prevFocusTab);
+    saveWindowBounds(
+      mainWindow,
+      prevMode,
+      prevMode === 'focus' ? prevFocusTab : prevMode === 'dashboard' ? prevDashboardId : undefined
+    );
   }
 
   currentViewMode = nextMode;
   if (nextMode === 'focus') {
     currentFocusTab = targetFocusTab;
+  } else if (nextMode === 'dashboard') {
+    currentDashboardId = targetDashboardId;
   }
 
   // Compact mode leaves native bounds unchanged per user preference
@@ -385,6 +424,8 @@ function applyViewModeBounds(nextMode, nextFocusTab) {
   store.activeMode = nextMode;
   if (nextMode === 'focus') {
     store.activeFocusTab = targetFocusTab;
+  } else if (nextMode === 'dashboard') {
+    store.activeDashboardId = targetDashboardId;
   }
   writeModeBoundsStore();
 
@@ -394,7 +435,9 @@ function applyViewModeBounds(nextMode, nextFocusTab) {
         DEFAULT_FOCUS_VIEW_BOUNDS[targetFocusTab] ||
         DEFAULT_MODE_BOUNDS.focus
       : nextMode === 'dashboard'
-        ? store.dashboard || DEFAULT_MODE_BOUNDS.dashboard
+        ? (store.dashboardViews && store.dashboardViews[targetDashboardId]) ||
+          store.dashboard ||
+          DEFAULT_MODE_BOUNDS.dashboard
         : store.expanded || DEFAULT_MODE_BOUNDS.expanded;
   const target = clampBoundsToWorkArea(savedEntry, {
     snapToTaskbar: false,
@@ -538,13 +581,16 @@ function createMainWindow() {
       ? store.activeMode
       : 'expanded';
   currentFocusTab = VALID_FOCUS_TABS.has(store.activeFocusTab) ? store.activeFocusTab : 'graph';
+  currentDashboardId = sanitizeDashboardId(store.activeDashboardId);
   const startupEntry =
     currentViewMode === 'focus'
       ? (store.focusViews && store.focusViews[currentFocusTab]) ||
         DEFAULT_FOCUS_VIEW_BOUNDS[currentFocusTab] ||
         DEFAULT_MODE_BOUNDS.focus
       : currentViewMode === 'dashboard'
-        ? store.dashboard || DEFAULT_MODE_BOUNDS.dashboard
+        ? (store.dashboardViews && store.dashboardViews[currentDashboardId]) ||
+          store.dashboard ||
+          DEFAULT_MODE_BOUNDS.dashboard
         : store.expanded || DEFAULT_MODE_BOUNDS.expanded;
   const initialBounds = clampBoundsToWorkArea(
     startupEntry,

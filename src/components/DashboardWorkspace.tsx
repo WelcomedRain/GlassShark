@@ -3,6 +3,8 @@ import {
   Activity,
   BarChart3,
   Bell,
+  Check,
+  ChevronDown,
   Cpu,
   Expand,
   Gauge,
@@ -11,8 +13,11 @@ import {
   Layers,
   Lock,
   Maximize,
+  Pencil,
+  Plus,
   Radar,
   RotateCcw,
+  Trash2,
   Unlock,
   X,
 } from 'lucide-react';
@@ -41,6 +46,18 @@ interface TileRect {
 
 type DashboardLayoutMap = Record<DashboardTileId, TileRect>;
 
+interface SavedDashboard {
+  id: string;
+  name: string;
+  layout: DashboardLayoutMap;
+  locked: boolean;
+}
+
+interface DashboardsStore {
+  activeId: string;
+  items: SavedDashboard[];
+}
+
 type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
 interface SnapGuide {
@@ -51,6 +68,7 @@ interface SnapGuide {
 interface DashboardWorkspaceProps {
   tokens: ThemeTokens;
   unreadAlertsCount: number;
+  onActiveDashboardChange?: (dashboardId: string) => void;
   onExpandToGraph: () => void;
   onExpandToTab: (tab: ActiveTab) => void;
   onSwitchToFocus: () => void;
@@ -58,8 +76,9 @@ interface DashboardWorkspaceProps {
   renderWidget: (widgetId: DashboardWidgetId) => React.ReactNode;
 }
 
-const STORAGE_KEY = 'glassshark_dashboard_layout_v1';
-const LOCK_STORAGE_KEY = 'glassshark_dashboard_locked_v1';
+const LEGACY_STORAGE_KEY = 'glassshark_dashboard_layout_v1';
+const LEGACY_LOCK_KEY = 'glassshark_dashboard_locked_v1';
+const DASHBOARDS_STORAGE_KEY = 'glassshark_dashboards_v1';
 const OUTER_MARGIN = 0;
 const GUTTER = 4;
 const SNAP_THRESHOLD = 12;
@@ -80,22 +99,22 @@ const WIDGET_META: {
 ];
 
 const MIN_DIMS: Record<DashboardTileId, { w: number; h: number }> = {
-  toolbar: { w: 380, h: 42 },
-  graph: { w: 340, h: 190 },
-  map: { w: 300, h: 200 },
-  devices: { w: 300, h: 200 },
-  speed: { w: 280, h: 240 },
-  usage: { w: 300, h: 220 },
-  hardware: { w: 300, h: 240 },
+  toolbar: { w: 360, h: 40 },
+  graph: { w: 280, h: 160 },
+  map: { w: 240, h: 160 },
+  devices: { w: 240, h: 160 },
+  speed: { w: 240, h: 200 },
+  usage: { w: 240, h: 180 },
+  hardware: { w: 240, h: 200 },
 };
 
 function buildDefaultLayout(canvasW: number, canvasH: number): DashboardLayoutMap {
-  const W = Math.max(960, Math.floor(canvasW));
-  const H = Math.max(600, Math.floor(canvasH));
+  const W = Math.max(820, Math.floor(canvasW));
+  const H = Math.max(540, Math.floor(canvasH));
   const innerW = W - OUTER_MARGIN * 2;
   const barH = 42;
   const bodyTop = OUTER_MARGIN + barH + GUTTER;
-  const bodyH = Math.max(460, H - bodyTop - OUTER_MARGIN);
+  const bodyH = Math.max(420, H - bodyTop - OUTER_MARGIN);
 
   const row1H = Math.round((bodyH - GUTTER) * 0.54);
   const row2H = bodyH - GUTTER - row1H;
@@ -152,46 +171,163 @@ function buildDefaultLayout(canvasW: number, canvasH: number): DashboardLayoutMa
   };
 }
 
-function loadSavedLayout(canvasW: number, canvasH: number): DashboardLayoutMap {
+function normalizeLayoutMap(
+  raw: Partial<DashboardLayoutMap> | null | undefined,
+  canvasW: number,
+  canvasH: number
+): DashboardLayoutMap {
   const fallback = buildDefaultLayout(canvasW, canvasH);
+  if (!raw || typeof raw !== 'object') return fallback;
+  const merged = { ...fallback };
+  (Object.keys(fallback) as DashboardTileId[]).forEach((id) => {
+    const entry = raw[id];
+    if (
+      entry &&
+      typeof entry.x === 'number' &&
+      typeof entry.y === 'number' &&
+      typeof entry.w === 'number' &&
+      typeof entry.h === 'number' &&
+      Number.isFinite(entry.x) &&
+      Number.isFinite(entry.y) &&
+      Number.isFinite(entry.w) &&
+      Number.isFinite(entry.h)
+    ) {
+      const min = MIN_DIMS[id];
+      merged[id] = {
+        x: Math.max(0, Math.round(entry.x)),
+        y: Math.max(0, Math.round(entry.y)),
+        w: Math.max(min.w, Math.round(entry.w)),
+        h: Math.max(min.h, Math.round(entry.h)),
+        visible: id === 'toolbar' ? true : entry.visible !== false,
+        z: typeof entry.z === 'number' ? entry.z : fallback[id].z,
+      };
+    }
+  });
+  return merged;
+}
+
+function loadDashboardsStore(canvasW: number, canvasH: number): DashboardsStore {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<DashboardLayoutMap>;
-    const merged = { ...fallback };
-    (Object.keys(fallback) as DashboardTileId[]).forEach((id) => {
-      const entry = parsed[id];
-      if (
-        entry &&
-        typeof entry.x === 'number' &&
-        typeof entry.y === 'number' &&
-        typeof entry.w === 'number' &&
-        typeof entry.h === 'number' &&
-        Number.isFinite(entry.x) &&
-        Number.isFinite(entry.y) &&
-        Number.isFinite(entry.w) &&
-        Number.isFinite(entry.h)
-      ) {
-        const min = MIN_DIMS[id];
-        merged[id] = {
-          x: Math.max(0, Math.round(entry.x)),
-          y: Math.max(0, Math.round(entry.y)),
-          w: Math.max(min.w, Math.round(entry.w)),
-          h: Math.max(min.h, Math.round(entry.h)),
-          visible: id === 'toolbar' ? true : entry.visible !== false,
-          z: typeof entry.z === 'number' ? entry.z : fallback[id].z,
-        };
+    const raw = window.localStorage.getItem(DASHBOARDS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<DashboardsStore>;
+      if (Array.isArray(parsed.items) && parsed.items.length > 0) {
+        const items: SavedDashboard[] = parsed.items
+          .filter((item) => item && typeof item.id === 'string' && typeof item.name === 'string')
+          .map((item) => ({
+            id: item.id,
+            name: item.name.trim() || 'Dashboard',
+            layout: normalizeLayoutMap(item.layout, canvasW, canvasH),
+            locked: Boolean(item.locked),
+          }));
+        if (items.length > 0) {
+          const activeId = items.some((d) => d.id === parsed.activeId)
+            ? (parsed.activeId as string)
+            : items[0].id;
+          return { activeId, items };
+        }
       }
-    });
-    return merged;
+    }
   } catch {
-    return fallback;
+    // fall through to migration / default
   }
+
+  // Seamless migration from single-dashboard storage
+  let legacyLayout: Partial<DashboardLayoutMap> | null = null;
+  let legacyLocked = false;
+  try {
+    const rawLegacy = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (rawLegacy) legacyLayout = JSON.parse(rawLegacy);
+    legacyLocked = window.localStorage.getItem(LEGACY_LOCK_KEY) === '1';
+  } catch {
+    // ignore
+  }
+
+  return {
+    activeId: 'default',
+    items: [
+      {
+        id: 'default',
+        name: 'Default',
+        layout: normalizeLayoutMap(legacyLayout, canvasW, canvasH),
+        locked: legacyLocked,
+      },
+    ],
+  };
+}
+
+/**
+ * Proportionally scales a locked Dashboard layout as a single cohesive unit when the outer OS window
+ * is resized. Keeps the detached toolbar at its crisp fixed height while smoothly scaling all tiles.
+ */
+function scaleLayoutProportionally(
+  anchorLayout: DashboardLayoutMap,
+  fromW: number,
+  fromH: number,
+  toW: number,
+  toH: number
+): DashboardLayoutMap {
+  if (fromW < 200 || fromH < 200 || toW < 200 || toH < 200) return anchorLayout;
+  const scaleX = toW / fromW;
+  const tb = anchorLayout.toolbar;
+  const toolbarAtTop = tb.y <= 16;
+  const fixedBarH = tb.h;
+
+  const fromBodyTop = toolbarAtTop ? tb.y + fixedBarH + GUTTER : 0;
+  const fromBodyH = Math.max(120, fromH - fromBodyTop);
+  const toBodyH = Math.max(120, toH - fromBodyTop);
+  const bodyScaleY = toBodyH / fromBodyH;
+  const fullScaleY = toH / fromH;
+
+  const next = { ...anchorLayout };
+  (Object.keys(anchorLayout) as DashboardTileId[]).forEach((id) => {
+    const r = anchorLayout[id];
+    const min = MIN_DIMS[id];
+    if (id === 'toolbar') {
+      const scaledX = Math.max(0, Math.round(r.x * scaleX));
+      const scaledW = Math.max(min.w, Math.min(toW - scaledX, Math.round(r.w * scaleX)));
+      const scaledY = toolbarAtTop
+        ? r.y
+        : Math.max(0, Math.min(toH - fixedBarH, Math.round(r.y * fullScaleY)));
+      next[id] = {
+        ...r,
+        x: scaledX,
+        y: scaledY,
+        w: scaledW,
+        h: fixedBarH,
+      };
+      return;
+    }
+
+    const scaledX = Math.max(0, Math.round(r.x * scaleX));
+    const scaledW = Math.max(min.w, Math.min(toW - scaledX, Math.round(r.w * scaleX)));
+    let scaledY: number;
+    let scaledH: number;
+    if (toolbarAtTop && r.y >= fromBodyTop - 4) {
+      scaledY = Math.round(fromBodyTop + (r.y - fromBodyTop) * bodyScaleY);
+      scaledH = Math.max(min.h, Math.round(r.h * bodyScaleY));
+    } else {
+      scaledY = Math.round(r.y * fullScaleY);
+      scaledH = Math.max(min.h, Math.round(r.h * fullScaleY));
+    }
+    scaledY = Math.max(0, Math.min(toH - min.h, scaledY));
+    scaledH = Math.max(min.h, Math.min(toH - scaledY, scaledH));
+
+    next[id] = {
+      ...r,
+      x: scaledX,
+      y: scaledY,
+      w: scaledW,
+      h: scaledH,
+    };
+  });
+  return next;
 }
 
 export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
   tokens,
   unreadAlertsCount,
+  onActiveDashboardChange,
   onExpandToGraph,
   onExpandToTab,
   onSwitchToFocus,
@@ -199,25 +335,43 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
   renderWidget,
 }) => {
   const canvasRef = useRef<HTMLDivElement | null>(null);
-  const [canvasSize, setCanvasSize] = useState(() => ({
-    w: typeof window !== 'undefined' ? window.innerWidth : 1440,
-    h: typeof window !== 'undefined' ? Math.max(600, window.innerHeight - 32) : 860,
-  }));
-  const [layout, setLayout] = useState<DashboardLayoutMap>(() =>
-    loadSavedLayout(
-      typeof window !== 'undefined' ? window.innerWidth : 1440,
-      typeof window !== 'undefined' ? Math.max(600, window.innerHeight - 32) : 860
-    )
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const initialW = typeof window !== 'undefined' ? window.innerWidth : 1440;
+  const initialH = typeof window !== 'undefined' ? Math.max(540, window.innerHeight - ELECTRON_TITLEBAR_H) : 860;
+
+  const [canvasSize, setCanvasSize] = useState(() => ({ w: initialW, h: initialH }));
+  const [store, setStore] = useState<DashboardsStore>(() =>
+    loadDashboardsStore(initialW, initialH)
   );
-  const [isLocked, setIsLocked] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem(LOCK_STORAGE_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
   const [activeTileId, setActiveTileId] = useState<DashboardTileId | null>(null);
   const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
+
+  // Dashboard switcher dropdown state
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [creatingNew, setCreatingNew] = useState(false);
+  const [newDashName, setNewDashName] = useState('');
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+
+  const activeDashboard =
+    store.items.find((d) => d.id === store.activeId) ?? store.items[0];
+  const layout = activeDashboard.layout;
+  const isLocked = activeDashboard.locked;
+
+  // Drift-free anchor for proportional unit scaling when Locked
+  const unitAnchorRef = useRef<{
+    dashId: string;
+    w: number;
+    h: number;
+    layout: DashboardLayoutMap;
+  } | null>(null);
+
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const isLockedRef = useRef(isLocked);
+  isLockedRef.current = isLocked;
+  const activeIdRef = useRef(activeDashboard.id);
+  activeIdRef.current = activeDashboard.id;
 
   const interactionRef = useRef<{
     id: DashboardTileId;
@@ -227,50 +381,118 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
     startClientY: number;
     orig: TileRect;
   } | null>(null);
-  const layoutRef = useRef(layout);
-  layoutRef.current = layout;
 
+  // Persist dashboards store
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DASHBOARDS_STORAGE_KEY, JSON.stringify(store));
+    } catch {
+      // ignore
+    }
+  }, [store]);
+
+  // Notify parent / Electron whenever active dashboard changes so per-dashboard window bounds sync
+  useEffect(() => {
+    onActiveDashboardChange?.(activeDashboard.id);
+  }, [activeDashboard.id, onActiveDashboardChange]);
+
+  // Close dashboard menu on outside click
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+        setCreatingNew(false);
+        setRenamingId(null);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [menuOpen]);
+
+  // Reset proportional scaling anchor whenever switching dashboards or toggling Lock ON
+  useEffect(() => {
+    if (isLocked) {
+      unitAnchorRef.current = {
+        dashId: activeDashboard.id,
+        w: canvasSize.w,
+        h: canvasSize.h,
+        layout: layoutRef.current,
+      };
+    } else {
+      unitAnchorRef.current = null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLocked, activeDashboard.id]);
+
+  const updateActiveLayout = useCallback(
+    (updater: (prev: DashboardLayoutMap) => DashboardLayoutMap) => {
+      setStore((prev) => ({
+        ...prev,
+        items: prev.items.map((item) =>
+          item.id === prev.activeId ? { ...item, layout: updater(item.layout) } : item
+        ),
+      }));
+    },
+    []
+  );
+
+  // Measure canvas & apply proportional unit scaling when Locked
   useEffect(() => {
     const el = canvasRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const update = () => {
-      setCanvasSize({
-        w: Math.max(640, Math.floor(el.clientWidth)),
-        h: Math.max(480, Math.floor(el.clientHeight)),
+      const nextW = Math.max(420, Math.floor(el.clientWidth));
+      const nextH = Math.max(260, Math.floor(el.clientHeight));
+
+      setCanvasSize((prev) => {
+        if (prev.w === nextW && prev.h === nextH) return prev;
+
+        if (isLockedRef.current) {
+          if (
+            !unitAnchorRef.current ||
+            unitAnchorRef.current.dashId !== activeIdRef.current
+          ) {
+            unitAnchorRef.current = {
+              dashId: activeIdRef.current,
+              w: prev.w,
+              h: prev.h,
+              layout: layoutRef.current,
+            };
+          }
+          const anchor = unitAnchorRef.current;
+          const scaled = scaleLayoutProportionally(
+            anchor.layout,
+            anchor.w,
+            anchor.h,
+            nextW,
+            nextH
+          );
+          updateActiveLayout(() => scaled);
+        }
+
+        return { w: nextW, h: nextH };
       });
     };
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [updateActiveLayout]);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(layout));
-    } catch {
-      // ignore
-    }
-  }, [layout]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(LOCK_STORAGE_KEY, isLocked ? '1' : '0');
-    } catch {
-      // ignore
-    }
-  }, [isLocked]);
-
-  const bringToFront = useCallback((id: DashboardTileId) => {
-    setLayout((prev) => {
-      const maxZ = Math.max(...Object.values(prev).map((t) => t.z));
-      if (prev[id].z === maxZ && maxZ > 1) return prev;
-      return {
-        ...prev,
-        [id]: { ...prev[id], z: maxZ + 1 },
-      };
-    });
-  }, []);
+  const bringToFront = useCallback(
+    (id: DashboardTileId) => {
+      updateActiveLayout((prev) => {
+        const maxZ = Math.max(...Object.values(prev).map((t) => t.z));
+        if (prev[id].z === maxZ && maxZ > 1) return prev;
+        return {
+          ...prev,
+          [id]: { ...prev[id], z: maxZ + 1 },
+        };
+      });
+    },
+    [updateActiveLayout]
+  );
 
   const collectSnapTargets = useCallback(
     (excludeId: DashboardTileId) => {
@@ -281,7 +503,6 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
         if (otherId === excludeId) return;
         const o = layoutRef.current[otherId];
         if (!o.visible) return;
-        // Flush alignment + clean gutter butt-joint snapping
         xTargets.push(o.x, o.x + o.w, o.x - GUTTER, o.x + o.w + GUTTER);
         yTargets.push(o.y, o.y + o.h, o.y - GUTTER, o.y + o.h + GUTTER);
       });
@@ -323,7 +544,8 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
         const snapRight = findNearestSnap(nextX + orig.w, xTargets);
         if (
           snapLeft !== null &&
-          (snapRight === null || Math.abs(nextX - snapLeft) <= Math.abs(nextX + orig.w - snapRight))
+          (snapRight === null ||
+            Math.abs(nextX - snapLeft) <= Math.abs(nextX + orig.w - snapRight))
         ) {
           nextX = snapLeft;
           guides.push({ axis: 'x', pos: snapLeft });
@@ -336,7 +558,8 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
         const snapBottom = findNearestSnap(nextY + orig.h, yTargets);
         if (
           snapTop !== null &&
-          (snapBottom === null || Math.abs(nextY - snapTop) <= Math.abs(nextY + orig.h - snapBottom))
+          (snapBottom === null ||
+            Math.abs(nextY - snapTop) <= Math.abs(nextY + orig.h - snapBottom))
         ) {
           nextY = snapTop;
           guides.push({ axis: 'y', pos: snapTop });
@@ -346,7 +569,7 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
         }
 
         setSnapGuides(guides);
-        setLayout((prev) => ({
+        updateActiveLayout((prev) => ({
           ...prev,
           [id]: {
             ...prev[id],
@@ -394,7 +617,7 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
         }
 
         setSnapGuides(guides);
-        setLayout((prev) => ({
+        updateActiveLayout((prev) => ({
           ...prev,
           [id]: {
             ...prev[id],
@@ -420,7 +643,7 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
     };
-  }, [canvasSize.w, canvasSize.h, collectSnapTargets]);
+  }, [canvasSize.w, canvasSize.h, collectSnapTargets, updateActiveLayout]);
 
   const startDrag = (id: DashboardTileId, e: React.PointerEvent) => {
     if (isLocked || e.button !== 0) return;
@@ -452,8 +675,33 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
     };
   };
 
+  const handleToggleLock = () => {
+    setStore((prev) => ({
+      ...prev,
+      items: prev.items.map((item) =>
+        item.id === prev.activeId ? { ...item, locked: !item.locked } : item
+      ),
+    }));
+  };
+
   const handleResetLayout = () => {
-    setLayout(buildDefaultLayout(canvasSize.w, canvasSize.h));
+    const fresh = buildDefaultLayout(canvasSize.w, canvasSize.h);
+    // Preserve which widgets are currently visible if user created a custom subset
+    const next = { ...fresh };
+    (Object.keys(fresh) as DashboardTileId[]).forEach((id) => {
+      if (id !== 'toolbar') {
+        next[id] = { ...fresh[id], visible: layout[id].visible };
+      }
+    });
+    updateActiveLayout(() => next);
+    if (isLocked) {
+      unitAnchorRef.current = {
+        dashId: activeDashboard.id,
+        w: canvasSize.w,
+        h: canvasSize.h,
+        layout: next,
+      };
+    }
   };
 
   // Snap the native OS window tightly around the exact perimeter of all visible Dashboard tiles (zero margins)
@@ -471,19 +719,26 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
     const contentW = Math.max(420, Math.round(maxX - minX));
     const contentH = Math.max(260, Math.round(maxY - minY));
 
-    // Shift all tiles cleanly to (0, 0) so there are zero outer margins
+    const shifted: DashboardLayoutMap = { ...layout };
     if (minX !== 0 || minY !== 0) {
-      setLayout((prev) => {
-        const next = { ...prev };
-        (Object.keys(next) as DashboardTileId[]).forEach((id) => {
-          next[id] = {
-            ...next[id],
-            x: Math.max(0, next[id].x - minX),
-            y: Math.max(0, next[id].y - minY),
-          };
-        });
-        return next;
+      (Object.keys(shifted) as DashboardTileId[]).forEach((id) => {
+        shifted[id] = {
+          ...shifted[id],
+          x: Math.max(0, shifted[id].x - minX),
+          y: Math.max(0, shifted[id].y - minY),
+        };
       });
+      updateActiveLayout(() => shifted);
+    }
+
+    // Update proportional anchor to the exact fitted perimeter so Lock doesn't double-scale during fit
+    if (isLocked) {
+      unitAnchorRef.current = {
+        dashId: activeDashboard.id,
+        w: contentW,
+        h: contentH,
+        layout: shifted,
+      };
     }
 
     const api = window.glasssharkDesktop;
@@ -493,10 +748,10 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
   };
 
   const toggleWidgetVisibility = (id: DashboardWidgetId) => {
-    setLayout((prev) => {
+    updateActiveLayout((prev) => {
       const nextVisible = !prev[id].visible;
       const maxZ = Math.max(...Object.values(prev).map((t) => t.z));
-      return {
+      const updated = {
         ...prev,
         [id]: {
           ...prev[id],
@@ -504,6 +759,64 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
           z: nextVisible ? maxZ + 1 : prev[id].z,
         },
       };
+      if (isLocked) {
+        unitAnchorRef.current = {
+          dashId: activeDashboard.id,
+          w: canvasSize.w,
+          h: canvasSize.h,
+          layout: updated,
+        };
+      }
+      return updated;
+    });
+  };
+
+  const handleSelectDashboard = (id: string) => {
+    unitAnchorRef.current = null;
+    setStore((prev) => ({ ...prev, activeId: id }));
+    setMenuOpen(false);
+    setCreatingNew(false);
+    setRenamingId(null);
+  };
+
+  const handleCreateDashboard = () => {
+    const trimmed = newDashName.trim();
+    const name = trimmed || `Dashboard ${store.items.length + 1}`;
+    const id = `dash_${Date.now().toString(36)}`;
+    const nextItem: SavedDashboard = {
+      id,
+      name,
+      layout: buildDefaultLayout(canvasSize.w, canvasSize.h),
+      locked: false,
+    };
+    unitAnchorRef.current = null;
+    setStore((prev) => ({
+      activeId: id,
+      items: [...prev.items, nextItem],
+    }));
+    setNewDashName('');
+    setCreatingNew(false);
+    setMenuOpen(false);
+  };
+
+  const handleCommitRename = (id: string) => {
+    const trimmed = renameDraft.trim();
+    if (trimmed) {
+      setStore((prev) => ({
+        ...prev,
+        items: prev.items.map((d) => (d.id === id ? { ...d, name: trimmed } : d)),
+      }));
+    }
+    setRenamingId(null);
+  };
+
+  const handleDeleteDashboard = (id: string) => {
+    if (store.items.length <= 1) return;
+    unitAnchorRef.current = null;
+    setStore((prev) => {
+      const remaining = prev.items.filter((d) => d.id !== id);
+      const nextActive = prev.activeId === id ? remaining[0].id : prev.activeId;
+      return { activeId: nextActive, items: remaining };
     });
   };
 
@@ -587,7 +900,7 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
           top: toolbarRect.y,
           width: toolbarRect.w,
           height: toolbarRect.h,
-          zIndex: toolbarRect.z,
+          zIndex: Math.max(toolbarRect.z, menuOpen ? 60 : toolbarRect.z),
         }}
         className={`absolute flex items-center justify-between gap-2 rounded-xl border px-2.5 shadow-sm backdrop-blur-md transition-shadow ${
           tokens.surface
@@ -595,22 +908,172 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
       >
         {renderResizeHandles('toolbar')}
 
-        <div className="flex items-center gap-2 min-w-0 overflow-x-auto">
+        <div className="flex items-center gap-2 min-w-0">
+          {/* Drag Grip */}
           <div
             onPointerDown={(e) => startDrag('toolbar', e)}
-            className={`inline-flex items-center gap-1.5 pr-2 border-r ${tokens.border} shrink-0 ${
-              isLocked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
+            className={`inline-flex items-center shrink-0 ${
+              isLocked ? 'cursor-default opacity-50' : 'cursor-grab active:cursor-grabbing'
             }`}
-            title={isLocked ? 'Unlock layout to move bar' : 'Drag to move Dashboard bar (snaps to widgets)'}
+            title={
+              isLocked
+                ? 'Unlock layout to drag bar or edit individual widgets'
+                : 'Drag to move Dashboard bar (snaps to widgets)'
+            }
           >
             <GripHorizontal className="h-3.5 w-3.5 text-slate-400" />
-            <span className="text-xs font-semibold tracking-tight whitespace-nowrap">
-              Dashboard
-            </span>
+          </div>
+
+          {/* Multi-Dashboard Selector Dropdown */}
+          <div ref={menuRef} className={`relative pr-2 border-r ${tokens.border} shrink-0`}>
+            <button
+              type="button"
+              onClick={() => setMenuOpen((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold tracking-tight hover:bg-slate-100 dark:hover:bg-white/10 transition-colors whitespace-nowrap"
+              title="Switch, add, rename, or delete Dashboards"
+            >
+              <span className="max-w-[130px] truncate">{activeDashboard.name}</span>
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+            </button>
+
+            {menuOpen && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className={`absolute left-0 top-full mt-1.5 w-64 rounded-xl border p-1.5 shadow-xl z-50 ${tokens.surface}`}
+              >
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Dashboards ({store.items.length})
+                </div>
+
+                <div className="max-h-56 overflow-y-auto space-y-0.5">
+                  {store.items.map((item) => {
+                    const isCurrent = item.id === activeDashboard.id;
+                    const visCount = WIDGET_META.filter((w) => item.layout[w.id]?.visible).length;
+
+                    if (renamingId === item.id) {
+                      return (
+                        <div key={item.id} className="flex items-center gap-1 px-1.5 py-1">
+                          <input
+                            type="text"
+                            value={renameDraft}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleCommitRename(item.id);
+                              if (e.key === 'Escape') setRenamingId(null);
+                            }}
+                            autoFocus
+                            maxLength={32}
+                            className={`flex-1 min-w-0 rounded border px-2 py-1 text-xs focus:border-sky-500 focus:outline-none ${tokens.inputBg}`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleCommitRename(item.id)}
+                            className="rounded p-1 text-emerald-600 hover:bg-emerald-500/10"
+                            title="Save name"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={item.id}
+                        className={`group flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-xs transition-colors ${
+                          isCurrent
+                            ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 font-semibold'
+                            : 'hover:bg-slate-100 dark:hover:bg-white/5'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSelectDashboard(item.id)}
+                          className="flex flex-1 min-w-0 items-center gap-1.5 text-left"
+                        >
+                          <Check
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              isCurrent ? 'opacity-100 text-sky-500' : 'opacity-0'
+                            }`}
+                          />
+                          <span className="truncate">{item.name}</span>
+                          <span className="ml-auto font-mono text-[10px] text-slate-400">
+                            {visCount}
+                          </span>
+                        </button>
+
+                        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenamingId(item.id);
+                              setRenameDraft(item.name);
+                            }}
+                            className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-slate-200"
+                            title="Rename dashboard"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          {store.items.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteDashboard(item.id)}
+                              className="rounded p-1 text-slate-400 hover:bg-red-500/15 hover:text-red-600 dark:hover:text-red-400"
+                              title="Delete dashboard"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className={`mt-1.5 pt-1.5 border-t ${tokens.border}`}>
+                  {creatingNew ? (
+                    <div className="flex items-center gap-1 px-1">
+                      <input
+                        type="text"
+                        value={newDashName}
+                        onChange={(e) => setNewDashName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleCreateDashboard();
+                          if (e.key === 'Escape') {
+                            setCreatingNew(false);
+                            setNewDashName('');
+                          }
+                        }}
+                        placeholder="Dashboard name..."
+                        autoFocus
+                        maxLength={32}
+                        className={`flex-1 min-w-0 rounded border px-2 py-1 text-xs focus:border-sky-500 focus:outline-none ${tokens.inputBg}`}
+                      />
+                      <button
+                        type="button"
+                        onClick={handleCreateDashboard}
+                        className="rounded-md bg-sky-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-sky-500"
+                      >
+                        Add
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setCreatingNew(true)}
+                      className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400 transition-colors"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add Dashboard
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Widget Visibility Toggles */}
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 overflow-x-auto">
             {WIDGET_META.map((w) => {
               const Icon = w.icon;
               const isVis = layout[w.id].visible;
@@ -627,7 +1090,7 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
                   title={isVis ? `Hide ${w.label} widget` : `Show ${w.label} widget`}
                 >
                   <Icon className="h-3 w-3" />
-                  <span className="hidden sm:inline">{w.label}</span>
+                  <span className="hidden lg:inline">{w.label}</span>
                 </button>
               );
             })}
@@ -637,16 +1100,20 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => setIsLocked((v) => !v)}
+            onClick={handleToggleLock}
             className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
               isLocked
                 ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                 : `${tokens.border} text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/5`
             }`}
-            title={isLocked ? 'Unlock tile dragging & resizing' : 'Lock tile layout'}
+            title={
+              isLocked
+                ? 'Unit Lock ON: resizing the outer window scales all widgets together proportionally. Click to unlock and edit individual widgets.'
+                : 'Unlocked: drag & resize individual widgets freely. Click to lock as a single proportional unit.'
+            }
           >
             {isLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-            <span className="hidden md:inline">{isLocked ? 'Locked' : 'Lock'}</span>
+            <span className="hidden md:inline">{isLocked ? 'Unit Lock' : 'Edit'}</span>
           </button>
 
           <button
@@ -663,10 +1130,10 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
             type="button"
             onClick={handleResetLayout}
             className={`inline-flex items-center gap-1 rounded-md border ${tokens.border} px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/5 whitespace-nowrap transition-colors`}
-            title="Auto-arrange all 6 widgets and bar cleanly to fit window"
+            title="Auto-arrange widgets cleanly to fit current window"
           >
             <RotateCcw className="h-3 w-3" />
-            <span className="hidden md:inline">Auto-Fit</span>
+            <span className="hidden xl:inline">Auto-Fit</span>
           </button>
 
           <button

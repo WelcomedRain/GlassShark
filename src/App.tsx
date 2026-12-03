@@ -293,17 +293,20 @@ export default function App() {
   const activeFocusTab =
     FOCUS_TABS.find((t) => t.id === activeTab) ?? FOCUS_TABS[0];
 
-  // Sync Expanded / per-tab Focus view mode with native Electron window size & placement memory
+  const [activeDashboardId, setActiveDashboardId] = useState<string>('default');
+
+  // Sync Expanded / per-tab Focus / per-dashboard view mode with native Electron window size & placement memory
   useEffect(() => {
     const api = window.glasssharkDesktop;
     if (!api || typeof api.windowSetViewMode !== 'function') return;
-    api
-      .windowSetViewMode(
-        viewDensity,
-        viewDensity === 'focus' ? activeFocusTab.key : undefined
-      )
-      .catch(() => {});
-  }, [viewDensity, activeFocusTab.key]);
+    const subKey =
+      viewDensity === 'focus'
+        ? activeFocusTab.key
+        : viewDensity === 'dashboard'
+          ? activeDashboardId
+          : undefined;
+    api.windowSetViewMode(viewDensity, subKey).catch(() => {});
+  }, [viewDensity, activeFocusTab.key, activeDashboardId]);
 
   // Handle Windows 11 system tray menu commands
   useEffect(() => {
@@ -622,6 +625,7 @@ export default function App() {
           <DashboardWorkspace
             tokens={tokens}
             unreadAlertsCount={monitor.unreadAlertsCount}
+            onActiveDashboardChange={setActiveDashboardId}
             onExpandToGraph={() => {
               setIsMinimized(false);
               setActiveTab('graph');
