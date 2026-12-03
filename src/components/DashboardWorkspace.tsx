@@ -1067,6 +1067,18 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
                       Add Dashboard
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleResetLayout();
+                      setMenuOpen(false);
+                    }}
+                    className="mt-0.5 flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-slate-200 transition-colors"
+                    title="Reset this dashboard's widget arrangement back to the default layout"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reset Layout
+                  </button>
                 </div>
               </div>
             )}
@@ -1124,16 +1136,6 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
           >
             <Maximize className="h-3 w-3" />
             <span className="hidden md:inline">Fit Window</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleResetLayout}
-            className={`inline-flex items-center gap-1 rounded-md border ${tokens.border} px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/5 whitespace-nowrap transition-colors`}
-            title="Auto-arrange widgets cleanly to fit current window"
-          >
-            <RotateCcw className="h-3 w-3" />
-            <span className="hidden xl:inline">Auto-Fit</span>
           </button>
 
           <button
