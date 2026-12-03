@@ -670,8 +670,8 @@ async function runUploadPhase(signal, mode, onSample) {
   await loadedPingLoop.catch(() => {});
 
   if (signal.aborted) throw new Error('Cancelled');
-  if (totalBytes <= 0) {
-    throw new Error('Download test was temporarily rate-limited by Cloudflare (HTTP 429). Wait a few seconds and try again.');
+  if (totalBytesSent <= 0) {
+    throw new Error('Upload test was temporarily rate-limited by Cloudflare. Wait a few seconds and try again.');
   }
 
   const totalElapsedMs = Math.max(250, performance.now() - startTime);

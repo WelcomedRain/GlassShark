@@ -333,7 +333,7 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                 color="#0EA5E9"
                 valueLabel={`${hardware.cpuPct}%`}
                 subLabel="Load"
-                size={112}
+                size={128}
               />
               <div className="flex-1 min-w-0 space-y-2 text-[11px]">
                 <div>
@@ -390,7 +390,7 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                 color="#8B5CF6"
                 valueLabel={`${hardware.vramTotalGB.toFixed(0)} GB`}
                 subLabel="VRAM"
-                size={112}
+                size={128}
               />
               <div className="flex-1 min-w-0 space-y-2 text-[11px]">
                 <div>
@@ -439,7 +439,7 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                 color="#10B981"
                 valueLabel={`${ramPct}%`}
                 subLabel="Used"
-                size={130}
+                size={148}
               />
             </div>
           </div>
