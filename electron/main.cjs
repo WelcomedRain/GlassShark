@@ -749,6 +749,33 @@ function registerIpcHandlers() {
     return applyViewModeBounds(mode, focusTab);
   });
 
+  ipcMain.handle('glassshark:win-fit-bounds', (event, payload) => {
+    if (!isTrustedSender(event)) return false;
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    const rawW = Number(payload && payload.width);
+    const rawH = Number(payload && payload.height);
+    if (!Number.isFinite(rawW) || !Number.isFinite(rawH)) return false;
+
+    const cur = mainWindow.getBounds();
+    const target = clampBoundsToWorkArea(
+      { x: cur.x, y: cur.y, width: Math.round(rawW), height: Math.round(rawH) },
+      { snapToTaskbar: false, constrainX: true }
+    );
+
+    isApplyingBounds = true;
+    try {
+      if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+      if (mainWindow.isMaximized()) mainWindow.unmaximize();
+      mainWindow.setBounds(target, false);
+    } finally {
+      setTimeout(() => {
+        isApplyingBounds = false;
+        saveWindowBounds(mainWindow);
+      }, 60);
+    }
+    return true;
+  });
+
   ipcMain.handle('glassshark:tray-badge', (event, payload) => {
     if (!isTrustedSender(event)) return false;
     const count = Math.max(0, Math.floor(Number(payload && payload.unreadAlertsCount) || 0));

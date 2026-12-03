@@ -10,6 +10,7 @@ import {
   GripHorizontal,
   Layers,
   Lock,
+  Maximize,
   Radar,
   RotateCcw,
   Unlock,
@@ -59,8 +60,10 @@ interface DashboardWorkspaceProps {
 
 const STORAGE_KEY = 'glassshark_dashboard_layout_v1';
 const LOCK_STORAGE_KEY = 'glassshark_dashboard_locked_v1';
-const GUTTER = 8;
+const OUTER_MARGIN = 0;
+const GUTTER = 4;
 const SNAP_THRESHOLD = 12;
+const ELECTRON_TITLEBAR_H = 32;
 
 const WIDGET_META: {
   id: DashboardWidgetId;
@@ -89,10 +92,10 @@ const MIN_DIMS: Record<DashboardTileId, { w: number; h: number }> = {
 function buildDefaultLayout(canvasW: number, canvasH: number): DashboardLayoutMap {
   const W = Math.max(960, Math.floor(canvasW));
   const H = Math.max(600, Math.floor(canvasH));
-  const innerW = W - GUTTER * 2;
-  const barH = 44;
-  const bodyTop = GUTTER + barH + GUTTER;
-  const bodyH = Math.max(460, H - bodyTop - GUTTER);
+  const innerW = W - OUTER_MARGIN * 2;
+  const barH = 42;
+  const bodyTop = OUTER_MARGIN + barH + GUTTER;
+  const bodyH = Math.max(460, H - bodyTop - OUTER_MARGIN);
 
   const row1H = Math.round((bodyH - GUTTER) * 0.54);
   const row2H = bodyH - GUTTER - row1H;
@@ -111,10 +114,10 @@ function buildDefaultLayout(canvasW: number, canvasH: number): DashboardLayoutMa
   const usageW = r2Avail - graphW - devW;
 
   return {
-    toolbar: { x: GUTTER, y: GUTTER, w: innerW, h: barH, visible: true, z: 20 },
-    map: { x: GUTTER, y: bodyTop, w: mapW, h: row1H, visible: true, z: 2 },
+    toolbar: { x: OUTER_MARGIN, y: OUTER_MARGIN, w: innerW, h: barH, visible: true, z: 20 },
+    map: { x: OUTER_MARGIN, y: bodyTop, w: mapW, h: row1H, visible: true, z: 2 },
     hardware: {
-      x: GUTTER + mapW + GUTTER,
+      x: OUTER_MARGIN + mapW + GUTTER,
       y: bodyTop,
       w: hwW,
       h: row1H,
@@ -122,16 +125,16 @@ function buildDefaultLayout(canvasW: number, canvasH: number): DashboardLayoutMa
       z: 3,
     },
     speed: {
-      x: GUTTER + mapW + GUTTER + hwW + GUTTER,
+      x: OUTER_MARGIN + mapW + GUTTER + hwW + GUTTER,
       y: bodyTop,
       w: speedW,
       h: row1H,
       visible: true,
       z: 4,
     },
-    graph: { x: GUTTER, y: row2Y, w: graphW, h: row2H, visible: true, z: 1 },
+    graph: { x: OUTER_MARGIN, y: row2Y, w: graphW, h: row2H, visible: true, z: 1 },
     devices: {
-      x: GUTTER + graphW + GUTTER,
+      x: OUTER_MARGIN + graphW + GUTTER,
       y: row2Y,
       w: devW,
       h: row2H,
@@ -139,7 +142,7 @@ function buildDefaultLayout(canvasW: number, canvasH: number): DashboardLayoutMa
       z: 5,
     },
     usage: {
-      x: GUTTER + graphW + GUTTER + devW + GUTTER,
+      x: OUTER_MARGIN + graphW + GUTTER + devW + GUTTER,
       y: row2Y,
       w: usageW,
       h: row2H,
@@ -271,8 +274,8 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
 
   const collectSnapTargets = useCallback(
     (excludeId: DashboardTileId) => {
-      const xTargets: number[] = [GUTTER, canvasSize.w - GUTTER];
-      const yTargets: number[] = [GUTTER, canvasSize.h - GUTTER];
+      const xTargets: number[] = [OUTER_MARGIN, canvasSize.w - OUTER_MARGIN];
+      const yTargets: number[] = [OUTER_MARGIN, canvasSize.h - OUTER_MARGIN];
 
       (Object.keys(layoutRef.current) as DashboardTileId[]).forEach((otherId) => {
         if (otherId === excludeId) return;
@@ -453,6 +456,42 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
     setLayout(buildDefaultLayout(canvasSize.w, canvasSize.h));
   };
 
+  // Snap the native OS window tightly around the exact perimeter of all visible Dashboard tiles (zero margins)
+  const handleFitWindowToPerimeter = () => {
+    const visibleTiles = (Object.keys(layout) as DashboardTileId[])
+      .map((id) => ({ id, rect: layout[id] }))
+      .filter((t) => t.rect.visible);
+    if (visibleTiles.length === 0) return;
+
+    const minX = Math.min(...visibleTiles.map((t) => t.rect.x));
+    const minY = Math.min(...visibleTiles.map((t) => t.rect.y));
+    const maxX = Math.max(...visibleTiles.map((t) => t.rect.x + t.rect.w));
+    const maxY = Math.max(...visibleTiles.map((t) => t.rect.y + t.rect.h));
+
+    const contentW = Math.max(420, Math.round(maxX - minX));
+    const contentH = Math.max(260, Math.round(maxY - minY));
+
+    // Shift all tiles cleanly to (0, 0) so there are zero outer margins
+    if (minX !== 0 || minY !== 0) {
+      setLayout((prev) => {
+        const next = { ...prev };
+        (Object.keys(next) as DashboardTileId[]).forEach((id) => {
+          next[id] = {
+            ...next[id],
+            x: Math.max(0, next[id].x - minX),
+            y: Math.max(0, next[id].y - minY),
+          };
+        });
+        return next;
+      });
+    }
+
+    const api = window.glasssharkDesktop;
+    if (api && typeof api.windowFitBounds === 'function') {
+      api.windowFitBounds(contentW, contentH + ELECTRON_TITLEBAR_H).catch(() => {});
+    }
+  };
+
   const toggleWidgetVisibility = (id: DashboardWidgetId) => {
     setLayout((prev) => {
       const nextVisible = !prev[id].visible;
@@ -608,6 +647,16 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
           >
             {isLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
             <span className="hidden md:inline">{isLocked ? 'Locked' : 'Lock'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleFitWindowToPerimeter}
+            className={`inline-flex items-center gap-1 rounded-md border ${tokens.border} px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/5 whitespace-nowrap transition-colors`}
+            title="Snap window tightly around the Dashboard's exact perimeter (zero margins)"
+          >
+            <Maximize className="h-3 w-3" />
+            <span className="hidden md:inline">Fit Window</span>
           </button>
 
           <button

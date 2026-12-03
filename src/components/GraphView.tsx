@@ -104,6 +104,31 @@ export const GraphView: React.FC<GraphViewProps> = ({
   onMinimizeFocus,
 }) => {
   const [speedUnit, setSpeedUnit] = useSpeedUnit();
+  const [kpiHeight, setKpiHeight] = usePersistentState<number>(
+    'glassshark_graph_kpi_height_v1',
+    76
+  );
+  const [isResizingKpi, setIsResizingKpi] = useState(false);
+
+  const handleStartKpiResize = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = kpiHeight;
+    setIsResizingKpi(true);
+
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.min(124, Math.max(32, Math.round(startH + (ev.clientY - startY))));
+      setKpiHeight(next);
+    };
+    const onUp = () => {
+      setIsResizingKpi(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
   const [timeRange, setTimeRange] = usePersistentState<TimeRange>(
     'prismwire_graph_timeRange',
     '5m'
@@ -485,78 +510,109 @@ export const GraphView: React.FC<GraphViewProps> = ({
     </div>
   );
 
-  // Across-the-width 4-metric telemetry bar (center-justified & fluidly scaled with window size)
+  // Across-the-width 4-metric telemetry bar (center-justified, fluidly scaled, & height-adjustable in Focus/Dashboard)
+  const compactKpi = isFocus && kpiHeight < 64;
+  const ultraCompactKpi = isFocus && kpiHeight < 46;
+  const kpiValueSizeClass = ultraCompactKpi
+    ? 'text-xs'
+    : compactKpi
+      ? 'text-sm sm:text-base'
+      : isInstrument
+        ? 'text-[clamp(1.2rem,2.1vw,1.9rem)]'
+        : 'text-[clamp(1.1rem,1.8vw,1.6rem)]';
+
   const telemetryStrip = (
     <div
-      className={`grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4 ${
+      style={isFocus ? { height: kpiHeight } : undefined}
+      className={`relative shrink-0 grid grid-cols-2 items-center gap-2 sm:grid-cols-4 sm:gap-3 overflow-hidden ${
         isFocus
-          ? `border-b ${tokens.border} ${isInstrument ? 'py-3.5' : 'px-4 py-3.5'} ${
+          ? `border-b ${tokens.border} ${isInstrument ? 'px-2' : 'px-4'} ${
               isInstrument ? '' : tokens.surfaceSubtle
             }`
           : `border-b ${tokens.border} pb-4`
       }`}
     >
       <div className="flex flex-col items-center text-center min-w-0">
-        <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
+        <div
+          className={`${
+            ultraCompactKpi ? 'text-[10px] leading-tight' : 'text-xs'
+          } text-slate-500 dark:text-slate-400 truncate max-w-full`}
+        >
           Inbound Throughput
         </div>
         <div
-          className={`mt-1 font-mono font-semibold text-sky-600 tabular-nums dark:text-sky-400 ${
-            isInstrument
-              ? 'text-[clamp(1.2rem,2.1vw,1.9rem)]'
-              : 'text-[clamp(1.1rem,1.8vw,1.6rem)]'
-          }`}
+          className={`${
+            ultraCompactKpi ? 'mt-0' : 'mt-0.5'
+          } font-mono font-semibold text-sky-600 tabular-nums dark:text-sky-400 ${kpiValueSizeClass}`}
         >
           {formatSpeed(currentInBps)}
         </div>
-        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
-          Download · All adapters
-        </div>
+        {!compactKpi && (
+          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
+            Download · All adapters
+          </div>
+        )}
       </div>
 
       <div className="flex flex-col items-center text-center min-w-0">
-        <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
+        <div
+          className={`${
+            ultraCompactKpi ? 'text-[10px] leading-tight' : 'text-xs'
+          } text-slate-500 dark:text-slate-400 truncate max-w-full`}
+        >
           Outbound Throughput
         </div>
         <div
-          className={`mt-1 font-mono font-semibold text-amber-600 tabular-nums dark:text-amber-400 ${
-            isInstrument
-              ? 'text-[clamp(1.2rem,2.1vw,1.9rem)]'
-              : 'text-[clamp(1.1rem,1.8vw,1.6rem)]'
-          }`}
+          className={`${
+            ultraCompactKpi ? 'mt-0' : 'mt-0.5'
+          } font-mono font-semibold text-amber-600 tabular-nums dark:text-amber-400 ${kpiValueSizeClass}`}
         >
           {formatSpeed(currentOutBps)}
         </div>
-        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
-          Upload · Egress monitor
-        </div>
+        {!compactKpi && (
+          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
+            Upload · Egress monitor
+          </div>
+        )}
       </div>
 
       <div className="flex flex-col items-center text-center min-w-0">
-        <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
+        <div
+          className={`${
+            ultraCompactKpi ? 'text-[10px] leading-tight' : 'text-xs'
+          } text-slate-500 dark:text-slate-400 truncate max-w-full`}
+        >
           Active Sockets
         </div>
         <div
-          className={`mt-1 font-mono font-semibold tabular-nums ${
-            isInstrument
-              ? 'text-[clamp(1.2rem,2.1vw,1.9rem)]'
-              : 'text-[clamp(1.1rem,1.8vw,1.6rem)]'
-          }`}
+          className={`${
+            ultraCompactKpi ? 'mt-0' : 'mt-0.5'
+          } font-mono font-semibold tabular-nums ${kpiValueSizeClass}`}
         >
           {activeConnections}
         </div>
-        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
-          {apps.filter((a) => a.firewallState === 'allowed').length} permitted ·{' '}
-          {apps.filter((a) => a.firewallState === 'blocked').length} blocked apps
-        </div>
+        {!compactKpi && (
+          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
+            {apps.filter((a) => a.firewallState === 'allowed').length} permitted ·{' '}
+            {apps.filter((a) => a.firewallState === 'blocked').length} blocked apps
+          </div>
+        )}
       </div>
 
-      <div className="flex flex-col items-center justify-between text-center min-w-0">
+      <div className="flex flex-col items-center justify-center text-center min-w-0">
         <div className="min-w-0 max-w-full">
-          <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+          <div
+            className={`${
+              ultraCompactKpi ? 'text-[10px] leading-tight' : 'text-xs'
+            } text-slate-500 dark:text-slate-400 truncate`}
+          >
             {suspiciousCount > 0 ? 'Active Suspicious' : 'Flagged Processes'}
           </div>
-          <div className="mt-1 flex flex-wrap items-baseline justify-center gap-2">
+          <div
+            className={`${
+              ultraCompactKpi ? 'mt-0' : 'mt-0.5'
+            } flex flex-wrap items-baseline justify-center gap-1.5`}
+          >
             {flaggedApps.length > 0 ? (
               <button
                 type="button"
@@ -568,13 +624,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
                 }`}
                 title="Click to see which processes are flagged"
               >
-                <span
-                  className={`font-mono font-semibold tabular-nums ${
-                    isInstrument
-                      ? 'text-[clamp(1.2rem,2.1vw,1.9rem)]'
-                      : 'text-[clamp(1.1rem,1.8vw,1.6rem)]'
-                  }`}
-                >
+                <span className={`font-mono font-semibold tabular-nums ${kpiValueSizeClass}`}>
                   {flaggedApps.length}
                 </span>
                 <span className="text-xs font-medium underline underline-offset-4 whitespace-nowrap">
@@ -584,37 +634,57 @@ export const GraphView: React.FC<GraphViewProps> = ({
             ) : (
               <>
                 <span
-                  className={`font-mono font-semibold tabular-nums text-emerald-600 dark:text-emerald-400 ${
-                    isInstrument
-                      ? 'text-[clamp(1.2rem,2.1vw,1.9rem)]'
-                      : 'text-[clamp(1.1rem,1.8vw,1.6rem)]'
-                  }`}
+                  className={`font-mono font-semibold tabular-nums text-emerald-600 dark:text-emerald-400 ${kpiValueSizeClass}`}
                 >
                   0
                 </span>
-                <span className="text-xs text-emerald-600 dark:text-emerald-400">
-                  No active threats
-                </span>
+                {!ultraCompactKpi && (
+                  <span className="text-xs text-emerald-600 dark:text-emerald-400">
+                    No active threats
+                  </span>
+                )}
               </>
             )}
           </div>
         </div>
-        <div
-          className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate max-w-full"
-          title={flaggedApps.map((a) => `${a.name} (${a.binaryName})`).join(', ')}
-        >
-          {flaggedApps.length > 0
-            ? flaggedApps
-                .slice(0, 2)
-                .map((a) => a.binaryName)
-                .join(', ') + (flaggedApps.length > 2 ? ` +${flaggedApps.length - 2}` : '')
-            : firewallMode === 'block-all'
-              ? 'Internet paused · Traffic on hold'
-              : firewallMode === 'ask-to-connect'
-                ? 'Mode: Ask to Connect'
-                : 'Mode: Click to Block'}
-        </div>
+        {!compactKpi && (
+          <div
+            className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate max-w-full"
+            title={flaggedApps.map((a) => `${a.name} (${a.binaryName})`).join(', ')}
+          >
+            {flaggedApps.length > 0
+              ? flaggedApps
+                  .slice(0, 2)
+                  .map((a) => a.binaryName)
+                  .join(', ') + (flaggedApps.length > 2 ? ` +${flaggedApps.length - 2}` : '')
+              : firewallMode === 'block-all'
+                ? 'Internet paused · Traffic on hold'
+                : firewallMode === 'ask-to-connect'
+                  ? 'Mode: Ask to Connect'
+                  : 'Mode: Click to Block'}
+          </div>
+        )}
       </div>
+
+      {/* Draggable bottom edge handle to resize Inbound Throughput row height in Focus / Dashboard */}
+      {isFocus && (
+        <div
+          onPointerDown={handleStartKpiResize}
+          onDoubleClick={() => setKpiHeight(76)}
+          title="Drag up or down to resize throughput row height (double-click to reset)"
+          className={`group absolute inset-x-0 bottom-0 h-2 cursor-ns-resize flex items-center justify-center z-20 ${
+            isResizingKpi ? 'bg-sky-500/15' : 'hover:bg-sky-500/10'
+          }`}
+        >
+          <span
+            className={`h-0.5 w-10 rounded-full transition-colors ${
+              isResizingKpi
+                ? 'bg-sky-500'
+                : 'bg-slate-300/70 group-hover:bg-sky-500 dark:bg-white/20'
+            }`}
+          />
+        </div>
+      )}
     </div>
   );
 

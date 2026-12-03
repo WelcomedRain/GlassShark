@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
   windowRestore: () => ipcRenderer.invoke('glassshark:win-restore'),
   windowSetViewMode: (mode, focusTab) =>
     ipcRenderer.invoke('glassshark:win-set-view-mode', { mode, focusTab }),
+  windowFitBounds: (width, height) =>
+    ipcRenderer.invoke('glassshark:win-fit-bounds', { width, height }),
   updateTrayBadge: (unreadAlertsCount, isSnoozed) =>
     ipcRenderer.invoke('glassshark:tray-badge', {
       unreadAlertsCount: Number(unreadAlertsCount) || 0,

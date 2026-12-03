@@ -340,6 +340,7 @@ export interface GlassSharkDesktopApi {
     mode: 'expanded' | 'focus' | 'dashboard' | 'compact',
     focusTab?: string
   ) => Promise<boolean>;
+  windowFitBounds: (width: number, height: number) => Promise<boolean>;
   updateTrayBadge: (unreadAlertsCount: number, isSnoozed: boolean) => Promise<boolean>;
   getUpdaterConfig: () => Promise<UpdaterConfig>;
   saveUpdaterConfig: (
