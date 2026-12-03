@@ -561,6 +561,7 @@ export default function App() {
           isPaused={monitor.isPaused}
           tokens={tokens}
           isFocusMode
+          vpnStatus={monitor.vpnStatus}
           onTogglePause={() => monitor.setIsPaused((p) => !p)}
           onToggleAppBlock={monitor.toggleAppBlock}
           onToggleHostBlock={monitor.toggleHostBlock}
@@ -1626,6 +1627,7 @@ export default function App() {
           apps={monitor.apps}
           isPaused={monitor.isPaused}
           tokens={tokens}
+          vpnStatus={monitor.vpnStatus}
           onTogglePause={() => monitor.setIsPaused((p) => !p)}
           onToggleAppBlock={monitor.toggleAppBlock}
           onToggleHostBlock={monitor.toggleHostBlock}

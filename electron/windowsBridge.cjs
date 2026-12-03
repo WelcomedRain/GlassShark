@@ -6,6 +6,61 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const lanDiscovery = require('./lanDiscovery.cjs');
+const { geoIpResolver } = require('./geoIp.cjs');
+
+const VPN_ADAPTER_PATTERNS = [
+  { re: /nordlynx|nordvpn/i, provider: 'NordVPN' },
+  { re: /mullvad/i, provider: 'Mullvad VPN' },
+  { re: /proton/i, provider: 'Proton VPN' },
+  { re: /expressvpn|lightway/i, provider: 'ExpressVPN' },
+  { re: /surfshark/i, provider: 'Surfshark VPN' },
+  { re: /tailscale/i, provider: 'Tailscale' },
+  { re: /cloudflare|warp/i, provider: 'Cloudflare WARP' },
+  { re: /wireguard|wg\d/i, provider: 'WireGuard' },
+  { re: /openvpn|tap-windows|wintun/i, provider: 'OpenVPN / Wintun' },
+  { re: /anyconnect|cisco/i, provider: 'Cisco AnyConnect' },
+  { re: /palo alto|globalprotect|pangp/i, provider: 'GlobalProtect VPN' },
+  { re: /fortinet|fortissl/i, provider: 'FortiClient VPN' },
+  { re: /zerotier/i, provider: 'ZeroTier' },
+  { re: /\bpia\b|private internet access/i, provider: 'Private Internet Access' },
+  { re: /cyberghost|windscribe|ivpn|mozilla vpn|vpn|tun\d/i, provider: 'VPN Tunnel' },
+];
+
+function detectLocalVpnFromInterfaces(ifaces, psAdapters) {
+  // Check PowerShell active adapter names/descriptions first, then os.networkInterfaces()
+  const candidates = [];
+  for (const a of psAdapters) {
+    if (a && a.name) candidates.push({ name: String(a.name), desc: String(a.desc || ''), ip: '' });
+  }
+  for (const [name, list] of Object.entries(ifaces || {})) {
+    if (!Array.isArray(list)) continue;
+    const ipv4 = list.find((addr) => addr && !addr.internal && addr.family === 'IPv4');
+    if (ipv4) {
+      candidates.push({ name, desc: '', ip: ipv4.address || '' });
+    }
+  }
+  for (const c of candidates) {
+    const text = `${c.name} ${c.desc}`;
+    for (const pat of VPN_ADAPTER_PATTERNS) {
+      if (pat.re.test(text)) {
+        // Only treat as active if it has an IPv4 address in os.networkInterfaces() or matches an Up PS adapter
+        const ifaceList = ifaces && ifaces[c.name];
+        const liveAddr = Array.isArray(ifaceList)
+          ? ifaceList.find((addr) => addr && !addr.internal && addr.family === 'IPv4')
+          : null;
+        if (liveAddr || c.ip) {
+          return {
+            active: true,
+            adapterName: c.name,
+            provider: pat.provider,
+            interfaceIp: (liveAddr && liveAddr.address) || c.ip || '',
+          };
+        }
+      }
+    }
+  }
+  return { active: false, adapterName: '', provider: '', interfaceIp: '' };
+}
 
 const IS_WINDOWS = process.platform === 'win32';
 const POWERSHELL_EXE = IS_WINDOWS
@@ -605,11 +660,31 @@ async function pollNetworkSnapshotInternal() {
     });
   }
 
-  // Resolve active local LAN IPv4 & MAC directly via os.networkInterfaces() so This PC is never 127.0.0.1
+  // Enrich public remote IPs with cached HTTPS GeoIP (non-blocking; unknown IPs resolve in background)
+  const enrichedConnections = connections.map((c) => {
+    const geo = c && c.remoteAddress ? geoIpResolver.lookupCachedOrQueue(c.remoteAddress) : null;
+    if (!geo) return c;
+    return {
+      ...c,
+      geo: {
+        country: geo.country,
+        countryCode: geo.countryCode,
+        city: geo.city,
+        lat: geo.lat,
+        lon: geo.lon,
+        asn: geo.asn,
+        isVpn: Boolean(geo.isVpn),
+      },
+    };
+  });
+
+  // Resolve active local LAN IPv4 & MAC + detect active local VPN tunnel via os.networkInterfaces()
   let localIp = '';
   let localMac = '';
+  let vpnStatus = { active: false, adapterName: '', provider: '', interfaceIp: '' };
   try {
     const ifaces = os.networkInterfaces();
+    vpnStatus = detectLocalVpnFromInterfaces(ifaces, adapters);
     const candidates = [];
     for (const [name, list] of Object.entries(ifaces)) {
       if (!Array.isArray(list)) continue;
@@ -647,11 +722,12 @@ async function pollNetworkSnapshotInternal() {
     hostname: String(raw.hostname || os.hostname()),
     localIp: localIp || undefined,
     localMac: localMac || undefined,
+    vpnStatus,
     totalInBps,
     totalOutBps,
     packetsInPerSec,
     packetsOutPerSec,
-    connections,
+    connections: enrichedConnections,
     processes: enrichedProcesses,
     dnsCache,
     neighbors,

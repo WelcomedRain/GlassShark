@@ -41,6 +41,9 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
     ipcRenderer.invoke('glassshark:focus-close-all'),
   focusExpandTab: (tab) =>
     ipcRenderer.invoke('glassshark:focus-expand-tab', { tab }),
+  geoIpGetEnabled: () => ipcRenderer.invoke('glassshark:geoip-get-enabled'),
+  geoIpSetEnabled: (enabled) =>
+    ipcRenderer.invoke('glassshark:geoip-set-enabled', { enabled: Boolean(enabled) }),
   updateTrayBadge: (unreadAlertsCount, isSnoozed) =>
     ipcRenderer.invoke('glassshark:tray-badge', {
       unreadAlertsCount: Number(unreadAlertsCount) || 0,

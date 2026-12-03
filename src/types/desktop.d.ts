@@ -4,6 +4,16 @@ import type {
   SpeedTestRunResult,
 } from '../engine/speedTestEngine';
 
+export interface WindowsBridgeConnectionGeo {
+  country: string;
+  countryCode: string;
+  city: string;
+  lat: number | null;
+  lon: number | null;
+  asn: string;
+  isVpn: boolean;
+}
+
 export interface WindowsBridgeConnection {
   pid: number;
   localAddress: string;
@@ -12,6 +22,14 @@ export interface WindowsBridgeConnection {
   remotePort: number;
   state: string;
   proto: 'TCP' | 'UDP';
+  geo?: WindowsBridgeConnectionGeo;
+}
+
+export interface WindowsVpnStatus {
+  active: boolean;
+  adapterName: string;
+  provider: string;
+  interfaceIp: string;
 }
 
 export interface WindowsBridgeProcess {
@@ -43,6 +61,7 @@ export interface WindowsBridgeNeighbor {
   isGateway?: boolean;
   localIp?: string;
   localMac?: string;
+  vpnStatus?: WindowsVpnStatus;
   localLinkType?: string;
   localLinkSpeedMbps?: number;
   localWifiSsid?: string;
@@ -72,6 +91,7 @@ export interface WindowsNetworkSnapshot {
   hostname?: string;
   localIp?: string;
   localMac?: string;
+  vpnStatus?: WindowsVpnStatus;
   totalInBps?: number;
   totalOutBps?: number;
   packetsInPerSec?: number;
@@ -344,6 +364,8 @@ export interface GlassSharkDesktopApi {
   focusOpenAllWidgets: (excludeTab?: string) => Promise<boolean>;
   focusCloseAllWidgets: () => Promise<boolean>;
   focusExpandTab: (tab: string) => Promise<boolean>;
+  geoIpGetEnabled: () => Promise<boolean>;
+  geoIpSetEnabled: (enabled: boolean) => Promise<boolean>;
   updateTrayBadge: (unreadAlertsCount: number, isSnoozed: boolean) => Promise<boolean>;
   getUpdaterConfig: () => Promise<UpdaterConfig>;
   saveUpdaterConfig: (

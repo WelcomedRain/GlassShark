@@ -20,7 +20,7 @@ import {
   TrafficEventMarker,
   TrafficPoint,
 } from '../types/network';
-import type { EeroNodeInfo, EeroStatus, EeroSyncResult } from '../types/desktop';
+import type { EeroNodeInfo, EeroStatus, EeroSyncResult, WindowsVpnStatus } from '../types/desktop';
 import {
   buildWindowsRuleId,
   getDeviceMetaKey,
@@ -714,6 +714,12 @@ export function useNetworkMonitor() {
 
   const [isAdmin, setIsAdmin] = useState<boolean>(!isWindowsDesktop);
   const [desktopError, setDesktopError] = useState<string | null>(null);
+  const [vpnStatus, setVpnStatus] = useState<WindowsVpnStatus>({
+    active: false,
+    adapterName: '',
+    provider: '',
+    interfaceIp: '',
+  });
 
   const [firewallMode, setFirewallModeState] = useState<FirewallMode>(
     persisted.current?.firewallMode ?? 'click-to-block'
@@ -1098,6 +1104,15 @@ export function useNetworkMonitor() {
       try {
         const snapshot = await desktopApi.pollNetworkSnapshot();
         if (cancelled || !snapshot?.supported) return;
+        if (snapshot.vpnStatus) {
+          setVpnStatus((prev) =>
+            prev.active === snapshot.vpnStatus!.active &&
+            prev.provider === snapshot.vpnStatus!.provider &&
+            prev.adapterName === snapshot.vpnStatus!.adapterName
+              ? prev
+              : snapshot.vpnStatus!
+          );
+        }
         const now = snapshot.timestamp || Date.now();
         const merged = mergeWindowsNetworkSnapshot(
           snapshot,
@@ -2655,6 +2670,7 @@ export function useNetworkMonitor() {
     clearCapturedFrames,
     isWindowsDesktop,
     isAdmin,
+    vpnStatus,
     desktopError,
     relaunchAsAdmin,
     clearDesktopError,

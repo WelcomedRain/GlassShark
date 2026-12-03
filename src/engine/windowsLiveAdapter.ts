@@ -28,6 +28,7 @@ const APP_COLOR_PALETTE = [
 ];
 
 const SUSPICIOUS_PORTS = new Set([4444, 5555, 6667, 6697, 3333, 14444, 9001, 9050, 31337]);
+const VPN_PORTS = new Set([51820, 1194, 500, 4500, 1701, 1723]);
 
 function hashString(input: string): number {
   let h = 2166136261;
@@ -464,13 +465,34 @@ export function mergeWindowsNetworkSnapshot(
         const share = 1 / Math.max(1, conns.length);
         const hIn = Math.round(appInBps * share);
         const hOut = Math.round(appOutBps * share);
+        const isPriv = isPrivateIp(c.remoteAddress);
+        const geo = !isPriv ? c.geo : undefined;
+        const resolvedCountry = isPriv
+          ? 'Local Network'
+          : geo?.country || prevHost?.country || 'Resolving...';
+        const resolvedCode = isPriv
+          ? 'LAN'
+          : geo?.countryCode || (prevHost?.countryCode && prevHost.countryCode !== 'US' ? prevHost.countryCode : '');
+        const resolvedCity = !isPriv ? geo?.city || prevHost?.city || '' : '';
+        const resolvedLat = !isPriv ? (geo?.lat ?? prevHost?.lat ?? null) : null;
+        const resolvedLon = !isPriv ? (geo?.lon ?? prevHost?.lon ?? null) : null;
+        const resolvedAsn = isPriv
+          ? 'Private LAN'
+          : geo?.asn || prevHost?.asn || 'Live Windows Socket';
+        const isVpnEndpoint =
+          !isPriv && Boolean(geo?.isVpn || prevHost?.isVpn || VPN_PORTS.has(c.remotePort));
+
         hostMap.set(hostKey, {
           id: prevHost?.id || `wh-${hashString(`${key}-${hostKey}`).toString(36)}`,
           ip: c.remoteAddress,
           hostname,
-          country: isPrivateIp(c.remoteAddress) ? 'Local Network' : 'Internet',
-          countryCode: isPrivateIp(c.remoteAddress) ? 'LAN' : 'US',
-          asn: isPrivateIp(c.remoteAddress) ? 'Private LAN' : 'Live Windows Socket',
+          country: resolvedCountry,
+          countryCode: resolvedCode,
+          city: resolvedCity || undefined,
+          lat: resolvedLat,
+          lon: resolvedLon,
+          isVpn: isVpnEndpoint,
+          asn: resolvedAsn,
           port: c.remotePort,
           protocol,
           inBps: prevHost?.blocked ? 0 : hIn,

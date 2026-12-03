@@ -8,6 +8,7 @@ const speedTest = require('./speedTest.cjs');
 const { createUpdater } = require('./updater.cjs');
 const { createEeroClient } = require('./eeroClient.cjs');
 const { createAiAnalyst } = require('./aiAnalyst.cjs');
+const { geoIpResolver } = require('./geoIp.cjs');
 
 const IS_DEV = Boolean(process.env.GLASSSHARK_DEV_URL);
 const DEV_URL = process.env.GLASSSHARK_DEV_URL || 'http://127.0.0.1:3000';
@@ -1061,6 +1062,16 @@ function registerIpcHandlers() {
     return true;
   });
 
+  ipcMain.handle('glassshark:geoip-get-enabled', (event) => {
+    if (!isTrustedSender(event)) return true;
+    return geoIpResolver.isEnabled();
+  });
+
+  ipcMain.handle('glassshark:geoip-set-enabled', (event, payload) => {
+    if (!isTrustedSender(event)) return false;
+    return geoIpResolver.setEnabled(Boolean(payload && payload.enabled));
+  });
+
   // GitHub Auto-Updater IPC Handlers
   ipcMain.handle('glassshark:updater-get-config', (event) => {
     if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
@@ -1345,7 +1356,8 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
-    updater = createUpdater({
+    geoIpResolver.init(app.getPath('userData'));
+  updater = createUpdater({
       app,
       getCurrentVersion: () => app.getVersion(),
       checkIsAdmin: () => bridge.checkAdminPrivileges(),

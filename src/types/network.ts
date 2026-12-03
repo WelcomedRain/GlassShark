@@ -29,6 +29,10 @@ export interface RemoteHost {
   hostname: string;
   country: string;
   countryCode: string;
+  city?: string;
+  lat?: number | null;
+  lon?: number | null;
+  isVpn?: boolean;
   asn: string;
   port: number;
   protocol: ProtocolType;

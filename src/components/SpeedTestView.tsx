@@ -227,29 +227,38 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
   }, [isRunning, selectedRecordId, history]);
 
   // Keep needle target updated
+  // Smooth needle damping animation — runs ONLY while actively testing or settling, 0% CPU when idle
   useEffect(() => {
-    if (isRunning) {
-      targetMbpsRef.current = phase === 'download' || phase === 'upload' ? liveMbps : 0;
-    } else if (inspectedRecord) {
-      targetMbpsRef.current = inspectedRecord.downloadMbps;
-    } else {
-      targetMbpsRef.current = 0;
-    }
-  }, [isRunning, phase, liveMbps, inspectedRecord]);
+    const targetVal = isRunning
+      ? phase === 'download' || phase === 'upload'
+        ? liveMbps
+        : 0
+      : inspectedRecord
+        ? inspectedRecord.downloadMbps
+        : 0;
+    targetMbpsRef.current = targetVal;
 
-  // Smooth 60fps needle damping animation (respects prefers-reduced-motion)
-  useEffect(() => {
     const reducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (reducedMotion) {
-      displayMbpsRef.current = targetMbpsRef.current;
-      setDisplayMbps(targetMbpsRef.current);
+      displayMbpsRef.current = targetVal;
+      setDisplayMbps(targetVal);
+      return;
+    }
+
+    if (!isRunning && Math.abs(targetVal - displayMbpsRef.current) <= 0.08) {
+      if (displayMbpsRef.current !== targetVal) {
+        displayMbpsRef.current = targetVal;
+        setDisplayMbps(targetVal);
+      }
       return;
     }
 
     let rafId = 0;
+    let active = true;
     const step = () => {
+      if (!active) return;
       const current = displayMbpsRef.current;
       const target = targetMbpsRef.current;
       const diff = target - current;
@@ -257,15 +266,23 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
         const next = current + diff * 0.16;
         displayMbpsRef.current = next;
         setDisplayMbps(next);
-      } else if (current !== target) {
-        displayMbpsRef.current = target;
-        setDisplayMbps(target);
+        rafId = window.requestAnimationFrame(step);
+      } else {
+        if (current !== target) {
+          displayMbpsRef.current = target;
+          setDisplayMbps(target);
+        }
+        if (isRunning) {
+          rafId = window.requestAnimationFrame(step);
+        }
       }
-      rafId = window.requestAnimationFrame(step);
     };
     rafId = window.requestAnimationFrame(step);
-    return () => window.cancelAnimationFrame(rafId);
-  }, []);
+    return () => {
+      active = false;
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [isRunning, phase, liveMbps, inspectedRecord]);
 
   const applyProgress = useCallback((p: SpeedTestProgress) => {
     if (runCancelledRef.current) return;

@@ -34,6 +34,7 @@ import {
 } from '../data/worldGeoData';
 import { usePersistentState } from '../hooks/usePersistentState';
 import { NetworkApp, RemoteHost } from '../types/network';
+import type { WindowsVpnStatus } from '../types/desktop';
 import { ThemeTokens } from '../types/theme';
 import { formatBytes, formatSpeed, useSpeedUnit } from '../utils/format';
 import { explainAppThreat } from '../utils/threatExplainer';
@@ -43,6 +44,7 @@ interface WorldMapViewProps {
   isPaused: boolean;
   tokens: ThemeTokens;
   isFocusMode?: boolean;
+  vpnStatus?: WindowsVpnStatus;
   onTogglePause: () => void;
   onToggleAppBlock: (appId: string) => void;
   onToggleHostBlock: (appId: string, hostId: string) => void;
@@ -57,6 +59,7 @@ interface GeoConnection {
   app: NetworkApp;
   isBlocked: boolean;
   isFlagged: boolean;
+  isVpn: boolean;
   lon: number;
   lat: number;
   city: string;
@@ -64,6 +67,7 @@ interface GeoConnection {
 
 interface CountryAggregate {
   code: string;
+  countryCode: string;
   name: string;
   city: string;
   lon: number;
@@ -75,6 +79,7 @@ interface CountryAggregate {
   flaggedCount: number;
   blockedCount: number;
   activeCount: number;
+  vpnCount: number;
 }
 
 interface MapTransform {
@@ -106,6 +111,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   isPaused,
   tokens,
   isFocusMode = false,
+  vpnStatus,
   onTogglePause,
   onToggleAppBlock,
   onToggleHostBlock,
@@ -125,6 +131,19 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   );
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [fullScreenInspectorOpen, setFullScreenInspectorOpen] = useState(true);
+  const [geoIpEnabled, setGeoIpEnabled] = useState(true);
+
+  useEffect(() => {
+    const api = window.glasssharkDesktop;
+    if (!api || typeof api.geoIpGetEnabled !== 'function') return;
+    api.geoIpGetEnabled().then((flag) => setGeoIpEnabled(Boolean(flag))).catch(() => {});
+  }, []);
+
+  const handleToggleGeoIp = () => {
+    const next = !geoIpEnabled;
+    setGeoIpEnabled(next);
+    window.glasssharkDesktop?.geoIpSetEnabled?.(next).catch(() => {});
+  };
   const [selectedCountryCode, setSelectedCountryCode] = useState<string | null>(null);
   const [hoveredCountryCode, setHoveredCountryCode] = useState<string | null>(null);
   const [hoveredLandName, setHoveredLandName] = useState<string | null>(null);
@@ -215,12 +234,19 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     setTransform({ scale: 1, tx: 0, ty: 0 });
   }, []);
 
-  // Build flat geo connections
+  // Build flat geo connections (exclude private LAN IPs so they never appear on the Global Map!)
   const allConnections = useMemo<GeoConnection[]>(() => {
     const list: GeoConnection[] = [];
     apps.forEach((app) => {
       app.hosts.forEach((host) => {
-        const geo = getCountryGeo(host.countryCode, host.country);
+        const rawCode = (host.countryCode || '').trim().toUpperCase();
+        if (!rawCode || rawCode === 'LAN') return;
+        const fallbackGeo = getCountryGeo(rawCode, host.country);
+        const hasRealCoords =
+          typeof host.lat === 'number' &&
+          typeof host.lon === 'number' &&
+          Number.isFinite(host.lat) &&
+          Number.isFinite(host.lon);
         const isBlocked = app.firewallState === 'blocked' || Boolean(host.blocked);
         const isFlagged = Boolean(host.suspicious) || app.riskLevel !== 'safe';
         list.push({
@@ -228,9 +254,10 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
           app,
           isBlocked,
           isFlagged,
-          lon: geo.lon,
-          lat: geo.lat,
-          city: geo.city,
+          isVpn: Boolean(host.isVpn),
+          lon: hasRealCoords ? (host.lon as number) : fallbackGeo.lon,
+          lat: hasRealCoords ? (host.lat as number) : fallbackGeo.lat,
+          city: host.city || fallbackGeo.city,
         });
       });
     });
@@ -245,24 +272,29 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     });
   }, [allConnections, filterMode]);
 
+  // Group by distinct city/hub (not just country!) so multiple US/EU/Asia streams fan out across the map
   const countryAggregates = useMemo<CountryAggregate[]>(() => {
     const map = new Map<string, CountryAggregate>();
     visibleConnections.forEach((c) => {
-      const code = c.host.countryCode.toUpperCase();
-      const existing = map.get(code);
+      const iso = c.host.countryCode.toUpperCase();
+      const cityClean = (c.city || '').trim();
+      const key = cityClean ? `${iso}:${cityClean.toLowerCase()}` : iso;
+      const existing = map.get(key);
       if (existing) {
         existing.connections.push(c);
         existing.inBps += c.isBlocked ? 0 : c.host.inBps;
         existing.outBps += c.isBlocked ? 0 : c.host.outBps;
         existing.totalBytes += c.host.totalBytes;
         if (c.isFlagged && !c.isBlocked) existing.flaggedCount += 1;
+        if (c.isVpn && !c.isBlocked) existing.vpnCount += 1;
         if (c.isBlocked) existing.blockedCount += 1;
         else existing.activeCount += 1;
       } else {
-        map.set(code, {
-          code,
+        map.set(key, {
+          code: key,
+          countryCode: iso,
           name: c.host.country,
-          city: c.city,
+          city: cityClean || c.host.country,
           lon: c.lon,
           lat: c.lat,
           connections: [c],
@@ -272,6 +304,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
           flaggedCount: c.isFlagged && !c.isBlocked ? 1 : 0,
           blockedCount: c.isBlocked ? 1 : 0,
           activeCount: c.isBlocked ? 0 : 1,
+          vpnCount: c.isVpn && !c.isBlocked ? 1 : 0,
         });
       }
     });
@@ -284,7 +317,19 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
 
   const countryAggMap = useMemo(() => {
     const m = new Map<string, CountryAggregate>();
-    countryAggregates.forEach((c) => m.set(c.code, c));
+    countryAggregates.forEach((c) => {
+      const prev = m.get(c.countryCode);
+      if (!prev) {
+        m.set(c.countryCode, c);
+      } else {
+        m.set(c.countryCode, {
+          ...prev,
+          activeCount: prev.activeCount + c.activeCount,
+          flaggedCount: prev.flaggedCount + c.flaggedCount,
+          vpnCount: prev.vpnCount + c.vpnCount,
+        });
+      }
+    });
     return m;
   }, [countryAggregates]);
 
@@ -347,52 +392,52 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const startTime = performance.now();
 
-    const draw = (nowMs: number) => {
-      const rect = container.getBoundingClientRect();
-      const width = Math.max(320, Math.floor(rect.width));
-      const height = Math.max(360, Math.floor(rect.height));
-      lastSizeRef.current = { width, height };
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // Cache static 177-country Mercator base map onto an offscreen canvas so animated frames
+    // blit in ~0.1ms at ~20fps instead of re-projecting all 177 polygons 60 times/sec!
+    let cachedBaseCanvas: HTMLCanvasElement | null = null;
+    let cachedBaseKey = '';
+    let lastDrawMs = 0;
 
-      if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
-        canvas.width = width * dpr;
-        canvas.height = height * dpr;
-      }
+    const ensureBaseMap = (
+      width: number,
+      height: number,
+      dpr: number,
+      projection: ReturnType<typeof geoMercator>
+    ): HTMLCanvasElement => {
+      const key = `${width}x${height}x${dpr}`;
+      if (cachedBaseCanvas && cachedBaseKey === key) return cachedBaseCanvas;
 
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
+      const off = document.createElement('canvas');
+      off.width = Math.round(width * dpr);
+      off.height = Math.round(height * dpr);
+      const bctx = off.getContext('2d');
+      if (!bctx) return off;
 
-      const { scale, tx, ty } = transformRef.current;
-      const baseScale = Math.min(width / (2 * Math.PI), height / 3.45) * 1.05;
-      const projection = geoMercator()
-        .scale(baseScale * scale)
-        .center([10, 22])
-        .translate([width / 2 + tx, height / 2 + ty]);
-
-      const pathGen = geoPath(projection, ctx);
-
-      ctx.save();
-      ctx.scale(dpr, dpr);
-      ctx.clearRect(0, 0, width, height);
+      bctx.save();
+      bctx.scale(dpr, dpr);
+      const bPathGen = geoPath(projection, bctx);
 
       // Ocean background
-      ctx.fillStyle = tokens.isDark ? '#070D19' : '#E7EEF7';
-      ctx.fillRect(0, 0, width, height);
+      bctx.fillStyle = tokens.isDark ? '#070D19' : '#E7EEF7';
+      bctx.fillRect(0, 0, width, height);
 
       // Graticule latitude / longitude lines
-      ctx.beginPath();
-      pathGen(WORLD_GRATICULE);
-      ctx.strokeStyle = tokens.isDark
+      bctx.beginPath();
+      bPathGen(WORLD_GRATICULE);
+      bctx.strokeStyle = tokens.isDark
         ? 'rgba(148, 163, 184, 0.08)'
         : 'rgba(15, 23, 42, 0.07)';
-      ctx.lineWidth = 0.8;
-      ctx.stroke();
+      bctx.lineWidth = 0.8;
+      bctx.stroke();
 
       // Render every country polygon from Natural Earth 50m with semantic fill highlights
       const defaultLandFill = tokens.isDark ? '#162033' : '#F8FAFC';
       const activeCountryFill = tokens.isDark
         ? 'rgba(14, 165, 233, 0.24)'
         : 'rgba(2, 132, 199, 0.16)';
+      const vpnCountryFill = tokens.isDark
+        ? 'rgba(139, 92, 246, 0.26)'
+        : 'rgba(124, 58, 237, 0.18)';
       const flaggedCountryFill = tokens.isDark
         ? 'rgba(239, 68, 68, 0.28)'
         : 'rgba(220, 38, 38, 0.18)';
@@ -407,42 +452,86 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
         const numericId = String(feat.id ?? '');
         const alpha2 = ISO_NUMERIC_TO_ALPHA2[numericId];
         const agg = alpha2 ? countryAggMap.get(alpha2) : undefined;
-        const isSelected = Boolean(alpha2 && activeSelectedCountry?.code === alpha2);
-        const isHovered = Boolean(alpha2 && hoveredCountryCode === alpha2);
+        const isSelected = Boolean(alpha2 && activeSelectedCountry?.countryCode === alpha2);
+        const isHovered = Boolean(alpha2 && hoveredCountry?.countryCode === alpha2);
 
-        ctx.beginPath();
-        pathGen(feat);
+        bctx.beginPath();
+        bPathGen(feat);
 
         if (agg && agg.flaggedCount > 0) {
-          ctx.fillStyle = isSelected || isHovered
-            ? tokens.isDark
-              ? 'rgba(239, 68, 68, 0.42)'
-              : 'rgba(220, 38, 38, 0.28)'
-            : flaggedCountryFill;
+          bctx.fillStyle =
+            isSelected || isHovered
+              ? tokens.isDark
+                ? 'rgba(239, 68, 68, 0.42)'
+                : 'rgba(220, 38, 38, 0.28)'
+              : flaggedCountryFill;
+        } else if (agg && agg.vpnCount > 0) {
+          bctx.fillStyle = vpnCountryFill;
         } else if (agg && agg.activeCount > 0) {
-          ctx.fillStyle = isSelected || isHovered ? selectedCountryFill : activeCountryFill;
+          bctx.fillStyle = isSelected || isHovered ? selectedCountryFill : activeCountryFill;
         } else {
-          ctx.fillStyle = defaultLandFill;
+          bctx.fillStyle = defaultLandFill;
         }
-        ctx.fill();
+        bctx.fill();
 
-        ctx.strokeStyle = isSelected
+        bctx.strokeStyle = isSelected
           ? agg?.flaggedCount
             ? 'rgba(248, 113, 113, 0.8)'
             : 'rgba(56, 189, 248, 0.8)'
           : coastStroke;
-        ctx.lineWidth = isSelected ? 1.25 : 0.65;
-        ctx.stroke();
+        bctx.lineWidth = isSelected ? 1.25 : 0.65;
+        bctx.stroke();
       }
 
       // Crisp national interior borders
-      ctx.beginPath();
-      pathGen(WORLD_COUNTRY_BORDERS);
-      ctx.strokeStyle = tokens.isDark
+      bctx.beginPath();
+      bPathGen(WORLD_COUNTRY_BORDERS);
+      bctx.strokeStyle = tokens.isDark
         ? 'rgba(148, 163, 184, 0.22)'
         : 'rgba(100, 116, 139, 0.28)';
-      ctx.lineWidth = 0.6;
-      ctx.stroke();
+      bctx.lineWidth = 0.6;
+      bctx.stroke();
+
+      bctx.restore();
+      cachedBaseCanvas = off;
+      cachedBaseKey = key;
+      return off;
+    };
+
+    const draw = (nowMs: number) => {
+      // Throttle animated overlay to ~20fps (48ms) to keep Dashboard CPU near zero
+      if (lastDrawMs > 0 && nowMs - lastDrawMs < 48 && !isPaused && !reducedMotion) {
+        rafId = window.requestAnimationFrame(draw);
+        return;
+      }
+      lastDrawMs = nowMs;
+
+      const rect = container.getBoundingClientRect();
+      const width = Math.max(320, Math.floor(rect.width));
+      const height = Math.max(240, Math.floor(rect.height));
+      lastSizeRef.current = { width, height };
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+      }
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const { scale, tx, ty } = transformRef.current;
+      const baseScale = Math.min(width / (2 * Math.PI), height / 3.45) * 1.05;
+      const projection = geoMercator()
+        .scale(baseScale * scale)
+        .center([10, 22])
+        .translate([width / 2 + tx, height / 2 + ty]);
+
+      const baseCanvas = ensureBaseMap(width, height, dpr, projection);
+
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.drawImage(baseCanvas, 0, 0, width, height);
 
       // Home coordinates
       const homePt = projection([homeLocation.lon, homeLocation.lat]);
@@ -463,6 +552,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
         const isSelected = activeSelectedCountry?.code === country.code;
         const isHovered = hoveredCountryCode === country.code;
         const isFlagged = country.flaggedCount > 0;
+        const isVpnHub = !isFlagged && country.vpnCount > 0;
         const isAllBlocked = country.activeCount === 0;
 
         const baseColor = isAllBlocked
@@ -471,7 +561,9 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
             : 'rgba(100, 116, 139, 0.4)'
           : isFlagged
             ? '#EF4444'
-            : tokens.graphColors.inbound;
+            : isVpnHub
+              ? '#8B5CF6'
+              : tokens.graphColors.inbound;
 
         const arcWidth = isAllBlocked
           ? 1.2
@@ -566,11 +658,11 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
         ctx.strokeStyle = tokens.graphColors.nodeRing;
         ctx.stroke();
 
-        // Crisp label (expand to full city/country name when zoomed in)
+        // Crisp city/country label
         const labelText =
-          scale >= 2 || isFullScreen
-            ? `${country.code} · ${country.city}`
-            : country.code;
+          scale >= 1.6 || isFullScreen || country.city !== country.name
+            ? `${country.city}${isVpnHub ? ' (VPN)' : ''}`
+            : country.countryCode;
         ctx.font = '600 10.5px "IBM Plex Mono", monospace';
         const textW = ctx.measureText(labelText).width;
         const lx = txPos + nodeR + 5;
@@ -733,7 +825,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
   const flaggedForeignCount = allConnections.filter((c) => c.isFlagged && !c.isBlocked).length;
   const topForeignCountry = useMemo(() => {
     const foreign = countryAggregates
-      .filter((c) => c.code !== homeLocation.countryCode && c.activeCount > 0)
+      .filter((c) => c.countryCode !== homeLocation.countryCode && c.activeCount > 0)
       .sort((a, b) => b.inBps + b.outBps - (a.inBps + a.outBps));
     return foreign[0] ?? countryAggregates[0] ?? null;
   }, [countryAggregates, homeLocation.countryCode]);
@@ -752,7 +844,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
             <MapPin className="h-4 w-4 text-sky-500 shrink-0" />
             <h2 className="text-sm font-semibold truncate">
               {activeSelectedCountry
-                ? `${activeSelectedCountry.name} (${activeSelectedCountry.code})`
+                ? `${activeSelectedCountry.city}, ${activeSelectedCountry.countryCode}`
                 : 'Destination Inspector'}
             </h2>
           </div>
@@ -937,6 +1029,36 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
+        {vpnStatus?.active && (
+          <span
+            className="inline-flex items-center gap-1.5 rounded-md border border-violet-500/40 bg-violet-500/12 px-2 py-1 text-[11px] font-semibold text-violet-700 dark:text-violet-300 whitespace-nowrap"
+            title={`Active VPN tunnel detected on adapter "${vpnStatus.adapterName}" (${vpnStatus.interfaceIp || 'Active'})`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
+            VPN: {vpnStatus.provider}
+          </span>
+        )}
+
+        {isElectronDesktop && (
+          <button
+            type="button"
+            onClick={handleToggleGeoIp}
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+              geoIpEnabled
+                ? 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                : `${tokens.border} text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/5`
+            }`}
+            title={
+              geoIpEnabled
+                ? 'Cached remote-IP city geolocation is enabled (click to disable external IP lookups)'
+                : 'Remote-IP geolocation is disabled (click to enable city-level map pins)'
+            }
+          >
+            <Globe className="h-3 w-3" />
+            GeoIP: {geoIpEnabled ? 'On' : 'Off'}
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onTogglePause}
@@ -1037,7 +1159,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
             <>
               <div className="flex items-center justify-between font-semibold">
                 <span>
-                  {hoveredCountry.name} ({hoveredCountry.code})
+                  {hoveredCountry.city} ({hoveredCountry.countryCode})
                 </span>
                 {hoveredCountry.flaggedCount > 0 && (
                   <span className="text-[11px] text-red-500">Flagged</span>
@@ -1112,6 +1234,10 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2 w-2 rounded-full bg-sky-500" />
           Verified
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-2 w-2 rounded-full bg-violet-500" />
+          VPN
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2 w-2 rounded-full bg-red-500" />
@@ -1269,7 +1395,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                   >
                     <td className="py-2.5 pl-4 pr-3 whitespace-nowrap">
                       <span className="font-mono font-semibold text-slate-500 dark:text-slate-400 mr-2">
-                        {c.code}
+                        {c.countryCode}
                       </span>
                       <span className="font-medium">{c.name}</span>
                       <span className="ml-1.5 text-[11px] text-slate-500 dark:text-slate-400">

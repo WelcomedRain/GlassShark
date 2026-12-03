@@ -387,7 +387,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     let rafId = 0;
     let lastPaint = 0;
     const tick = (now: number) => {
-      if (now - lastPaint >= 33) {
+      if (now - lastPaint >= 55) {
         lastPaint = now;
         const elapsed = Math.max(0, now - lastSampleWallRef.current);
         // Advance continuously at 1x real wall-clock speed (only pauses if telemetry stalls >15s, e.g. PC sleep)
