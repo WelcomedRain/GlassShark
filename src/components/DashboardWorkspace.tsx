@@ -371,13 +371,16 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
   const layout = activeDashboard.layout;
   const isLocked = activeDashboard.locked;
 
-  // Drift-free anchor for proportional unit scaling when Locked
+  // Drift-free anchor for proportional unit scaling when Locked, plus a short
+  // transition guard so programmatic Electron window resizes (entering Dashboard,
+  // switching Dashboards, or Fit Window) NEVER distort a saved Dashboard's tile sizes!
   const unitAnchorRef = useRef<{
     dashId: string;
     w: number;
     h: number;
     layout: DashboardLayoutMap;
   } | null>(null);
+  const suppressScaleUntilRef = useRef<number>(Date.now() + 350);
 
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
@@ -423,20 +426,27 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
     return () => window.removeEventListener('mousedown', onDown);
   }, [menuOpen]);
 
-  // Reset proportional scaling anchor whenever switching dashboards or toggling Lock ON
+  // Reset proportional scaling anchor & briefly suppress scaling whenever switching dashboards
+  // so Electron's async windowSetViewMode resize never rescales the incoming Dashboard's saved tiles!
   useEffect(() => {
-    if (isLocked) {
+    suppressScaleUntilRef.current = Date.now() + 350;
+    unitAnchorRef.current = null;
+  }, [activeDashboard.id]);
+
+  // Capture fresh anchor when user toggles Lock ON while settled
+  useEffect(() => {
+    if (isLocked && Date.now() >= suppressScaleUntilRef.current) {
       unitAnchorRef.current = {
         dashId: activeDashboard.id,
         w: canvasSize.w,
         h: canvasSize.h,
         layout: layoutRef.current,
       };
-    } else {
+    } else if (!isLocked) {
       unitAnchorRef.current = null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isLocked, activeDashboard.id]);
+  }, [isLocked]);
 
   const updateActiveLayout = useCallback(
     (updater: (prev: DashboardLayoutMap) => DashboardLayoutMap) => {
@@ -450,7 +460,7 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
     []
   );
 
-  // Measure canvas & apply proportional unit scaling when Locked
+  // Measure canvas & apply proportional unit scaling ONLY on genuine user window resizes while Locked
   useEffect(() => {
     const el = canvasRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -460,6 +470,19 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
 
       setCanvasSize((prev) => {
         if (prev.w === nextW && prev.h === nextH) return prev;
+
+        // Ignore programmatic Electron window transitions (mode switch, dashboard switch, Fit Window)
+        if (Date.now() < suppressScaleUntilRef.current) {
+          unitAnchorRef.current = isLockedRef.current
+            ? {
+                dashId: activeIdRef.current,
+                w: nextW,
+                h: nextH,
+                layout: layoutRef.current,
+              }
+            : null;
+          return { w: nextW, h: nextH };
+        }
 
         if (isLockedRef.current) {
           if (
@@ -753,7 +776,8 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
       updateActiveLayout(() => shifted);
     }
 
-    // Update proportional anchor to the exact fitted perimeter so Lock doesn't double-scale during fit
+    // Suppress proportional scaling during Electron's Fit Window resize and anchor to exact fitted size
+    suppressScaleUntilRef.current = Date.now() + 350;
     if (isLocked) {
       unitAnchorRef.current = {
         dashId: activeDashboard.id,
@@ -794,6 +818,7 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
   };
 
   const handleSelectDashboard = (id: string) => {
+    suppressScaleUntilRef.current = Date.now() + 350;
     unitAnchorRef.current = null;
     setStore((prev) => ({ ...prev, activeId: id }));
     setMenuOpen(false);

@@ -309,7 +309,20 @@ export default function App() {
     return null;
   })();
 
-  const [activeDashboardId, setActiveDashboardId] = useState<string>('default');
+  const [activeDashboardId, setActiveDashboardId] = useState<string>(() => {
+    try {
+      const raw = window.localStorage.getItem('glassshark_dashboards_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { activeId?: string };
+        if (parsed && typeof parsed.activeId === 'string' && parsed.activeId) {
+          return parsed.activeId;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return 'default';
+  });
 
   // Sync Expanded / per-tab Focus / per-dashboard view mode with native Electron window size & placement memory
   useEffect(() => {
