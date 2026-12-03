@@ -14,6 +14,7 @@ import {
   Globe,
   Info,
   Layers,
+  LayoutDashboard,
   Maximize2,
   Menu,
   Minus,
@@ -32,6 +33,7 @@ import { AiSettingsModal } from './components/AiSettingsModal';
 import { AlertsView } from './components/AlertsView';
 import { AppInspectorDrawer } from './components/AppInspectorDrawer';
 import { CompactTrafficBar } from './components/CompactTrafficBar';
+import { DashboardWidgetId, DashboardWorkspace } from './components/DashboardWorkspace';
 import { DesignGalleryModal } from './components/DesignGalleryModal';
 import { DesktopSetupModal } from './components/DesktopSetupModal';
 import { EeroConnectModal } from './components/EeroConnectModal';
@@ -476,6 +478,211 @@ export default function App() {
     );
   }
 
+  // Shared Focus widget renderer used by both Focus Mode (1 widget at a time) and Dashboard Mode (all 6 snapping tiles)
+  const renderFocusWidgetById = (widgetId: DashboardWidgetId) => {
+    if (widgetId === 'graph') {
+      return (
+        <GraphView
+          apps={monitor.apps}
+          alerts={monitor.alerts}
+          history={monitor.displayHistory}
+          firewallMode={monitor.firewallMode}
+          isPaused={monitor.isPaused}
+          isSnoozed={monitor.isSnoozed}
+          pausedBufferedSec={monitor.pausedBufferedSec}
+          pausedMissedAlerts={monitor.pausedMissedAlerts}
+          tokens={tokens}
+          designLayout={designLayout}
+          viewDensity="focus"
+          currentInBps={monitor.currentInBps}
+          currentOutBps={monitor.currentOutBps}
+          activeConnections={monitor.activeConnections}
+          activeThreatCount={monitor.activeThreatCount}
+          unreadAlertsCount={monitor.unreadAlertsCount}
+          focusedAppId={focusedAppId}
+          onSetFocusedAppId={setFocusedAppId}
+          onTogglePause={() => {
+            if (monitor.isSnoozed) {
+              monitor.resumeFromSnooze();
+            } else {
+              monitor.setIsPaused((p) => !p);
+            }
+          }}
+          onToggleAppBlock={monitor.toggleAppBlock}
+          onTrustApp={monitor.trustApp}
+          onToggleHostBlock={monitor.toggleHostBlock}
+          onBlockAllSuspicious={monitor.blockAllSuspicious}
+          onInspectApp={(id) => setInspectedAppId(id)}
+          onAcknowledgeAlert={monitor.acknowledgeAlert}
+          onAddIpRule={handleAddIpRuleFromAction}
+        />
+      );
+    }
+    if (widgetId === 'map') {
+      return (
+        <WorldMapView
+          apps={monitor.apps}
+          isPaused={monitor.isPaused}
+          tokens={tokens}
+          isFocusMode
+          onTogglePause={() => monitor.setIsPaused((p) => !p)}
+          onToggleAppBlock={monitor.toggleAppBlock}
+          onToggleHostBlock={monitor.toggleHostBlock}
+          onAddIpRule={handleAddIpRuleFromAction}
+          onInspectApp={(id) => setInspectedAppId(id)}
+        />
+      );
+    }
+    if (widgetId === 'devices') {
+      return (
+        <LanActivityMapView
+          devices={monitor.devices}
+          isScanning={monitor.isScanningLan}
+          tokens={tokens}
+          isWindowsDesktop={monitor.isWindowsDesktop}
+          isFocusMode
+          onScanNetwork={monitor.scanNetwork}
+          onToggleTrust={monitor.toggleDeviceTrust}
+          onToggleBlock={monitor.toggleDeviceBlock}
+          onToggleDestinationBlock={monitor.toggleLanDestinationBlock}
+          onRenameDevice={monitor.renameDevice}
+          onSetDeviceType={monitor.setDeviceType}
+          onSetDeviceConnectionType={monitor.setDeviceConnectionType}
+          onTrustAllDevices={monitor.trustAllDevices}
+          onBlockIpInFirewall={handleAddIpRuleFromAction}
+          eeroStatus={monitor.eeroStatus}
+          eeroNodes={monitor.eeroNodes}
+          eeroSyncing={monitor.eeroSyncing}
+          eeroError={monitor.eeroError}
+          routerProvider={routerProvider}
+          onOpenRouterSync={() => setRouterSyncModalOpen(true)}
+          onStartEeroLogin={monitor.startEeroLogin}
+          onVerifyEeroLogin={monitor.verifyEeroLogin}
+          onSyncEeroNow={monitor.syncEeroNow}
+          onDisconnectEero={monitor.disconnectEero}
+          onClearEeroError={monitor.clearEeroError}
+        />
+      );
+    }
+    if (widgetId === 'speed') {
+      return (
+        <SpeedTestView
+          devices={monitor.devices}
+          tokens={tokens}
+          isWindowsDesktop={monitor.isWindowsDesktop}
+          isFocusMode
+        />
+      );
+    }
+    if (widgetId === 'usage') {
+      return (
+        <UsageView
+          apps={monitor.apps}
+          isFocusMode
+          onInspectApp={(id) => setInspectedAppId(id)}
+        />
+      );
+    }
+    return (
+      <HardwareView
+        hardware={hardware}
+        currentInBps={monitor.currentInBps}
+        currentOutBps={monitor.currentOutBps}
+        tokens={tokens}
+        isFocusMode
+        onInspectApp={(id) => setInspectedAppId(id)}
+      />
+    );
+  };
+
+  // DASHBOARD MODE: All 6 Focus widgets (sans individual nav bars) + detached resizable Dashboard bar with magnetic snapping
+  if (viewDensity === 'dashboard') {
+    return (
+      <>
+        <ResizableDesktopWindow
+          storageKey="glassshark_win_dashboard_v1"
+          defaultSize={{ width: 1520, height: 920 }}
+          minWidth={860}
+          minHeight={560}
+          isFullscreen={false}
+          isMinimized={isMinimized}
+          modeLabel="Dashboard"
+          currentInBps={monitor.currentInBps}
+          currentOutBps={monitor.currentOutBps}
+          unreadAlertsCount={monitor.unreadAlertsCount}
+          activeThreatCount={monitor.activeThreatCount}
+          tokens={tokens}
+          onRestore={() => setIsMinimized(false)}
+          onOpenExpanded={() => {
+            setIsMinimized(false);
+            setActiveTab('graph');
+            setViewDensity('expanded');
+          }}
+        >
+          <DashboardWorkspace
+            tokens={tokens}
+            unreadAlertsCount={monitor.unreadAlertsCount}
+            onExpandToGraph={() => {
+              setIsMinimized(false);
+              setActiveTab('graph');
+              setViewDensity('expanded');
+            }}
+            onExpandToTab={(tab) => {
+              setIsMinimized(false);
+              setActiveTab(tab);
+              setViewDensity('expanded');
+            }}
+            onSwitchToFocus={() => {
+              setIsMinimized(false);
+              if (!FOCUS_TABS.some((t) => t.id === activeTab)) {
+                setActiveTab('graph');
+              }
+              setViewDensity('focus');
+            }}
+            onOpenAlerts={() => {
+              setIsMinimized(false);
+              setActiveTab('alerts');
+              setViewDensity('expanded');
+            }}
+            renderWidget={renderFocusWidgetById}
+          />
+        </ResizableDesktopWindow>
+
+        <AppInspectorDrawer
+          app={inspectedApp}
+          alerts={monitor.alerts}
+          isFocusedOnGraph={focusedAppId !== null && focusedAppId === inspectedApp?.id}
+          onClose={() => setInspectedAppId(null)}
+          onToggleBlock={monitor.toggleAppBlock}
+          onTrustApp={monitor.trustApp}
+          onUntrustApp={monitor.untrustApp}
+          onToggleHostBlock={monitor.toggleHostBlock}
+          onFocusOnGraph={(id) => {
+            setFocusedAppId(id);
+            setInspectedAppId(null);
+          }}
+          onAddIpRule={(ip, appName) =>
+            handleAddIpRuleFromAction(ip, `Blocked remote IP for ${appName}`)
+          }
+        />
+
+        <ThreatInterventionPopup
+          popups={monitor.threatPopups}
+          apps={monitor.apps}
+          tokens={tokens}
+          onKeepBlocked={monitor.confirmThreatBlock}
+          onAllowOverride={monitor.overrideAutoBlock}
+          onBlockAnomaly={(popupId, appId, alertId) => {
+            monitor.setAppFirewallState(appId, 'blocked');
+            monitor.confirmThreatBlock(popupId, alertId);
+          }}
+          onDismiss={monitor.dismissThreatPopup}
+          onInspectApp={(id) => setInspectedAppId(id)}
+        />
+      </>
+    );
+  }
+
   // FOCUS MODE: Per-page remembered desktop widgets with unified slim switcher header
   if (viewDensity === 'focus') {
     const focusKey = activeFocusTab.key;
@@ -569,6 +776,19 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setIsMinimized(false);
+                    setViewDensity('dashboard');
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-md border ${tokens.border} px-2.5 py-1 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/5`}
+                  title="Open combined snapping Dashboard with all 6 widgets"
+                >
+                  <LayoutDashboard className="h-3.5 w-3.5" />
+                  Dashboard
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMinimized(false);
                     setActiveTab(activeFocusTab.id);
                     setViewDensity('expanded');
                   }}
@@ -623,114 +843,7 @@ export default function App() {
 
             {/* Active Focus Widget Body */}
             <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
-              {activeFocusTab.id === 'graph' && (
-                <GraphView
-                  apps={monitor.apps}
-                  alerts={monitor.alerts}
-                  history={monitor.displayHistory}
-                  firewallMode={monitor.firewallMode}
-                  isPaused={monitor.isPaused}
-                  isSnoozed={monitor.isSnoozed}
-                  pausedBufferedSec={monitor.pausedBufferedSec}
-                  pausedMissedAlerts={monitor.pausedMissedAlerts}
-                  tokens={tokens}
-                  designLayout={designLayout}
-                  viewDensity="focus"
-                  currentInBps={monitor.currentInBps}
-                  currentOutBps={monitor.currentOutBps}
-                  activeConnections={monitor.activeConnections}
-                  activeThreatCount={monitor.activeThreatCount}
-                  unreadAlertsCount={monitor.unreadAlertsCount}
-                  focusedAppId={focusedAppId}
-                  onSetFocusedAppId={setFocusedAppId}
-                  onTogglePause={() => {
-                    if (monitor.isSnoozed) {
-                      monitor.resumeFromSnooze();
-                    } else {
-                      monitor.setIsPaused((p) => !p);
-                    }
-                  }}
-                  onToggleAppBlock={monitor.toggleAppBlock}
-                  onTrustApp={monitor.trustApp}
-                  onToggleHostBlock={monitor.toggleHostBlock}
-                  onBlockAllSuspicious={monitor.blockAllSuspicious}
-                  onInspectApp={(id) => setInspectedAppId(id)}
-                  onAcknowledgeAlert={monitor.acknowledgeAlert}
-                  onAddIpRule={handleAddIpRuleFromAction}
-                />
-              )}
-
-              {activeFocusTab.id === 'map' && (
-                <WorldMapView
-                  apps={monitor.apps}
-                  isPaused={monitor.isPaused}
-                  tokens={tokens}
-                  isFocusMode
-                  onTogglePause={() => monitor.setIsPaused((p) => !p)}
-                  onToggleAppBlock={monitor.toggleAppBlock}
-                  onToggleHostBlock={monitor.toggleHostBlock}
-                  onAddIpRule={handleAddIpRuleFromAction}
-                  onInspectApp={(id) => setInspectedAppId(id)}
-                />
-              )}
-
-              {activeFocusTab.id === 'scanner' && (
-                <LanActivityMapView
-                  devices={monitor.devices}
-                  isScanning={monitor.isScanningLan}
-                  tokens={tokens}
-                  isWindowsDesktop={monitor.isWindowsDesktop}
-                  isFocusMode
-                  onScanNetwork={monitor.scanNetwork}
-                  onToggleTrust={monitor.toggleDeviceTrust}
-                  onToggleBlock={monitor.toggleDeviceBlock}
-                  onToggleDestinationBlock={monitor.toggleLanDestinationBlock}
-                  onRenameDevice={monitor.renameDevice}
-                  onSetDeviceType={monitor.setDeviceType}
-                  onSetDeviceConnectionType={monitor.setDeviceConnectionType}
-                  onTrustAllDevices={monitor.trustAllDevices}
-                  onBlockIpInFirewall={handleAddIpRuleFromAction}
-                  eeroStatus={monitor.eeroStatus}
-                  eeroNodes={monitor.eeroNodes}
-                  eeroSyncing={monitor.eeroSyncing}
-                  eeroError={monitor.eeroError}
-                  routerProvider={routerProvider}
-                  onOpenRouterSync={() => setRouterSyncModalOpen(true)}
-                  onStartEeroLogin={monitor.startEeroLogin}
-                  onVerifyEeroLogin={monitor.verifyEeroLogin}
-                  onSyncEeroNow={monitor.syncEeroNow}
-                  onDisconnectEero={monitor.disconnectEero}
-                  onClearEeroError={monitor.clearEeroError}
-                />
-              )}
-
-              {activeFocusTab.id === 'speed' && (
-                <SpeedTestView
-                  devices={monitor.devices}
-                  tokens={tokens}
-                  isWindowsDesktop={monitor.isWindowsDesktop}
-                  isFocusMode
-                />
-              )}
-
-              {activeFocusTab.id === 'usage' && (
-                <UsageView
-                  apps={monitor.apps}
-                  isFocusMode
-                  onInspectApp={(id) => setInspectedAppId(id)}
-                />
-              )}
-
-              {activeFocusTab.id === 'hardware' && (
-                <HardwareView
-                  hardware={hardware}
-                  currentInBps={monitor.currentInBps}
-                  currentOutBps={monitor.currentOutBps}
-                  tokens={tokens}
-                  isFocusMode
-                  onInspectApp={(id) => setInspectedAppId(id)}
-                />
-              )}
+              {renderFocusWidgetById(activeFocusTab.key as DashboardWidgetId)}
             </div>
           </div>
         </ResizableDesktopWindow>
@@ -769,7 +882,7 @@ export default function App() {
     );
   }
 
-  // Reusable View Mode 3-state control: Expanded | Focus | Compact
+  // Reusable View Mode 4-state control: Expanded | Focus | Dashboard | Compact
   const densityControl = (
     <div
       className={`inline-flex items-center rounded-md p-0.5 ${tokens.segmentedBg}`}
@@ -780,6 +893,7 @@ export default function App() {
         [
           { id: 'expanded', label: 'Expanded' },
           { id: 'focus', label: 'Focus' },
+          { id: 'dashboard', label: 'Dashboard' },
           { id: 'compact', label: 'Compact' },
         ] as { id: ViewDensityMode; label: string }[]
       ).map((m) => (

@@ -1,0 +1,736 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  BarChart3,
+  Bell,
+  Cpu,
+  Expand,
+  Gauge,
+  Globe,
+  GripHorizontal,
+  Layers,
+  Lock,
+  Radar,
+  RotateCcw,
+  Unlock,
+  X,
+} from 'lucide-react';
+import { ActiveTab } from '../types/network';
+import { ThemeTokens } from '../types/theme';
+
+export type DashboardTileId =
+  | 'toolbar'
+  | 'graph'
+  | 'map'
+  | 'devices'
+  | 'speed'
+  | 'usage'
+  | 'hardware';
+
+export type DashboardWidgetId = Exclude<DashboardTileId, 'toolbar'>;
+
+interface TileRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  visible: boolean;
+  z: number;
+}
+
+type DashboardLayoutMap = Record<DashboardTileId, TileRect>;
+
+type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+
+interface SnapGuide {
+  axis: 'x' | 'y';
+  pos: number;
+}
+
+interface DashboardWorkspaceProps {
+  tokens: ThemeTokens;
+  unreadAlertsCount: number;
+  onExpandToGraph: () => void;
+  onExpandToTab: (tab: ActiveTab) => void;
+  onSwitchToFocus: () => void;
+  onOpenAlerts: () => void;
+  renderWidget: (widgetId: DashboardWidgetId) => React.ReactNode;
+}
+
+const STORAGE_KEY = 'glassshark_dashboard_layout_v1';
+const LOCK_STORAGE_KEY = 'glassshark_dashboard_locked_v1';
+const GUTTER = 8;
+const SNAP_THRESHOLD = 12;
+
+const WIDGET_META: {
+  id: DashboardWidgetId;
+  tab: ActiveTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { id: 'graph', tab: 'graph', label: 'Graph', icon: Activity },
+  { id: 'map', tab: 'map', label: 'Map', icon: Globe },
+  { id: 'devices', tab: 'scanner', label: 'Devices', icon: Radar },
+  { id: 'speed', tab: 'speed', label: 'Speed', icon: Gauge },
+  { id: 'usage', tab: 'usage', label: 'Usage', icon: BarChart3 },
+  { id: 'hardware', tab: 'hardware', label: 'Hardware', icon: Cpu },
+];
+
+const MIN_DIMS: Record<DashboardTileId, { w: number; h: number }> = {
+  toolbar: { w: 380, h: 42 },
+  graph: { w: 340, h: 190 },
+  map: { w: 300, h: 200 },
+  devices: { w: 300, h: 200 },
+  speed: { w: 280, h: 240 },
+  usage: { w: 300, h: 220 },
+  hardware: { w: 300, h: 240 },
+};
+
+function buildDefaultLayout(canvasW: number, canvasH: number): DashboardLayoutMap {
+  const W = Math.max(960, Math.floor(canvasW));
+  const H = Math.max(600, Math.floor(canvasH));
+  const innerW = W - GUTTER * 2;
+  const barH = 44;
+  const bodyTop = GUTTER + barH + GUTTER;
+  const bodyH = Math.max(460, H - bodyTop - GUTTER);
+
+  const row1H = Math.round((bodyH - GUTTER) * 0.54);
+  const row2H = bodyH - GUTTER - row1H;
+  const row2Y = bodyTop + row1H + GUTTER;
+
+  // Row 1: Map (36%) | Hardware (34%) | Speed (30%)
+  const r1Avail = innerW - GUTTER * 2;
+  const mapW = Math.round(r1Avail * 0.36);
+  const hwW = Math.round(r1Avail * 0.34);
+  const speedW = r1Avail - mapW - hwW;
+
+  // Row 2: Graph (46%) | Devices (28%) | Usage (26%)
+  const r2Avail = innerW - GUTTER * 2;
+  const graphW = Math.round(r2Avail * 0.46);
+  const devW = Math.round(r2Avail * 0.28);
+  const usageW = r2Avail - graphW - devW;
+
+  return {
+    toolbar: { x: GUTTER, y: GUTTER, w: innerW, h: barH, visible: true, z: 20 },
+    map: { x: GUTTER, y: bodyTop, w: mapW, h: row1H, visible: true, z: 2 },
+    hardware: {
+      x: GUTTER + mapW + GUTTER,
+      y: bodyTop,
+      w: hwW,
+      h: row1H,
+      visible: true,
+      z: 3,
+    },
+    speed: {
+      x: GUTTER + mapW + GUTTER + hwW + GUTTER,
+      y: bodyTop,
+      w: speedW,
+      h: row1H,
+      visible: true,
+      z: 4,
+    },
+    graph: { x: GUTTER, y: row2Y, w: graphW, h: row2H, visible: true, z: 1 },
+    devices: {
+      x: GUTTER + graphW + GUTTER,
+      y: row2Y,
+      w: devW,
+      h: row2H,
+      visible: true,
+      z: 5,
+    },
+    usage: {
+      x: GUTTER + graphW + GUTTER + devW + GUTTER,
+      y: row2Y,
+      w: usageW,
+      h: row2H,
+      visible: true,
+      z: 6,
+    },
+  };
+}
+
+function loadSavedLayout(canvasW: number, canvasH: number): DashboardLayoutMap {
+  const fallback = buildDefaultLayout(canvasW, canvasH);
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<DashboardLayoutMap>;
+    const merged = { ...fallback };
+    (Object.keys(fallback) as DashboardTileId[]).forEach((id) => {
+      const entry = parsed[id];
+      if (
+        entry &&
+        typeof entry.x === 'number' &&
+        typeof entry.y === 'number' &&
+        typeof entry.w === 'number' &&
+        typeof entry.h === 'number' &&
+        Number.isFinite(entry.x) &&
+        Number.isFinite(entry.y) &&
+        Number.isFinite(entry.w) &&
+        Number.isFinite(entry.h)
+      ) {
+        const min = MIN_DIMS[id];
+        merged[id] = {
+          x: Math.max(0, Math.round(entry.x)),
+          y: Math.max(0, Math.round(entry.y)),
+          w: Math.max(min.w, Math.round(entry.w)),
+          h: Math.max(min.h, Math.round(entry.h)),
+          visible: id === 'toolbar' ? true : entry.visible !== false,
+          z: typeof entry.z === 'number' ? entry.z : fallback[id].z,
+        };
+      }
+    });
+    return merged;
+  } catch {
+    return fallback;
+  }
+}
+
+export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
+  tokens,
+  unreadAlertsCount,
+  onExpandToGraph,
+  onExpandToTab,
+  onSwitchToFocus,
+  onOpenAlerts,
+  renderWidget,
+}) => {
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const [canvasSize, setCanvasSize] = useState(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1440,
+    h: typeof window !== 'undefined' ? Math.max(600, window.innerHeight - 32) : 860,
+  }));
+  const [layout, setLayout] = useState<DashboardLayoutMap>(() =>
+    loadSavedLayout(
+      typeof window !== 'undefined' ? window.innerWidth : 1440,
+      typeof window !== 'undefined' ? Math.max(600, window.innerHeight - 32) : 860
+    )
+  );
+  const [isLocked, setIsLocked] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(LOCK_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [activeTileId, setActiveTileId] = useState<DashboardTileId | null>(null);
+  const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
+
+  const interactionRef = useRef<{
+    id: DashboardTileId;
+    kind: 'drag' | 'resize';
+    dir?: ResizeDir;
+    startClientX: number;
+    startClientY: number;
+    orig: TileRect;
+  } | null>(null);
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      setCanvasSize({
+        w: Math.max(640, Math.floor(el.clientWidth)),
+        h: Math.max(480, Math.floor(el.clientHeight)),
+      });
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(layout));
+    } catch {
+      // ignore
+    }
+  }, [layout]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LOCK_STORAGE_KEY, isLocked ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [isLocked]);
+
+  const bringToFront = useCallback((id: DashboardTileId) => {
+    setLayout((prev) => {
+      const maxZ = Math.max(...Object.values(prev).map((t) => t.z));
+      if (prev[id].z === maxZ && maxZ > 1) return prev;
+      return {
+        ...prev,
+        [id]: { ...prev[id], z: maxZ + 1 },
+      };
+    });
+  }, []);
+
+  const collectSnapTargets = useCallback(
+    (excludeId: DashboardTileId) => {
+      const xTargets: number[] = [GUTTER, canvasSize.w - GUTTER];
+      const yTargets: number[] = [GUTTER, canvasSize.h - GUTTER];
+
+      (Object.keys(layoutRef.current) as DashboardTileId[]).forEach((otherId) => {
+        if (otherId === excludeId) return;
+        const o = layoutRef.current[otherId];
+        if (!o.visible) return;
+        // Flush alignment + clean gutter butt-joint snapping
+        xTargets.push(o.x, o.x + o.w, o.x - GUTTER, o.x + o.w + GUTTER);
+        yTargets.push(o.y, o.y + o.h, o.y - GUTTER, o.y + o.h + GUTTER);
+      });
+      return { xTargets, yTargets };
+    },
+    [canvasSize.w, canvasSize.h]
+  );
+
+  const findNearestSnap = (val: number, targets: number[]): number | null => {
+    let best: number | null = null;
+    let bestDist = SNAP_THRESHOLD + 1;
+    for (const t of targets) {
+      const d = Math.abs(val - t);
+      if (d < bestDist) {
+        bestDist = d;
+        best = t;
+      }
+    }
+    return best;
+  };
+
+  useEffect(() => {
+    const handlePointerMove = (e: PointerEvent) => {
+      const active = interactionRef.current;
+      if (!active) return;
+
+      const dx = e.clientX - active.startClientX;
+      const dy = e.clientY - active.startClientY;
+      const { id, kind, dir, orig } = active;
+      const min = MIN_DIMS[id];
+      const { xTargets, yTargets } = collectSnapTargets(id);
+      const guides: SnapGuide[] = [];
+
+      if (kind === 'drag') {
+        let nextX = Math.max(0, Math.min(canvasSize.w - orig.w, orig.x + dx));
+        let nextY = Math.max(0, Math.min(canvasSize.h - orig.h, orig.y + dy));
+
+        const snapLeft = findNearestSnap(nextX, xTargets);
+        const snapRight = findNearestSnap(nextX + orig.w, xTargets);
+        if (
+          snapLeft !== null &&
+          (snapRight === null || Math.abs(nextX - snapLeft) <= Math.abs(nextX + orig.w - snapRight))
+        ) {
+          nextX = snapLeft;
+          guides.push({ axis: 'x', pos: snapLeft });
+        } else if (snapRight !== null) {
+          nextX = snapRight - orig.w;
+          guides.push({ axis: 'x', pos: snapRight });
+        }
+
+        const snapTop = findNearestSnap(nextY, yTargets);
+        const snapBottom = findNearestSnap(nextY + orig.h, yTargets);
+        if (
+          snapTop !== null &&
+          (snapBottom === null || Math.abs(nextY - snapTop) <= Math.abs(nextY + orig.h - snapBottom))
+        ) {
+          nextY = snapTop;
+          guides.push({ axis: 'y', pos: snapTop });
+        } else if (snapBottom !== null) {
+          nextY = snapBottom - orig.h;
+          guides.push({ axis: 'y', pos: snapBottom });
+        }
+
+        setSnapGuides(guides);
+        setLayout((prev) => ({
+          ...prev,
+          [id]: {
+            ...prev[id],
+            x: Math.max(0, Math.round(nextX)),
+            y: Math.max(0, Math.round(nextY)),
+          },
+        }));
+      } else if (kind === 'resize' && dir) {
+        let left = orig.x;
+        let top = orig.y;
+        let right = orig.x + orig.w;
+        let bottom = orig.y + orig.h;
+
+        if (dir.includes('e')) {
+          right = Math.max(left + min.w, Math.min(canvasSize.w, right + dx));
+          const snapped = findNearestSnap(right, xTargets);
+          if (snapped !== null && snapped >= left + min.w) {
+            right = snapped;
+            guides.push({ axis: 'x', pos: snapped });
+          }
+        }
+        if (dir.includes('w')) {
+          left = Math.min(right - min.w, Math.max(0, left + dx));
+          const snapped = findNearestSnap(left, xTargets);
+          if (snapped !== null && snapped <= right - min.w) {
+            left = snapped;
+            guides.push({ axis: 'x', pos: snapped });
+          }
+        }
+        if (dir.includes('s')) {
+          bottom = Math.max(top + min.h, Math.min(canvasSize.h, bottom + dy));
+          const snapped = findNearestSnap(bottom, yTargets);
+          if (snapped !== null && snapped >= top + min.h) {
+            bottom = snapped;
+            guides.push({ axis: 'y', pos: snapped });
+          }
+        }
+        if (dir.includes('n')) {
+          top = Math.min(bottom - min.h, Math.max(0, top + dy));
+          const snapped = findNearestSnap(top, yTargets);
+          if (snapped !== null && snapped <= bottom - min.h) {
+            top = snapped;
+            guides.push({ axis: 'y', pos: snapped });
+          }
+        }
+
+        setSnapGuides(guides);
+        setLayout((prev) => ({
+          ...prev,
+          [id]: {
+            ...prev[id],
+            x: Math.round(left),
+            y: Math.round(top),
+            w: Math.round(right - left),
+            h: Math.round(bottom - top),
+          },
+        }));
+      }
+    };
+
+    const handlePointerUp = () => {
+      if (!interactionRef.current) return;
+      interactionRef.current = null;
+      setActiveTileId(null);
+      setSnapGuides([]);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+    };
+  }, [canvasSize.w, canvasSize.h, collectSnapTargets]);
+
+  const startDrag = (id: DashboardTileId, e: React.PointerEvent) => {
+    if (isLocked || e.button !== 0) return;
+    e.preventDefault();
+    bringToFront(id);
+    setActiveTileId(id);
+    interactionRef.current = {
+      id,
+      kind: 'drag',
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      orig: { ...layout[id] },
+    };
+  };
+
+  const startResize = (id: DashboardTileId, dir: ResizeDir, e: React.PointerEvent) => {
+    if (isLocked || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    bringToFront(id);
+    setActiveTileId(id);
+    interactionRef.current = {
+      id,
+      kind: 'resize',
+      dir,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      orig: { ...layout[id] },
+    };
+  };
+
+  const handleResetLayout = () => {
+    setLayout(buildDefaultLayout(canvasSize.w, canvasSize.h));
+  };
+
+  const toggleWidgetVisibility = (id: DashboardWidgetId) => {
+    setLayout((prev) => {
+      const nextVisible = !prev[id].visible;
+      const maxZ = Math.max(...Object.values(prev).map((t) => t.z));
+      return {
+        ...prev,
+        [id]: {
+          ...prev[id],
+          visible: nextVisible,
+          z: nextVisible ? maxZ + 1 : prev[id].z,
+        },
+      };
+    });
+  };
+
+  const renderResizeHandles = (id: DashboardTileId) => {
+    if (isLocked) return null;
+    return (
+      <>
+        <div
+          onPointerDown={(e) => startResize(id, 'n', e)}
+          className="absolute inset-x-2 -top-1 h-2 cursor-ns-resize z-30"
+        />
+        <div
+          onPointerDown={(e) => startResize(id, 's', e)}
+          className="absolute inset-x-2 -bottom-1 h-2 cursor-ns-resize z-30"
+        />
+        <div
+          onPointerDown={(e) => startResize(id, 'e', e)}
+          className="absolute inset-y-2 -right-1 w-2 cursor-ew-resize z-30"
+        />
+        <div
+          onPointerDown={(e) => startResize(id, 'w', e)}
+          className="absolute inset-y-2 -left-1 w-2 cursor-ew-resize z-30"
+        />
+        <div
+          onPointerDown={(e) => startResize(id, 'nw', e)}
+          className="absolute -top-1 -left-1 h-3 w-3 cursor-nwse-resize z-40"
+        />
+        <div
+          onPointerDown={(e) => startResize(id, 'ne', e)}
+          className="absolute -top-1 -right-1 h-3 w-3 cursor-nesw-resize z-40"
+        />
+        <div
+          onPointerDown={(e) => startResize(id, 'sw', e)}
+          className="absolute -bottom-1 -left-1 h-3 w-3 cursor-nesw-resize z-40"
+        />
+        <div
+          onPointerDown={(e) => startResize(id, 'se', e)}
+          className="absolute -bottom-1 -right-1 h-3 w-3 cursor-nwse-resize z-40"
+        />
+      </>
+    );
+  };
+
+  const toolbarRect = layout.toolbar;
+
+  return (
+    <div
+      ref={canvasRef}
+      className={`relative flex-1 min-h-0 w-full overflow-hidden select-none ${tokens.pageBg}`}
+      style={{
+        backgroundImage: activeTileId
+          ? tokens.isDark
+            ? 'radial-gradient(rgba(148,163,184,0.16) 1px, transparent 1px)'
+            : 'radial-gradient(rgba(15,23,42,0.10) 1px, transparent 1px)'
+          : undefined,
+        backgroundSize: '20px 20px',
+      }}
+    >
+      {/* Magnetic Snap Alignment Guide Lines */}
+      {snapGuides.map((g, i) =>
+        g.axis === 'x' ? (
+          <div
+            key={`gx-${i}`}
+            className="pointer-events-none absolute inset-y-0 z-50 border-l border-dashed border-sky-500/80"
+            style={{ left: g.pos }}
+          />
+        ) : (
+          <div
+            key={`gy-${i}`}
+            className="pointer-events-none absolute inset-x-0 z-50 border-t border-dashed border-sky-500/80"
+            style={{ top: g.pos }}
+          />
+        )
+      )}
+
+      {/* Detached, Draggable & Resizable Dashboard Navigation Bar */}
+      <div
+        onPointerDown={() => bringToFront('toolbar')}
+        style={{
+          left: toolbarRect.x,
+          top: toolbarRect.y,
+          width: toolbarRect.w,
+          height: toolbarRect.h,
+          zIndex: toolbarRect.z,
+        }}
+        className={`absolute flex items-center justify-between gap-2 rounded-xl border px-2.5 shadow-sm backdrop-blur-md transition-shadow ${
+          tokens.surface
+        } ${activeTileId === 'toolbar' ? 'ring-2 ring-sky-500/60 shadow-lg' : ''}`}
+      >
+        {renderResizeHandles('toolbar')}
+
+        <div className="flex items-center gap-2 min-w-0 overflow-x-auto">
+          <div
+            onPointerDown={(e) => startDrag('toolbar', e)}
+            className={`inline-flex items-center gap-1.5 pr-2 border-r ${tokens.border} shrink-0 ${
+              isLocked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
+            }`}
+            title={isLocked ? 'Unlock layout to move bar' : 'Drag to move Dashboard bar (snaps to widgets)'}
+          >
+            <GripHorizontal className="h-3.5 w-3.5 text-slate-400" />
+            <span className="text-xs font-semibold tracking-tight whitespace-nowrap">
+              Dashboard
+            </span>
+          </div>
+
+          {/* Widget Visibility Toggles */}
+          <div className="flex items-center gap-1">
+            {WIDGET_META.map((w) => {
+              const Icon = w.icon;
+              const isVis = layout[w.id].visible;
+              return (
+                <button
+                  key={w.id}
+                  type="button"
+                  onClick={() => toggleWidgetVisibility(w.id)}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    isVis
+                      ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30'
+                      : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/5 border border-transparent'
+                  }`}
+                  title={isVis ? `Hide ${w.label} widget` : `Show ${w.label} widget`}
+                >
+                  <Icon className="h-3 w-3" />
+                  <span className="hidden sm:inline">{w.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsLocked((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+              isLocked
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                : `${tokens.border} text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/5`
+            }`}
+            title={isLocked ? 'Unlock tile dragging & resizing' : 'Lock tile layout'}
+          >
+            {isLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+            <span className="hidden md:inline">{isLocked ? 'Locked' : 'Lock'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleResetLayout}
+            className={`inline-flex items-center gap-1 rounded-md border ${tokens.border} px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/5 whitespace-nowrap transition-colors`}
+            title="Auto-arrange all 6 widgets and bar cleanly to fit window"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span className="hidden md:inline">Auto-Fit</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenAlerts}
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+              unreadAlertsCount > 0
+                ? 'border-red-500/40 bg-red-500/10 text-red-600 hover:bg-red-500/20 dark:text-red-400'
+                : `${tokens.border} text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/5`
+            }`}
+            title="Open Security Alerts"
+          >
+            <Bell className="h-3 w-3" />
+            {unreadAlertsCount > 0 && (
+              <span className="font-mono font-semibold tabular-nums">{unreadAlertsCount}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onSwitchToFocus}
+            className={`inline-flex items-center gap-1 rounded-md border ${tokens.border} px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/5 whitespace-nowrap transition-colors`}
+            title="Switch to single-widget Focus mode"
+          >
+            <Layers className="h-3 w-3" />
+            Focus
+          </button>
+
+          <button
+            type="button"
+            onClick={onExpandToGraph}
+            className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-500 whitespace-nowrap transition-colors"
+            title="Expand full GlassShark app (Graph page)"
+          >
+            <Expand className="h-3 w-3" />
+            Expand
+          </button>
+        </div>
+      </div>
+
+      {/* The 6 Snapping, Resizable Focus Widget Tiles (sans individual navigation bars) */}
+      {WIDGET_META.map((meta) => {
+        const rect = layout[meta.id];
+        if (!rect.visible) return null;
+        const Icon = meta.icon;
+        const isActive = activeTileId === meta.id;
+
+        return (
+          <section
+            key={meta.id}
+            onPointerDown={() => bringToFront(meta.id)}
+            style={{
+              left: rect.x,
+              top: rect.y,
+              width: rect.w,
+              height: rect.h,
+              zIndex: rect.z,
+            }}
+            className={`absolute flex flex-col rounded-xl border overflow-hidden shadow-xs transition-shadow ${
+              tokens.surface
+            } ${isActive ? 'ring-2 ring-sky-500/60 shadow-xl' : ''}`}
+          >
+            {renderResizeHandles(meta.id)}
+
+            {/* Ultra-slim drag handle strip (no navigation bar) */}
+            <div
+              onPointerDown={(e) => startDrag(meta.id, e)}
+              className={`flex items-center justify-between gap-2 border-b ${tokens.border} ${
+                tokens.headerBg
+              } px-2.5 py-1 shrink-0 ${
+                isLocked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                {!isLocked && <GripHorizontal className="h-3 w-3 text-slate-400 shrink-0" />}
+                <Icon className="h-3.5 w-3.5 text-sky-500 shrink-0" />
+                <span className="text-[11px] font-semibold tracking-tight truncate">
+                  {meta.label}
+                </span>
+              </div>
+
+              <div
+                className="flex items-center gap-0.5 shrink-0"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  onClick={() => onExpandToTab(meta.tab)}
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-sky-600 dark:hover:bg-white/10 dark:hover:text-sky-400 transition-colors"
+                  title={`Open full ${meta.label} page`}
+                  aria-label={`Open full ${meta.label} page`}
+                >
+                  <Expand className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleWidgetVisibility(meta.id)}
+                  className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-slate-200 transition-colors"
+                  title={`Hide ${meta.label} widget`}
+                  aria-label={`Hide ${meta.label} widget`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            {/* Live Focus Widget Content */}
+            <div className="flex flex-1 min-h-0 flex-col overflow-hidden select-text">
+              {renderWidget(meta.id)}
+            </div>
+          </section>
+        );
+      })}
+    </div>
+  );
+};

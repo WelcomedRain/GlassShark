@@ -2,7 +2,7 @@ export type DesignThemeId = 'obsidian' | 'arctic' | 'midnight';
 
 export type DesignLayoutId = 'horizon' | 'rail' | 'instrument';
 
-export type ViewDensityMode = 'expanded' | 'focus' | 'compact';
+export type ViewDensityMode = 'expanded' | 'focus' | 'dashboard' | 'compact';
 
 export interface DesignLayoutMeta {
   id: DesignLayoutId;
