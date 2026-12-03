@@ -341,6 +341,9 @@ export interface GlassSharkDesktopApi {
     focusTab?: string
   ) => Promise<boolean>;
   windowFitBounds: (width: number, height: number) => Promise<boolean>;
+  focusOpenAllWidgets: (excludeTab?: string) => Promise<boolean>;
+  focusCloseAllWidgets: () => Promise<boolean>;
+  focusExpandTab: (tab: string) => Promise<boolean>;
   updateTrayBadge: (unreadAlertsCount: number, isSnoozed: boolean) => Promise<boolean>;
   getUpdaterConfig: () => Promise<UpdaterConfig>;
   saveUpdaterConfig: (

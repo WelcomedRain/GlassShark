@@ -35,6 +35,12 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
     ipcRenderer.invoke('glassshark:win-set-view-mode', { mode, focusTab }),
   windowFitBounds: (width, height) =>
     ipcRenderer.invoke('glassshark:win-fit-bounds', { width, height }),
+  focusOpenAllWidgets: (excludeTab) =>
+    ipcRenderer.invoke('glassshark:focus-open-all', { excludeTab }),
+  focusCloseAllWidgets: () =>
+    ipcRenderer.invoke('glassshark:focus-close-all'),
+  focusExpandTab: (tab) =>
+    ipcRenderer.invoke('glassshark:focus-expand-tab', { tab }),
   updateTrayBadge: (unreadAlertsCount, isSnoozed) =>
     ipcRenderer.invoke('glassshark:tray-badge', {
       unreadAlertsCount: Number(unreadAlertsCount) || 0,

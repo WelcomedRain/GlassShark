@@ -500,10 +500,34 @@ async function checkAdminPrivileges() {
   }
 }
 
+let cachedNetworkSnapshot = null;
+let cachedNetworkSnapshotAt = 0;
+let inFlightNetworkPoll = null;
+
 async function pollNetworkSnapshot() {
   if (!IS_WINDOWS) {
     return { supported: false, platform: process.platform };
   }
+  const nowCheck = Date.now();
+  if (cachedNetworkSnapshot && nowCheck - cachedNetworkSnapshotAt < 1000) {
+    return cachedNetworkSnapshot;
+  }
+  if (inFlightNetworkPoll) {
+    return inFlightNetworkPoll;
+  }
+  inFlightNetworkPoll = pollNetworkSnapshotInternal()
+    .then((res) => {
+      cachedNetworkSnapshot = res;
+      cachedNetworkSnapshotAt = Date.now();
+      return res;
+    })
+    .finally(() => {
+      inFlightNetworkPoll = null;
+    });
+  return inFlightNetworkPoll;
+}
+
+async function pollNetworkSnapshotInternal() {
 
   const { stdout } = await execFileSafe(
     POWERSHELL_EXE,
@@ -635,10 +659,34 @@ async function pollNetworkSnapshot() {
   };
 }
 
+let cachedHardwareSnapshot = null;
+let cachedHardwareSnapshotAt = 0;
+let inFlightHardwarePoll = null;
+
 async function pollHardwareSnapshot() {
   if (!IS_WINDOWS) {
     return { supported: false, platform: process.platform };
   }
+  const nowCheck = Date.now();
+  if (cachedHardwareSnapshot && nowCheck - cachedHardwareSnapshotAt < 1800) {
+    return cachedHardwareSnapshot;
+  }
+  if (inFlightHardwarePoll) {
+    return inFlightHardwarePoll;
+  }
+  inFlightHardwarePoll = pollHardwareSnapshotInternal()
+    .then((res) => {
+      cachedHardwareSnapshot = res;
+      cachedHardwareSnapshotAt = Date.now();
+      return res;
+    })
+    .finally(() => {
+      inFlightHardwarePoll = null;
+    });
+  return inFlightHardwarePoll;
+}
+
+async function pollHardwareSnapshotInternal() {
 
   const { stdout } = await execFileSafe(
     POWERSHELL_EXE,

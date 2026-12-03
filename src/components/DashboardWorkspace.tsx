@@ -537,8 +537,10 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
       const guides: SnapGuide[] = [];
 
       if (kind === 'drag') {
-        let nextX = Math.max(0, Math.min(canvasSize.w - orig.w, orig.x + dx));
-        let nextY = Math.max(0, Math.min(canvasSize.h - orig.h, orig.y + dy));
+        const maxX = Math.max(0, canvasSize.w - Math.min(orig.w, canvasSize.w));
+        const maxY = Math.max(0, canvasSize.h - Math.min(orig.h, canvasSize.h));
+        let nextX = Math.max(0, Math.min(maxX, orig.x + dx));
+        let nextY = Math.max(0, Math.min(maxY, orig.y + dy));
 
         const snapLeft = findNearestSnap(nextX, xTargets);
         const snapRight = findNearestSnap(nextX + orig.w, xTargets);
@@ -639,15 +641,18 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
 
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
     return () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
     };
   }, [canvasSize.w, canvasSize.h, collectSnapTargets, updateActiveLayout]);
 
   const startDrag = (id: DashboardTileId, e: React.PointerEvent) => {
     if (isLocked || e.button !== 0) return;
     e.preventDefault();
+    e.stopPropagation();
     bringToFront(id);
     setActiveTileId(id);
     interactionRef.current = {
@@ -655,7 +660,7 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
       kind: 'drag',
       startClientX: e.clientX,
       startClientY: e.clientY,
-      orig: { ...layout[id] },
+      orig: { ...layoutRef.current[id] },
     };
   };
 
@@ -671,7 +676,7 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
       dir,
       startClientX: e.clientX,
       startClientY: e.clientY,
-      orig: { ...layout[id] },
+      orig: { ...layoutRef.current[id] },
     };
   };
 
@@ -826,36 +831,49 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
       <>
         <div
           onPointerDown={(e) => startResize(id, 'n', e)}
-          className="absolute inset-x-2 -top-1 h-2 cursor-ns-resize z-30"
+          className="absolute inset-x-3 -top-1.5 h-3 cursor-ns-resize z-30 touch-none"
         />
         <div
           onPointerDown={(e) => startResize(id, 's', e)}
-          className="absolute inset-x-2 -bottom-1 h-2 cursor-ns-resize z-30"
+          className="absolute inset-x-3 -bottom-1.5 h-3 cursor-ns-resize z-30 touch-none"
         />
         <div
           onPointerDown={(e) => startResize(id, 'e', e)}
-          className="absolute inset-y-2 -right-1 w-2 cursor-ew-resize z-30"
+          className="absolute inset-y-3 -right-1.5 w-3 cursor-ew-resize z-30 touch-none"
         />
         <div
           onPointerDown={(e) => startResize(id, 'w', e)}
-          className="absolute inset-y-2 -left-1 w-2 cursor-ew-resize z-30"
+          className="absolute inset-y-3 -left-1.5 w-3 cursor-ew-resize z-30 touch-none"
         />
         <div
           onPointerDown={(e) => startResize(id, 'nw', e)}
-          className="absolute -top-1 -left-1 h-3 w-3 cursor-nwse-resize z-40"
+          className="absolute -top-1.5 -left-1.5 h-4 w-4 cursor-nwse-resize z-40 touch-none"
         />
         <div
           onPointerDown={(e) => startResize(id, 'ne', e)}
-          className="absolute -top-1 -right-1 h-3 w-3 cursor-nesw-resize z-40"
+          className="absolute -top-1.5 -right-1.5 h-4 w-4 cursor-nesw-resize z-40 touch-none"
         />
         <div
           onPointerDown={(e) => startResize(id, 'sw', e)}
-          className="absolute -bottom-1 -left-1 h-3 w-3 cursor-nesw-resize z-40"
+          className="absolute -bottom-1.5 -left-1.5 h-4 w-4 cursor-nesw-resize z-40 touch-none"
         />
         <div
           onPointerDown={(e) => startResize(id, 'se', e)}
-          className="absolute -bottom-1 -right-1 h-3 w-3 cursor-nwse-resize z-40"
-        />
+          className="group absolute -bottom-1 -right-1 h-5 w-5 cursor-nwse-resize z-40 touch-none flex items-end justify-end p-1"
+          title="Drag corner to resize"
+        >
+          <svg
+            viewBox="0 0 10 10"
+            className="h-2.5 w-2.5 text-slate-400/80 group-hover:text-sky-500 transition-colors"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          >
+            <line x1="3" y1="9" x2="9" y2="3" />
+            <line x1="6.5" y1="9" x2="9" y2="6.5" />
+          </svg>
+        </div>
       </>
     );
   };
@@ -1194,57 +1212,60 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
               height: rect.h,
               zIndex: rect.z,
             }}
-            className={`absolute flex flex-col rounded-xl border overflow-hidden shadow-xs transition-shadow ${
+            className={`absolute flex flex-col rounded-xl border shadow-xs transition-shadow ${
               tokens.surface
             } ${isActive ? 'ring-2 ring-sky-500/60 shadow-xl' : ''}`}
           >
             {renderResizeHandles(meta.id)}
 
-            {/* Ultra-slim drag handle strip (no navigation bar) */}
-            <div
-              onPointerDown={(e) => startDrag(meta.id, e)}
-              className={`flex items-center justify-between gap-2 border-b ${tokens.border} ${
-                tokens.headerBg
-              } px-2.5 py-1 shrink-0 ${
-                isLocked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
-              }`}
-            >
-              <div className="flex items-center gap-1.5 min-w-0">
-                {!isLocked && <GripHorizontal className="h-3 w-3 text-slate-400 shrink-0" />}
-                <Icon className="h-3.5 w-3.5 text-sky-500 shrink-0" />
-                <span className="text-[11px] font-semibold tracking-tight truncate">
-                  {meta.label}
-                </span>
-              </div>
-
+            {/* Inner rounded wrapper clips content cleanly without clipping the outer 8 resize handles */}
+            <div className="flex flex-1 min-h-0 flex-col overflow-hidden rounded-xl">
+              {/* Ultra-slim drag handle strip (no navigation bar) */}
               <div
-                className="flex items-center gap-0.5 shrink-0"
-                onPointerDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => startDrag(meta.id, e)}
+                className={`flex items-center justify-between gap-2 border-b ${tokens.border} ${
+                  tokens.headerBg
+                } px-2.5 py-1 shrink-0 touch-none ${
+                  isLocked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
+                }`}
               >
-                <button
-                  type="button"
-                  onClick={() => onExpandToTab(meta.tab)}
-                  className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-sky-600 dark:hover:bg-white/10 dark:hover:text-sky-400 transition-colors"
-                  title={`Open full ${meta.label} page`}
-                  aria-label={`Open full ${meta.label} page`}
-                >
-                  <Expand className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => toggleWidgetVisibility(meta.id)}
-                  className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-slate-200 transition-colors"
-                  title={`Hide ${meta.label} widget`}
-                  aria-label={`Hide ${meta.label} widget`}
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            </div>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {!isLocked && <GripHorizontal className="h-3 w-3 text-slate-400 shrink-0" />}
+                  <Icon className="h-3.5 w-3.5 text-sky-500 shrink-0" />
+                  <span className="text-[11px] font-semibold tracking-tight truncate">
+                    {meta.label}
+                  </span>
+                </div>
 
-            {/* Live Focus Widget Content */}
-            <div className="flex flex-1 min-h-0 flex-col overflow-hidden select-text">
-              {renderWidget(meta.id)}
+                <div
+                  className="flex items-center gap-0.5 shrink-0"
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onExpandToTab(meta.tab)}
+                    className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-sky-600 dark:hover:bg-white/10 dark:hover:text-sky-400 transition-colors"
+                    title={`Open full ${meta.label} page`}
+                    aria-label={`Open full ${meta.label} page`}
+                  >
+                    <Expand className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleWidgetVisibility(meta.id)}
+                    className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-slate-200 transition-colors"
+                    title={`Hide ${meta.label} widget`}
+                    aria-label={`Hide ${meta.label} widget`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Live Focus Widget Content */}
+              <div className="flex flex-1 min-h-0 flex-col overflow-hidden select-text">
+                {renderWidget(meta.id)}
+              </div>
             </div>
           </section>
         );

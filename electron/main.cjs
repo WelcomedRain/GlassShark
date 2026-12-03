@@ -34,7 +34,10 @@ const DEFAULT_FOCUS_VIEW_BOUNDS = {
 };
 
 let mainWindow = null;
+const floatingFocusWindows = new Map();
 let tray = null;
+let baseTrayIcon = null;
+let lastBadgeState = { count: 0, isSnoozed: false };
 let isQuitting = false;
 let shownTrayBalloon = false;
 let updater = null;
@@ -464,8 +467,109 @@ function applyViewModeBounds(nextMode, nextSubKey) {
 }
 
 function isTrustedSender(event) {
-  if (!mainWindow || mainWindow.isDestroyed()) return false;
-  return event.sender === mainWindow.webContents;
+  if (mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents) {
+    return true;
+  }
+  for (const win of floatingFocusWindows.values()) {
+    if (win && !win.isDestroyed() && event.sender === win.webContents) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function closeAllFloatingFocusWindows() {
+  for (const win of floatingFocusWindows.values()) {
+    if (win && !win.isDestroyed()) {
+      win.close();
+    }
+  }
+  floatingFocusWindows.clear();
+}
+
+function openFloatingFocusWidget(tabKey, staggerIdx = 0) {
+  if (!VALID_FOCUS_TABS.has(tabKey)) return false;
+  const existing = floatingFocusWindows.get(tabKey);
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+    return true;
+  }
+
+  const store = loadModeBoundsStore();
+  const saved =
+    (store.focusViews && store.focusViews[tabKey]) ||
+    DEFAULT_FOCUS_VIEW_BOUNDS[tabKey] ||
+    DEFAULT_MODE_BOUNDS.focus;
+  const wa = screen.getPrimaryDisplay().workArea;
+  const rawBounds =
+    typeof saved.x === 'number' && typeof saved.y === 'number'
+      ? saved
+      : {
+          width: saved.width,
+          height: saved.height,
+          x: wa.x + 28 + (staggerIdx % 3) * 64,
+          y: wa.y + 28 + Math.floor(staggerIdx / 3) * 64,
+        };
+  const initialBounds = clampBoundsToWorkArea(rawBounds, {
+    snapToTaskbar: false,
+    constrainX: true,
+  });
+  const windowIcon = loadNativeImageFromCandidates([ICON_PNG_PATH, ICON_ICO_PATH]);
+  const titleLabel = tabKey.charAt(0).toUpperCase() + tabKey.slice(1);
+
+  const win = new BrowserWindow({
+    width: initialBounds.width,
+    height: initialBounds.height,
+    x: initialBounds.x,
+    y: initialBounds.y,
+    minWidth: MIN_WIN_WIDTH,
+    minHeight: MIN_WIN_HEIGHT,
+    title: `GlassShark — ${titleLabel} Focus`,
+    icon: windowIcon && !windowIcon.isEmpty() ? windowIcon : undefined,
+    backgroundColor: '#0B1120',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#334155',
+      symbolColor: '#F1F5F9',
+      height: 32,
+    },
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      devTools: true,
+    },
+  });
+
+  floatingFocusWindows.set(tabKey, win);
+
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!isAllowedNavigationUrl(url)) {
+      event.preventDefault();
+    }
+  });
+
+  const persistFloating = () => saveWindowBounds(win, 'focus', tabKey);
+  win.on('moved', persistFloating);
+  win.on('resized', persistFloating);
+  win.on('closed', () => {
+    floatingFocusWindows.delete(tabKey);
+  });
+
+  if (IS_DEV) {
+    win.loadURL(`${DEV_URL}/?focusWidget=${encodeURIComponent(tabKey)}`);
+  } else {
+    win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), {
+      query: { focusWidget: tabKey },
+    });
+  }
+  return true;
 }
 
 function isAllowedNavigationUrl(targetUrl) {
@@ -488,6 +592,90 @@ function createAlertOverlayIcon(count) {
   );
 }
 
+function createBadgedTrayIcon(baseImg, count) {
+  if (!baseImg || baseImg.isEmpty() || count <= 0) return baseImg;
+  try {
+    const sized = baseImg.resize({ width: 32, height: 32, quality: 'best' });
+    const size = sized.getSize();
+    const w = size.width;
+    const h = size.height;
+    const buf = Buffer.from(sized.toBitmap()); // BGRA on Windows
+
+    // Draw a crisp red notification badge with white ring in the bottom-right corner
+    const cx = w - 9;
+    const cy = h - 9;
+    const outerR = 8.5;
+    const innerR = 6.8;
+
+    for (let y = Math.max(0, Math.floor(cy - outerR - 1)); y < Math.min(h, Math.ceil(cy + outerR + 1)); y++) {
+      for (let x = Math.max(0, Math.floor(cx - outerR - 1)); x < Math.min(w, Math.ceil(cx + outerR + 1)); x++) {
+        const dist = Math.hypot(x - cx, y - cy);
+        if (dist > outerR) continue;
+        const idx = (y * w + x) * 4;
+        if (dist <= innerR) {
+          // Bright red (#DC2626 -> BGRA: 0x26, 0x26, 0xDC, 0xFF)
+          buf[idx] = 0x26;
+          buf[idx + 1] = 0x26;
+          buf[idx + 2] = 0xdc;
+          buf[idx + 3] = 0xff;
+        } else {
+          // Crisp white border ring
+          buf[idx] = 0xff;
+          buf[idx + 1] = 0xff;
+          buf[idx + 2] = 0xff;
+          buf[idx + 3] = 0xff;
+        }
+      }
+    }
+
+    // Draw a crisp white center dot / exclamation mark inside the badge so it pops at 16x16
+    for (let y = cy - 3; y <= cy + 3; y++) {
+      if (y === cy + 1) continue;
+      for (let x = cx - 1; x <= cx + 1; x++) {
+        if (x >= 0 && x < w && y >= 0 && y < h) {
+          const idx = (y * w + x) * 4;
+          buf[idx] = 0xff;
+          buf[idx + 1] = 0xff;
+          buf[idx + 2] = 0xff;
+          buf[idx + 3] = 0xff;
+        }
+      }
+    }
+
+    const badged = nativeImage.createFromBitmap(buf, { width: w, height: h });
+    return badged && !badged.isEmpty() ? badged : baseImg;
+  } catch {
+    return baseImg;
+  }
+}
+
+function applyPersistentAlertBadges() {
+  const { count, isSnoozed } = lastBadgeState;
+  const activeCount = isSnoozed ? 0 : count;
+
+  if (tray && !tray.isDestroyed()) {
+    tray.setToolTip(
+      isSnoozed
+        ? 'GlassShark — Monitoring Snoozed'
+        : activeCount > 0
+          ? `GlassShark — ${activeCount} unread security alert${activeCount === 1 ? '' : 's'}`
+          : 'GlassShark — Network Monitor Active'
+    );
+    if (baseTrayIcon && !baseTrayIcon.isEmpty()) {
+      tray.setImage(activeCount > 0 ? createBadgedTrayIcon(baseTrayIcon, activeCount) : baseTrayIcon);
+    }
+  }
+
+  if (mainWindow && !mainWindow.isDestroyed() && process.platform === 'win32') {
+    if (activeCount <= 0) {
+      mainWindow.setOverlayIcon(null, '');
+    } else {
+      const icon = createAlertOverlayIcon(activeCount);
+      mainWindow.setOverlayIcon(icon, `${activeCount} unread security alert${activeCount === 1 ? '' : 's'}`);
+    }
+  }
+}
+
 function showMainWindowFromTray(action) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (process.platform === 'win32') {
@@ -500,6 +688,7 @@ function showMainWindowFromTray(action) {
     mainWindow.restore();
   }
   mainWindow.focus();
+  setTimeout(applyPersistentAlertBadges, 60);
   if (action) {
     mainWindow.webContents.send('glassshark:tray-action', action);
   }
@@ -530,13 +719,14 @@ function hideMainWindowToTray() {
 
 function createTray() {
   if (tray) return;
-  const trayImg = loadNativeImageFromCandidates(
+  baseTrayIcon = loadNativeImageFromCandidates(
     [TRAY_ICON_PATH, ICON_PNG_PATH, ICON_ICO_PATH],
-    16
+    32
   );
 
-  tray = new Tray(trayImg);
+  tray = new Tray(baseTrayIcon);
   tray.setToolTip('GlassShark Network Monitor');
+  applyPersistentAlertBadges();
 
   const menu = Menu.buildFromTemplate([
     {
@@ -657,6 +847,17 @@ function createMainWindow() {
   mainWindow.on('resized', () => {
     enforceTaskbarBoundary(mainWindow, { isResize: true });
     saveWindowBounds(mainWindow);
+  });
+
+  // Re-apply persistent taskbar & tray alert badges across minimize/restore/show transitions
+  mainWindow.on('minimize', () => {
+    setTimeout(applyPersistentAlertBadges, 60);
+  });
+  mainWindow.on('restore', () => {
+    setTimeout(applyPersistentAlertBadges, 60);
+  });
+  mainWindow.on('show', () => {
+    setTimeout(applyPersistentAlertBadges, 60);
   });
 
   // Clicking the window X button hides GlassShark to the right-side system tray instead of exiting
@@ -822,29 +1023,41 @@ function registerIpcHandlers() {
     return true;
   });
 
-  ipcMain.handle('glassshark:tray-badge', (event, payload) => {
+  ipcMain.handle('glassshark:focus-open-all', (event, payload) => {
     if (!isTrustedSender(event)) return false;
+    const excludeTab =
+      payload && typeof payload.excludeTab === 'string' ? payload.excludeTab : '';
+    let stagger = 0;
+    for (const tab of VALID_FOCUS_TABS) {
+      if (tab === excludeTab) continue;
+      openFloatingFocusWidget(tab, stagger);
+      stagger += 1;
+    }
+    return true;
+  });
+
+  ipcMain.handle('glassshark:focus-close-all', (event) => {
+    if (!isTrustedSender(event)) return false;
+    closeAllFloatingFocusWindows();
+    return true;
+  });
+
+  ipcMain.handle('glassshark:focus-expand-tab', (event, payload) => {
+    if (!isTrustedSender(event)) return false;
+    const tab = payload && typeof payload.tab === 'string' ? payload.tab : 'graph';
+    closeAllFloatingFocusWindows();
+    showMainWindowFromTray(`expand:${tab}`);
+    return true;
+  });
+
+  ipcMain.handle('glassshark:tray-badge', (event, payload) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+      return false;
+    }
     const count = Math.max(0, Math.floor(Number(payload && payload.unreadAlertsCount) || 0));
     const isSnoozed = Boolean(payload && payload.isSnoozed);
-
-    if (tray && !tray.isDestroyed()) {
-      tray.setToolTip(
-        isSnoozed
-          ? 'GlassShark — Monitoring Snoozed'
-          : count > 0
-            ? `GlassShark — ${count} unread security alert${count === 1 ? '' : 's'}`
-            : 'GlassShark — Network Monitor Active'
-      );
-    }
-
-    if (mainWindow && !mainWindow.isDestroyed() && process.platform === 'win32') {
-      if (isSnoozed || count <= 0) {
-        mainWindow.setOverlayIcon(null, '');
-      } else {
-        const icon = createAlertOverlayIcon(count);
-        mainWindow.setOverlayIcon(icon, `${count} unread security alerts`);
-      }
-    }
+    lastBadgeState = { count, isSnoozed };
+    applyPersistentAlertBadges();
     return true;
   });
 
@@ -1155,6 +1368,7 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    closeAllFloatingFocusWindows();
     if (updateCheckStartupTimer) clearTimeout(updateCheckStartupTimer);
     if (updateCheckIntervalTimer) clearInterval(updateCheckIntervalTimer);
     speedTest.cancelSpeedTest();

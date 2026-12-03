@@ -293,10 +293,27 @@ export default function App() {
   const activeFocusTab =
     FOCUS_TABS.find((t) => t.id === activeTab) ?? FOCUS_TABS[0];
 
+  const detachedFocusWidget = (() => {
+    if (typeof window === 'undefined') return null;
+    const raw = new URLSearchParams(window.location.search).get('focusWidget');
+    if (
+      raw === 'graph' ||
+      raw === 'map' ||
+      raw === 'devices' ||
+      raw === 'speed' ||
+      raw === 'usage' ||
+      raw === 'hardware'
+    ) {
+      return raw as DashboardWidgetId;
+    }
+    return null;
+  })();
+
   const [activeDashboardId, setActiveDashboardId] = useState<string>('default');
 
   // Sync Expanded / per-tab Focus / per-dashboard view mode with native Electron window size & placement memory
   useEffect(() => {
+    if (detachedFocusWidget) return;
     const api = window.glasssharkDesktop;
     if (!api || typeof api.windowSetViewMode !== 'function') return;
     const subKey =
@@ -306,10 +323,11 @@ export default function App() {
           ? activeDashboardId
           : undefined;
     api.windowSetViewMode(viewDensity, subKey).catch(() => {});
-  }, [viewDensity, activeFocusTab.key, activeDashboardId]);
+  }, [detachedFocusWidget, viewDensity, activeFocusTab.key, activeDashboardId]);
 
   // Handle Windows 11 system tray menu commands
   useEffect(() => {
+    if (detachedFocusWidget) return;
     const api = window.glasssharkDesktop;
     if (!api) return;
     return api.onTrayAction((action) => {
@@ -317,6 +335,21 @@ export default function App() {
         setIsMinimized(false);
         setActiveTab('graph');
         setViewDensity('focus');
+      } else if (action.startsWith('expand:')) {
+        const target = action.slice('expand:'.length);
+        const mappedTab: ActiveTab =
+          target === 'devices'
+            ? 'scanner'
+            : target === 'map' ||
+                target === 'speed' ||
+                target === 'usage' ||
+                target === 'hardware' ||
+                target === 'alerts'
+              ? (target as ActiveTab)
+              : 'graph';
+        setIsMinimized(false);
+        setActiveTab(mappedTab);
+        setViewDensity('expanded');
       } else if (action === 'show') {
         setIsMinimized(false);
       } else if (action === 'toggle-pause') {
@@ -326,7 +359,7 @@ export default function App() {
         setUpdateModalOpen(true);
       }
     });
-  }, [monitor.setIsPaused, setViewDensity]);
+  }, [detachedFocusWidget, monitor.setIsPaused, setViewDensity]);
 
   // Close settings menu on outside click
   useEffect(() => {
@@ -598,6 +631,54 @@ export default function App() {
     );
   };
 
+  // DETACHED FLOATING FOCUS WIDGET WINDOW (opened via Focus -> "All")
+  if (detachedFocusWidget) {
+    const meta = FOCUS_TABS.find((t) => t.key === detachedFocusWidget) ?? FOCUS_TABS[0];
+    const MetaIcon = meta.icon;
+    return (
+      <ResizableDesktopWindow
+        storageKey={`glassshark_win_focus_${detachedFocusWidget}_v1`}
+        defaultSize={{ width: 640, height: 480 }}
+        minWidth={420}
+        minHeight={260}
+        isFullscreen={false}
+        isMinimized={false}
+        modeLabel={`Focus · ${meta.label}`}
+        currentInBps={monitor.currentInBps}
+        currentOutBps={monitor.currentOutBps}
+        unreadAlertsCount={monitor.unreadAlertsCount}
+        activeThreatCount={monitor.activeThreatCount}
+        tokens={tokens}
+        onRestore={() => {}}
+      >
+        <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
+          <div
+            className={`flex items-center justify-between gap-2 border-b ${tokens.border} ${tokens.headerBg} px-3 py-1.5 shrink-0`}
+          >
+            <div className="flex items-center gap-1.5 text-xs font-semibold">
+              <MetaIcon className="h-3.5 w-3.5 text-sky-500" />
+              <span>{meta.label}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                window.glasssharkDesktop?.focusExpandTab?.(detachedFocusWidget).catch(() => {});
+              }}
+              className={`inline-flex items-center gap-1 rounded-md border ${tokens.border} px-2 py-0.5 text-[11px] font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400 transition-colors`}
+              title={`Expand full GlassShark app on ${meta.label}`}
+            >
+              <Expand className="h-3 w-3" />
+              Expand
+            </button>
+          </div>
+          <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
+            {renderFocusWidgetById(detachedFocusWidget)}
+          </div>
+        </div>
+      </ResizableDesktopWindow>
+    );
+  }
+
   // DASHBOARD MODE: All 6 Focus widgets (sans individual nav bars) + detached resizable Dashboard bar with magnetic snapping
   if (viewDensity === 'dashboard') {
     return (
@@ -731,6 +812,21 @@ export default function App() {
               className={`flex flex-wrap items-center justify-between gap-2 border-b ${tokens.border} ${tokens.headerBg} px-3 py-1.5 shrink-0`}
             >
               <div className={`inline-flex items-center rounded-md p-0.5 ${tokens.segmentedBg} overflow-x-auto`}>
+                {window.glasssharkDesktop?.isDesktop && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.glasssharkDesktop
+                        ?.focusOpenAllWidgets?.(activeFocusTab.key)
+                        .catch(() => {});
+                    }}
+                    className="inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-semibold text-sky-600 hover:bg-sky-500/10 dark:text-sky-400 whitespace-nowrap transition-colors border-r border-slate-200/80 dark:border-white/10 mr-0.5"
+                    title="Open all 6 Focus boxes on your desktop so you can keep and position whichever ones you want"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    All
+                  </button>
+                )}
                 {FOCUS_TABS.map((tab) => {
                   const Icon = tab.icon;
                   const isActive = activeFocusTab.id === tab.id;
