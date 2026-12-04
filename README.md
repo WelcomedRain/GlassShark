@@ -2,7 +2,7 @@
 
 # GlassShark
 
-**Real-time Windows 11 network traffic monitor, per-application bandwidth visualizer, LAN topology mapper, host firewall, and privacy-first AI threat analyst.**
+**Real-time Windows network traffic monitor, per-application bandwidth visualizer, LAN topology mapper, host firewall, and privacy-first AI threat analyst.**
 
 [![Latest Release](https://img.shields.io/github/v/release/WelcomedRain/GlassShark?style=flat-square&color=0ea5e9)](https://github.com/WelcomedRain/GlassShark/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg?style=flat-square)](LICENSE)
