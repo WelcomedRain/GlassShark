@@ -418,10 +418,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   />
                   <span>
                     <span className="font-medium text-slate-900 dark:text-slate-100">
-                      Install verified updates automatically
+                      Prompt to install verified updates automatically
                     </span>
                     <span className="block text-[11px] text-slate-500 dark:text-slate-400">
-                      Downloads, checks SHA-256, updates in place, and silently relaunches GlassShark
+                      Notifies you when a release is ready so you can update &amp; restart now (with SHA-256 check) or delay until later
                     </span>
                   </span>
                 </label>

@@ -1288,39 +1288,28 @@ async function runBackgroundUpdateCheck() {
 
     const latestVersion = res.latestVersion || null;
     const updateAvailable = Boolean(res.updateAvailable && latestVersion);
-    const shouldAutoInstall =
+    const shouldPrompt =
       updateAvailable &&
       cfg.autoInstallUpdates &&
       process.platform === 'win32' &&
       res.asset &&
-      res.asset.kind === 'zip' &&
       attemptedAutoInstallVersion !== latestVersion;
+
+    if (shouldPrompt) {
+      attemptedAutoInstallVersion = latestVersion;
+    }
 
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('glassshark:updater-status', {
         updateAvailable,
         latestVersion,
-        autoInstalling: Boolean(shouldAutoInstall),
+        currentVersion: res.currentVersion || app.getVersion(),
+        releaseNotes: typeof res.releaseNotes === 'string' ? res.releaseNotes : '',
+        publishedAt: res.publishedAt || null,
+        asset: res.asset || null,
+        shouldPrompt: Boolean(shouldPrompt),
+        autoInstalling: false,
       });
-    }
-
-    if (shouldAutoInstall) {
-      attemptedAutoInstallVersion = latestVersion;
-      try {
-        await triggerUpdateInstallAndExit({
-          downloadUrl: res.asset.downloadUrl,
-          assetName: res.asset.name,
-          expectedSha256: res.asset.expectedSha256,
-        });
-      } catch {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('glassshark:updater-status', {
-            updateAvailable: true,
-            latestVersion,
-            autoInstalling: false,
-          });
-        }
-      }
     }
   } catch {
     // Silent background check failure

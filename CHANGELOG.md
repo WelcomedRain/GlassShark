@@ -7,6 +7,11 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.26] - 2026-12-03
+
+- Automatic updates now show a clear confirmation prompt with release notes and a live download/verify progress bar instead of silently closing and restarting GlassShark.
+- Added **Update & Restart Now** and **Delay (Later)** options so updates never interrupt you mid-session.
+
 ## [1.0.25] - 2026-12-03
 
 - Roughly 80% less CPU used by the Dashboard.

@@ -48,6 +48,8 @@ import { ScannerView } from './components/ScannerView';
 import { SpeedTestView } from './components/SpeedTestView';
 import { ThreatInterventionPopup } from './components/ThreatInterventionPopup';
 import { UpdateModal } from './components/UpdateModal';
+import { UpdatePromptModal } from './components/UpdatePromptModal';
+import type { UpdateStatusEvent } from './types/desktop';
 import { UsageView } from './components/UsageView';
 import { WorldMapView } from './components/WorldMapView';
 import { useHardwareMonitor } from './engine/useHardwareMonitor';
@@ -164,6 +166,7 @@ export default function App() {
   }, []);
   const [updateBadgeVersion, setUpdateBadgeVersion] = useState<string | null>(null);
   const [autoInstallingVersion, setAutoInstallingVersion] = useState<string | null>(null);
+  const [pendingUpdatePrompt, setPendingUpdatePrompt] = useState<UpdateStatusEvent | null>(null);
   const [updaterCheckInterval, setUpdaterCheckInterval] = useState<number>(120);
   const [updaterAutoInstall, setUpdaterAutoInstall] = useState<boolean>(false);
   const [updaterRepoConfigured, setUpdaterRepoConfigured] = useState<boolean>(false);
@@ -228,9 +231,13 @@ export default function App() {
       if (status.updateAvailable && status.latestVersion) {
         setUpdateBadgeVersion(status.latestVersion);
         setAutoInstallingVersion(status.autoInstalling ? status.latestVersion : null);
+        if (status.shouldPrompt && status.asset) {
+          setPendingUpdatePrompt(status);
+        }
       } else {
         setUpdateBadgeVersion(null);
         setAutoInstallingVersion(null);
+        setPendingUpdatePrompt(null);
       }
     });
 
@@ -2151,6 +2158,13 @@ export default function App() {
             setUpdaterRepoConfigured(Boolean(cfg.repo));
           }
         }}
+      />
+
+      <UpdatePromptModal
+        prompt={pendingUpdatePrompt}
+        onDelay={() => setPendingUpdatePrompt(null)}
+        onInstallStarted={(version) => setAutoInstallingVersion(version)}
+        onInstallFailed={() => setAutoInstallingVersion(null)}
       />
 
       <EeroConnectModal

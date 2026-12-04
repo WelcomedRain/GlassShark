@@ -154,6 +154,11 @@ export interface UpdaterConfig {
 export interface UpdateStatusEvent {
   updateAvailable: boolean;
   latestVersion: string | null;
+  currentVersion?: string;
+  releaseNotes?: string;
+  publishedAt?: string | null;
+  asset?: UpdateReleaseAsset | null;
+  shouldPrompt?: boolean;
   autoInstalling?: boolean;
 }
 
