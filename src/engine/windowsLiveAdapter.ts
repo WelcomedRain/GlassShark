@@ -482,6 +482,9 @@ export function mergeWindowsNetworkSnapshot(
         const isVpnEndpoint =
           !isPriv && Boolean(geo?.isVpn || prevHost?.isVpn || VPN_PORTS.has(c.remotePort));
 
+        const hostDtSec = prevHost?.lastActive
+          ? Math.min(10, Math.max(0.25, (now - prevHost.lastActive) / 1000))
+          : 1.2;
         hostMap.set(hostKey, {
           id: prevHost?.id || `wh-${hashString(`${key}-${hostKey}`).toString(36)}`,
           ip: c.remoteAddress,
@@ -497,7 +500,9 @@ export function mergeWindowsNetworkSnapshot(
           protocol,
           inBps: prevHost?.blocked ? 0 : hIn,
           outBps: prevHost?.blocked ? 0 : hOut,
-          totalBytes: (prevHost?.totalBytes || 0) + (prevHost?.blocked ? 0 : (hIn + hOut) * 2),
+          totalBytes:
+            (prevHost?.totalBytes || 0) +
+            (prevHost?.blocked ? 0 : Math.round((hIn + hOut) * hostDtSec)),
           suspicious: isSuspiciousPort,
           blocked: prevHost?.blocked || false,
           lastActive: now,
@@ -554,8 +559,18 @@ export function mergeWindowsNetworkSnapshot(
       riskReason,
       inBps: appInBps,
       outBps: appOutBps,
-      totalInBytes: (prev?.totalInBytes || 0) + appInBps * 2,
-      totalOutBytes: (prev?.totalOutBytes || 0) + appOutBps * 2,
+      totalInBytes:
+        (prev?.totalInBytes || 0) +
+        Math.round(
+          appInBps *
+            (prev?.lastSeen ? Math.min(10, Math.max(0.25, (now - prev.lastSeen) / 1000)) : 1.2)
+        ),
+      totalOutBytes:
+        (prev?.totalOutBytes || 0) +
+        Math.round(
+          appOutBps *
+            (prev?.lastSeen ? Math.min(10, Math.max(0.25, (now - prev.lastSeen) / 1000)) : 1.2)
+        ),
       baselineInBps: Math.max(1024, appInBps),
       baselineOutBps: Math.max(512, appOutBps),
       activeConnections: firewallState === 'blocked' ? 0 : conns.length,

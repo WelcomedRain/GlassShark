@@ -151,6 +151,39 @@ export interface UpdaterConfig {
   lastUpdateLog?: string;
 }
 
+export interface HistoryBucket {
+  t: number;
+  in: number;
+  out: number;
+  obs: number;
+}
+
+export interface HistoryAppRow {
+  k: string;
+  n: string;
+  in: number;
+  out: number;
+}
+
+export interface HistoryQueryResult {
+  buckets: HistoryBucket[];
+  apps: HistoryAppRow[];
+  totals: { in: number; out: number };
+  coverage: {
+    observedSec: number;
+    spanSec: number;
+    firstSampleAt: number | null;
+  };
+  estimated: boolean;
+}
+
+export interface HistoryStatsResult {
+  firstSampleAt: number | null;
+  months: string[];
+  bytesOnDisk: number;
+  retentionMonths: number;
+}
+
 export interface UpdateStatusEvent {
   updateAvailable: boolean;
   latestVersion: string | null;
@@ -372,6 +405,23 @@ export interface GlassSharkDesktopApi {
   geoIpGetEnabled: () => Promise<boolean>;
   geoIpSetEnabled: (enabled: boolean) => Promise<boolean>;
   updateTrayBadge: (unreadAlertsCount: number, isSnoozed: boolean) => Promise<boolean>;
+  historyQuery?: (opts: {
+    fromMs?: number;
+    toMs?: number;
+    bucket?: 'hour' | 'day';
+    tzOffsetMin?: number;
+    appKey?: string | null;
+  }) => Promise<HistoryQueryResult>;
+  historyStats?: () => Promise<HistoryStatsResult>;
+  historyClear?: (opts?: { beforeMs?: number }) => Promise<{ ok: boolean }>;
+  historySetRetention?: (retentionMonths: number) => Promise<{ ok: boolean; retentionMonths?: number }>;
+  notifyAlert?: (payload: {
+    title: string;
+    body: string;
+    dedupeKey?: string;
+    onlyWhenBackground?: boolean;
+    silent?: boolean;
+  }) => Promise<{ shown: boolean; reason?: string }>;
   getUpdaterConfig: () => Promise<UpdaterConfig>;
   saveUpdaterConfig: (
     patch: Partial<

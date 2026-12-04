@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
   Download,
+  Info,
   LayoutGrid,
   List,
   Lock,
@@ -11,8 +12,10 @@ import {
   PieChart,
   Search,
   ShieldAlert,
+  Trash2,
 } from 'lucide-react';
 import { usePersistentState } from '../hooks/usePersistentState';
+import type { HistoryQueryResult, HistoryStatsResult } from '../types/desktop';
 import { NetworkApp, RemoteHost } from '../types/network';
 import { downloadCsv, formatBytes } from '../utils/format';
 
@@ -39,11 +42,30 @@ const VALID_DIMENSIONS: UsageDimension[] = [
 
 const VALID_VIEW_MODES: UsageViewMode[] = ['list', 'pie', 'split'];
 
-const PERIOD_MULTIPLIER: Record<UsagePeriod, number> = {
-  today: 1,
-  '7d': 5.8,
-  '30d': 22.4,
-};
+function formatObservedDuration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s`;
+  const totalMin = Math.floor(s / 60);
+  const days = Math.floor(totalMin / 1440);
+  const hours = Math.floor((totalMin % 1440) / 60);
+  const mins = totalMin % 60;
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  return `${mins}m`;
+}
+
+function getPeriodWindowMs(period: UsagePeriod): { fromMs: number; toMs: number; bucket: 'hour' | 'day'; label: string } {
+  const now = new Date();
+  const startOfLocalDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const toMs = now.getTime();
+  if (period === 'today') {
+    return { fromMs: startOfLocalDay, toMs, bucket: 'hour', label: 'Today (local)' };
+  }
+  if (period === '7d') {
+    return { fromMs: startOfLocalDay - 6 * 86400000, toMs, bucket: 'day', label: 'Last 7 Days' };
+  }
+  return { fromMs: startOfLocalDay - 29 * 86400000, toMs, bucket: 'day', label: 'Last 30 Days' };
+}
 
 const SLICE_PALETTE = [
   '#0EA5E9', // sky
@@ -365,10 +387,112 @@ export const UsageView: React.FC<UsageViewProps> = ({
     ? rawDimension
     : 'apps';
   const viewMode: UsageViewMode = VALID_VIEW_MODES.includes(rawViewMode) ? rawViewMode : 'list';
-  const multiplier = PERIOD_MULTIPLIER[period] ?? 1;
+
+  const desktopHistoryApi =
+    typeof window !== 'undefined' &&
+    window.glasssharkDesktop?.isDesktop &&
+    typeof window.glasssharkDesktop.historyQuery === 'function'
+      ? window.glasssharkDesktop
+      : null;
+
+  const [historyData, setHistoryData] = useState<HistoryQueryResult | null>(null);
+  const [historyStats, setHistoryStats] = useState<HistoryStatsResult | null>(null);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+
+  const fetchHistory = useCallback(async () => {
+    if (!desktopHistoryApi?.historyQuery) return;
+    const win = getPeriodWindowMs(period);
+    try {
+      const [res, stats] = await Promise.all([
+        desktopHistoryApi.historyQuery({
+          fromMs: win.fromMs,
+          toMs: win.toMs,
+          bucket: win.bucket,
+          tzOffsetMin: new Date().getTimezoneOffset(),
+        }),
+        desktopHistoryApi.historyStats ? desktopHistoryApi.historyStats() : Promise.resolve(null),
+      ]);
+      setHistoryData(res);
+      if (stats) setHistoryStats(stats);
+    } catch {
+      // ignore transient IPC error
+    }
+  }, [desktopHistoryApi, period]);
+
+  useEffect(() => {
+    if (!desktopHistoryApi) return;
+    let cancelled = false;
+    const run = async () => {
+      if (cancelled) return;
+      await fetchHistory();
+    };
+    run();
+    const timer = window.setInterval(run, 15000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [desktopHistoryApi, fetchHistory]);
+
+  const handleClearHistory = async () => {
+    if (!desktopHistoryApi?.historyClear) return;
+    await desktopHistoryApi.historyClear({});
+    setConfirmClearHistory(false);
+    await fetchHistory();
+  };
 
   const rows = useMemo<UsageRow[]>(() => {
     if (dimension === 'apps') {
+      // On Windows desktop with persisted history, drive the Apps breakdown from real stored history
+      // merged with live metadata (protocols, sockets, publisher, risk) for currently active apps.
+      if (desktopHistoryApi && historyData && historyData.apps.length > 0) {
+        const liveByRuleId = new Map<string, NetworkApp>();
+        apps.forEach((a) => {
+          const ruleKey = a.id.startsWith('win-') ? a.id.slice(4) : a.id;
+          liveByRuleId.set(ruleKey, a);
+        });
+
+        return historyData.apps
+          .map((hApp, idx) => {
+            const live = liveByRuleId.get(hApp.k);
+            const protos = live ? Array.from(new Set(live.hosts.map((h) => h.protocol))) : [];
+            const ports = live ? new Set(live.hosts.map((h) => h.port)) : new Set<number>();
+            let enc: 'encrypted' | 'unencrypted' | 'mixed' = 'encrypted';
+            if (live) {
+              live.hosts.forEach((h, i) => {
+                const hEnc = classifyHostEncryption(h);
+                enc = i === 0 ? hEnc : mergeEncryption(enc, hEnc);
+              });
+            }
+            const isUnattributed = hApp.k === '__unattributed';
+            return {
+              id: live?.id || `hist-${hApp.k}`,
+              label: live?.name || hApp.n,
+              sublabel: live
+                ? `${live.binaryName} · ${live.category} · ${live.publisher}`
+                : isUnattributed
+                  ? 'Traffic while PC slept or GlassShark was closed'
+                  : 'Persisted history · Not currently active',
+              connectionSummary: protos.length > 0 ? protos.join(', ') : isUnattributed ? 'System' : 'Inactive',
+              portsSummary: ports.size > 0 ? summarizePorts(ports) : '—',
+              encryption: live && live.hosts.length > 0 ? enc : 'encrypted',
+              connectionsCount: live?.activeConnections || 0,
+              inBytes: Math.round(hApp.in),
+              outBytes: Math.round(hApp.out),
+              totalBytes: Math.round(hApp.in + hApp.out),
+              appId: live?.id,
+              suspicious: live?.riskLevel === 'suspicious',
+              color:
+                live?.riskLevel === 'suspicious'
+                  ? '#EF4444'
+                  : isUnattributed
+                    ? '#64748B'
+                    : live?.color || SLICE_PALETTE[idx % SLICE_PALETTE.length],
+            };
+          })
+          .sort((a, b) => b.totalBytes - a.totalBytes);
+      }
+
       return apps
         .map((a, idx) => {
           const protos = Array.from(new Set(a.hosts.map((h) => h.protocol)));
@@ -386,9 +510,9 @@ export const UsageView: React.FC<UsageViewProps> = ({
             portsSummary: summarizePorts(ports),
             encryption: a.hosts.length > 0 ? enc : 'encrypted',
             connectionsCount: a.activeConnections,
-            inBytes: Math.round(a.totalInBytes * multiplier),
-            outBytes: Math.round(a.totalOutBytes * multiplier),
-            totalBytes: Math.round((a.totalInBytes + a.totalOutBytes) * multiplier),
+            inBytes: Math.round(a.totalInBytes),
+            outBytes: Math.round(a.totalOutBytes),
+            totalBytes: Math.round(a.totalInBytes + a.totalOutBytes),
             appId: a.id,
             suspicious: a.riskLevel === 'suspicious',
             color:
@@ -415,7 +539,7 @@ export const UsageView: React.FC<UsageViewProps> = ({
       apps.forEach((app) => {
         app.hosts.forEach((h) => {
           const cls = classifyConnectionType(h);
-          const total = Math.round(h.totalBytes * multiplier);
+          const total = Math.round(h.totalBytes);
           const inRatio = h.protocol === 'TCP' ? 0.35 : h.protocol === 'WebRTC' ? 0.56 : 0.74;
           const inB = Math.round(total * inRatio);
           const outB = total - inB;
@@ -485,7 +609,7 @@ export const UsageView: React.FC<UsageViewProps> = ({
 
       apps.forEach((app) => {
         app.hosts.forEach((h) => {
-          const total = Math.round(h.totalBytes * multiplier);
+          const total = Math.round(h.totalBytes);
           const inB = Math.round(total * (h.protocol === 'TCP' ? 0.35 : 0.76));
           const outB = total - inB;
           const hEnc = classifyHostEncryption(h);
@@ -546,7 +670,7 @@ export const UsageView: React.FC<UsageViewProps> = ({
       apps.forEach((app) => {
         app.hosts.forEach((h) => {
           const prev = map.get(h.ip);
-          const total = Math.round(h.totalBytes * multiplier);
+          const total = Math.round(h.totalBytes);
           const inB = Math.round(total * 0.72);
           const outB = total - inB;
           const hEnc = classifyHostEncryption(h);
@@ -596,8 +720,8 @@ export const UsageView: React.FC<UsageViewProps> = ({
       let catIdx = 0;
 
       apps.forEach((app) => {
-        const inB = Math.round(app.totalInBytes * multiplier);
-        const outB = Math.round(app.totalOutBytes * multiplier);
+        const inB = Math.round(app.totalInBytes);
+        const outB = Math.round(app.totalOutBytes);
         const total = inB + outB;
         const existing = map.get(app.category);
         if (existing) {
@@ -673,7 +797,7 @@ export const UsageView: React.FC<UsageViewProps> = ({
     let cIdx = 0;
     apps.forEach((app) => {
       app.hosts.forEach((h) => {
-        const total = Math.round(h.totalBytes * multiplier);
+        const total = Math.round(h.totalBytes);
         const inB = Math.round(total * 0.72);
         const outB = total - inB;
         const hEnc = classifyHostEncryption(h);
@@ -732,12 +856,23 @@ export const UsageView: React.FC<UsageViewProps> = ({
         portsSummary: summarizePorts(ports),
       }))
       .sort((a, b) => b.totalBytes - a.totalBytes);
-  }, [apps, dimension, multiplier]);
+  }, [apps, dimension, desktopHistoryApi, historyData]);
 
-  const grandIn = rows.reduce((s, r) => s + r.inBytes, 0);
-  const grandOut = rows.reduce((s, r) => s + r.outBytes, 0);
+  const useMeasuredTotals = Boolean(desktopHistoryApi && historyData);
+  const grandIn = useMeasuredTotals
+    ? historyData!.totals.in
+    : rows.reduce((s, r) => s + r.inBytes, 0);
+  const grandOut = useMeasuredTotals
+    ? historyData!.totals.out
+    : rows.reduce((s, r) => s + r.outBytes, 0);
   const grandTotal = Math.max(1, grandIn + grandOut);
   const totalSockets = rows.reduce((s, r) => s + r.connectionsCount, 0);
+
+  const periodMeta = getPeriodWindowMs(period);
+  const coverageRatio = historyData?.coverage
+    ? historyData.coverage.observedSec / Math.max(1, historyData.coverage.spanSec)
+    : 1;
+  const isPartialCoverage = Boolean(useMeasuredTotals && coverageRatio < 0.9);
 
   // Filtered & sorted rows for Raw List / Split Table
   const tableRows = useMemo(() => {
@@ -835,6 +970,9 @@ export const UsageView: React.FC<UsageViewProps> = ({
   };
 
   const handleExport = () => {
+    const obsNote = historyData?.coverage
+      ? `${formatObservedDuration(historyData.coverage.observedSec)} observed of ${periodMeta.label}`
+      : `Live session (${periodMeta.label})`;
     downloadCsv(
       `glassshark-usage-${dimension}-${period}.csv`,
       [
@@ -848,19 +986,43 @@ export const UsageView: React.FC<UsageViewProps> = ({
         'Outbound Bytes',
         'Total Bytes',
         'Share %',
+        'Basis',
+        'Coverage',
       ],
-      rows.map((r) => [
-        r.label,
-        r.sublabel,
-        r.connectionSummary,
-        r.portsSummary,
-        r.encryption,
-        r.connectionsCount,
-        r.inBytes,
-        r.outBytes,
-        r.totalBytes,
-        ((r.totalBytes / grandTotal) * 100).toFixed(2),
-      ])
+      [
+        ...(useMeasuredTotals
+          ? [
+              [
+                'MACHINE TOTAL (NIC Counters)',
+                periodMeta.label,
+                'All physical adapters',
+                '—',
+                '—',
+                totalSockets,
+                grandIn,
+                grandOut,
+                grandIn + grandOut,
+                '100.00',
+                'measured',
+                obsNote,
+              ],
+            ]
+          : []),
+        ...rows.map((r) => [
+          r.label,
+          r.sublabel,
+          r.connectionSummary,
+          r.portsSummary,
+          r.encryption,
+          r.connectionsCount,
+          r.inBytes,
+          r.outBytes,
+          r.totalBytes,
+          ((r.totalBytes / grandTotal) * 100).toFixed(2),
+          historyData?.estimated ? 'estimated (apportioned)' : 'session',
+          obsNote,
+        ]),
+      ]
     );
   };
 
@@ -1406,13 +1568,27 @@ export const UsageView: React.FC<UsageViewProps> = ({
             {formatBytes(grandIn + grandOut)}
           </div>
           <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Window:{' '}
-            {period === 'today'
-              ? 'Last 24 Hours'
-              : period === '7d'
-                ? 'Last 7 Days'
-                : 'Last 30 Days'}
+            Window: {periodMeta.label}
+            {useMeasuredTotals && (
+              <span className="ml-1.5 rounded bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+                Measured
+              </span>
+            )}
           </div>
+          {useMeasuredTotals && historyData?.coverage && (
+            <div
+              className={`mt-1 text-[11px] leading-snug ${
+                isPartialCoverage
+                  ? 'font-medium text-amber-700 dark:text-amber-400'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              Based on {formatObservedDuration(historyData.coverage.observedSec)} observed
+              {historyData.coverage.firstSampleAt
+                ? ` · Collecting since ${new Date(historyData.coverage.firstSampleAt).toLocaleDateString()}`
+                : ''}
+            </div>
+          )}
         </div>
         <div>
           <div className="text-xs text-slate-500 dark:text-slate-400">Inbound Volume</div>
@@ -1557,9 +1733,70 @@ export const UsageView: React.FC<UsageViewProps> = ({
               <Download className="h-3.5 w-3.5" />
               Export CSV
             </button>
+
+            {desktopHistoryApi && (
+              confirmClearHistory ? (
+                <div className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px]">
+                  <span className="font-medium text-red-700 dark:text-red-300">Clear stored history?</span>
+                  <button
+                    type="button"
+                    onClick={handleClearHistory}
+                    className="rounded bg-red-600 px-2 py-0.5 font-semibold text-white hover:bg-red-500"
+                  >
+                    Yes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearHistory(false)}
+                    className="rounded px-1.5 py-0.5 text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-white/10"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearHistory(true)}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-600 whitespace-nowrap hover:border-red-400/50 hover:text-red-600 dark:border-slate-700 dark:text-slate-300 dark:hover:text-red-400"
+                  title={
+                    historyStats
+                      ? `Stored history on disk: ${formatBytes(historyStats.bytesOnDisk)} (${historyStats.retentionMonths || '∞'} mo retention)`
+                      : 'Clear stored usage history'
+                  }
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {historyStats && historyStats.bytesOnDisk > 0
+                    ? `Clear (${formatBytes(historyStats.bytesOnDisk)})`
+                    : 'Clear History'}
+                </button>
+              )
+            )}
           </div>
           )}
         </div>
+
+        {/* Honesty disclaimer bound to estimated flag */}
+        {!isFocusMode && (historyData?.estimated || !desktopHistoryApi) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/70 px-4 py-2 text-[11px] text-slate-600 dark:border-slate-800/80 dark:bg-slate-900/40 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1.5">
+              <Info className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+              {desktopHistoryApi ? (
+                <>
+                  Machine totals are <strong>measured</strong> from Windows NIC counters. Per-app
+                  and breakdown figures apportion measured traffic across open connections and are{' '}
+                  <strong>estimates</strong>.
+                  {dimension !== 'apps' && period !== 'today' && (
+                    <span className="ml-1 text-slate-500 dark:text-slate-400">
+                      (Multi-day history is persisted for Machine &amp; Applications; other tabs reflect the current session.)
+                    </span>
+                  )}
+                </>
+              ) : (
+                <>Browser preview mode — showing current session sample data (no multi-day extrapolation).</>
+              )}
+            </span>
+          </div>
+        )}
 
         {/* Display Body */}
         {isFocusMode ? (

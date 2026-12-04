@@ -469,7 +469,12 @@ const ELEVATE_SELF_B64 = encodePsCommand(ELEVATE_SELF_PS);
 
 let prevAdapterSample = null; // { timestamp, rxBytes, txBytes, rxPackets, txPackets }
 let prevProcCpuSample = new Map(); // pid -> { timestamp, cpuSec }
+let historyStoreRef = null;
 const signatureCache = new Map(); // exePath -> { signed: boolean, publisher: string, checkedAt: number }
+
+function setHistoryStore(store) {
+  historyStoreRef = store || null;
+}
 
 const SIGN_CHECK_PS = `
 $ErrorActionPreference = 'SilentlyContinue'
@@ -658,6 +663,20 @@ async function pollNetworkSnapshotInternal() {
       cpuSec: Number(p.cpuSec) || 0,
       ramMB: Number(p.ramMB) || 0,
     });
+  }
+
+  // Record measured NIC counter deltas into persistent main-process history store
+  if (historyStoreRef && typeof historyStoreRef.recordSample === 'function') {
+    try {
+      historyStoreRef.recordSample({
+        timestamp: now,
+        adapters,
+        connections,
+        processes: enrichedProcesses,
+      });
+    } catch {
+      // Never allow history persistence to interrupt live telemetry
+    }
   }
 
   // Enrich public remote IPs with cached HTTPS GeoIP (non-blocking; unknown IPs resolve in background)
@@ -1067,4 +1086,5 @@ module.exports = {
   removeCustomFirewallRule,
   setLockdownMode,
   relaunchAsAdmin,
+  setHistoryStore,
 };

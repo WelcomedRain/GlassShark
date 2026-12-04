@@ -50,6 +50,13 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
       isSnoozed: Boolean(isSnoozed),
     }),
 
+  historyQuery: (opts) => ipcRenderer.invoke('glassshark:history-query', opts || {}),
+  historyStats: () => ipcRenderer.invoke('glassshark:history-stats'),
+  historyClear: (opts) => ipcRenderer.invoke('glassshark:history-clear', opts || {}),
+  historySetRetention: (retentionMonths) =>
+    ipcRenderer.invoke('glassshark:history-set-retention', { retentionMonths }),
+  notifyAlert: (payload) => ipcRenderer.invoke('glassshark:notify-alert', payload || {}),
+
   getUpdaterConfig: () => ipcRenderer.invoke('glassshark:updater-get-config'),
   saveUpdaterConfig: (patch) => ipcRenderer.invoke('glassshark:updater-save-config', patch),
   checkForUpdates: (repo) =>

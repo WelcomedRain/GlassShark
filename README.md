@@ -16,6 +16,8 @@
 
 ![GlassShark Real-Time Traffic Monitor](docs/screenshots/graph.png)
 
+> *Note: Feature screenshots in this README are captured in GlassShark's built-in interactive demo mode with sample hosts, LAN devices, and simulated alerts so no personal network data is exposed.*
+
 ## Why GlassShark?
 
 Modern Windows systems constantly open dozens of background connections—updaters, cloud sync services, browsers, telemetry agents, and smart-home LAN devices. **GlassShark** gives you clean, instant visibility into what your PC and local network are talking to, with one-click Windows Firewall control and zero cloud telemetry.

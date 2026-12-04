@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, safeStorage, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, ipcMain, nativeImage, safeStorage, screen, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const bridge = require('./windowsBridge.cjs');
@@ -8,7 +8,12 @@ const speedTest = require('./speedTest.cjs');
 const { createUpdater } = require('./updater.cjs');
 const { createEeroClient } = require('./eeroClient.cjs');
 const { createAiAnalyst } = require('./aiAnalyst.cjs');
+const { createHistoryStore } = require('./historyStore.cjs');
 const { geoIpResolver } = require('./geoIp.cjs');
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.glassshark.monitor');
+}
 
 const IS_DEV = Boolean(process.env.GLASSSHARK_DEV_URL);
 const DEV_URL = process.env.GLASSSHARK_DEV_URL || 'http://127.0.0.1:3000';
@@ -44,6 +49,8 @@ let shownTrayBalloon = false;
 let updater = null;
 let eeroClient = null;
 let aiAnalyst = null;
+let historyStore = null;
+const toastDedupeMap = new Map(); // key -> timestampMs
 let currentViewMode = 'expanded';
 let currentFocusTab = 'graph';
 let currentDashboardId = 'default';
@@ -974,6 +981,81 @@ function registerIpcHandlers() {
     return true;
   });
 
+  ipcMain.handle('glassshark:history-query', (event, opts) => {
+    if (!isTrustedSender(event) || !historyStore) {
+      return {
+        buckets: [],
+        apps: [],
+        totals: { in: 0, out: 0 },
+        coverage: { observedSec: 0, spanSec: 1, firstSampleAt: null },
+        estimated: true,
+      };
+    }
+    return historyStore.query(opts || {});
+  });
+
+  ipcMain.handle('glassshark:history-stats', (event) => {
+    if (!isTrustedSender(event) || !historyStore) {
+      return { firstSampleAt: null, months: [], bytesOnDisk: 0, retentionMonths: 12 };
+    }
+    return historyStore.getStats();
+  });
+
+  ipcMain.handle('glassshark:history-clear', (event, opts) => {
+    if (!isTrustedSender(event) || !historyStore) return { ok: false };
+    return historyStore.clear(opts || {});
+  });
+
+  ipcMain.handle('glassshark:history-set-retention', (event, payload) => {
+    if (!isTrustedSender(event) || !historyStore) return { ok: false };
+    return historyStore.setRetentionMonths(payload && payload.retentionMonths);
+  });
+
+  ipcMain.handle('glassshark:notify-alert', (event, payload) => {
+    if (!isTrustedSender(event)) return { shown: false };
+    if (!Notification || !Notification.isSupported()) return { shown: false };
+    const title = String((payload && payload.title) || 'GlassShark Security Alert').slice(0, 120);
+    const body = String((payload && payload.body) || '').slice(0, 260);
+    const dedupeKey = String((payload && payload.dedupeKey) || `${title}:${body}`);
+    const onlyWhenBackground = payload && payload.onlyWhenBackground !== undefined
+      ? Boolean(payload.onlyWhenBackground)
+      : true;
+
+    const isFocused = Boolean(
+      mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()
+    );
+    if (onlyWhenBackground && isFocused) {
+      return { shown: false, reason: 'window-focused' };
+    }
+
+    const now = Date.now();
+    const lastSent = toastDedupeMap.get(dedupeKey) || 0;
+    if (now - lastSent < 10000) {
+      return { shown: false, reason: 'throttled' };
+    }
+    toastDedupeMap.set(dedupeKey, now);
+    if (toastDedupeMap.size > 120) {
+      const oldestKey = toastDedupeMap.keys().next().value;
+      if (oldestKey) toastDedupeMap.delete(oldestKey);
+    }
+
+    try {
+      const notif = new Notification({
+        title,
+        body,
+        icon: fs.existsSync(ICON_PNG_PATH) ? ICON_PNG_PATH : undefined,
+        silent: Boolean(payload && payload.silent),
+      });
+      notif.on('click', () => {
+        showMainWindowFromTray('open-alerts');
+      });
+      notif.show();
+      return { shown: true };
+    } catch {
+      return { shown: false };
+    }
+  });
+
   ipcMain.handle('glassshark:win-toggle-fullscreen', (event) => {
     if (!isTrustedSender(event)) return false;
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1346,7 +1428,9 @@ if (!gotLock) {
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
     geoIpResolver.init(app.getPath('userData'));
-  updater = createUpdater({
+    historyStore = createHistoryStore(app.getPath('userData'));
+    bridge.setHistoryStore(historyStore);
+    updater = createUpdater({
       app,
       getCurrentVersion: () => app.getVersion(),
       checkIsAdmin: () => bridge.checkAdminPrivileges(),
@@ -1373,6 +1457,13 @@ if (!gotLock) {
     if (updateCheckStartupTimer) clearTimeout(updateCheckStartupTimer);
     if (updateCheckIntervalTimer) clearInterval(updateCheckIntervalTimer);
     speedTest.cancelSpeedTest();
+    if (historyStore) {
+      try {
+        historyStore.flush({ finalizeOpenBucket: true });
+      } catch {
+        // ignore
+      }
+    }
     saveWindowBounds(mainWindow);
     writeModeBoundsStore(true);
   });

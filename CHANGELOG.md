@@ -7,6 +7,13 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.27] - 2026-12-04
+
+- Real persistent usage history across reboots stored locally as append-only hourly JSONL archives (`%APPDATA%\GlassShark\history`) with per-adapter NIC counter deltas, VPN double-count protection, sleep-gap accounting, and 12-month default retention.
+- Removed synthetic `7 Days` / `30 Days` usage multipliers and fixed the live session byte-integration interval. Usage totals now show **Measured** machine NIC counters alongside explicit observed coverage, per-app estimate disclosure, disk size / **Clear History**, and annotated CSV exports.
+- Added native Windows 11 Toast notifications for new critical and warning alerts while GlassShark is minimized or unfocused (click a toast to jump straight to Alerts).
+- Added a confirmation dialog before activating **Pause Internet** (since the IPv4 + IPv6 Windows Firewall lockdown persists after closing GlassShark); **Resume Internet** remains one-click.
+
 ## [1.0.26] - 2026-12-03
 
 - Automatic updates now show a clear confirmation prompt with release notes and a live download/verify progress bar instead of silently closing and restarting GlassShark.
