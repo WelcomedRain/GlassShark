@@ -2159,11 +2159,7 @@ export default function App() {
                 Firewall Posture
               </div>
               <div className="mt-0.5">
-                {monitor.firewallMode === 'block-all'
-                  ? 'Internet Paused'
-                  : monitor.firewallMode === 'ask-to-connect'
-                    ? 'Ask to Connect'
-                    : 'Click to Block'}
+                {monitor.firewallMode === 'block-all' ? 'Internet Paused' : 'Click to Block'}
               </div>
             </div>
           </aside>

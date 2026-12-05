@@ -659,9 +659,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
                   .join(', ') + (flaggedApps.length > 2 ? ` +${flaggedApps.length - 2}` : '')
               : firewallMode === 'block-all'
                 ? 'Internet paused · Traffic on hold'
-                : firewallMode === 'ask-to-connect'
-                  ? 'Mode: Ask to Connect'
-                  : 'Mode: Click to Block'}
+                : 'Mode: Click to Block'}
           </div>
         )}
       </div>

@@ -365,35 +365,6 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
                 </div>
               </div>
 
-              <div className="inline-flex items-center rounded-md bg-slate-200/70 p-0.5 dark:bg-slate-950/70">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateThreatPolicy({ behaviorAnomalyAction: 'alert-only' })
-                  }
-                  className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-                    threatPolicy.behaviorAnomalyAction === 'alert-only'
-                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
-                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                  }`}
-                >
-                  Alert Only (Recommended)
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateThreatPolicy({ behaviorAnomalyAction: 'ask-to-connect' })
-                  }
-                  className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-                    threatPolicy.behaviorAnomalyAction === 'ask-to-connect'
-                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
-                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                  }`}
-                >
-                  Hold &amp; Ask to Connect
-                </button>
-              </div>
-
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
                 <span className="font-medium text-slate-700 dark:text-slate-300">Covered triggers:</span>{' '}
                 First network activity · Unusual upload spikes · Unverified updaters · DNS &amp; LAN changes
@@ -402,9 +373,7 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
 
             <div className="flex items-center justify-between gap-3 border-t border-slate-200/80 pt-3 dark:border-slate-800/80">
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                {threatPolicy.behaviorAnomalyAction === 'alert-only'
-                  ? 'Active: Alerts with a one-click Block Process option without breaking apps.'
-                  : 'Active: Holds new anomalies in Pending Approvals until you allow or block.'}
+                Active: Alerts with a one-click Block Process option without breaking apps.
               </span>
               <button
                 type="button"
@@ -418,57 +387,6 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
           </div>
         </div>
       </section>
-
-      {/* Pending Ask-to-Connect Queue */}
-      {pendingApps.length > 0 && (
-        <section className="rounded-lg border border-amber-300 bg-amber-50/60 p-4 dark:border-amber-800/70 dark:bg-amber-950/25">
-          <div className="flex items-center gap-2 text-sm font-semibold text-amber-800 dark:text-amber-300">
-            <AlertTriangle className="h-4 w-4" />
-            Pending Connection Approvals ({pendingApps.length})
-          </div>
-          <div className="mt-3 divide-y divide-amber-200/70 dark:divide-amber-900/50">
-            {pendingApps.map((app) => (
-              <div key={app.id} className="py-3 space-y-3 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="font-semibold text-slate-900 dark:text-slate-100">
-                      {app.name}{' '}
-                      <span className="font-mono font-normal text-slate-600 dark:text-slate-400">
-                        ({app.binaryName})
-                      </span>
-                    </div>
-                    <div className="mt-0.5 text-slate-600 dark:text-slate-400">
-                      Target: {app.hosts[0]?.ip}:{app.hosts[0]?.port} · {app.hosts[0]?.country} ·{' '}
-                      {app.path}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onSetAppState(app.id, 'allowed')}
-                      className="rounded-md border border-emerald-600/40 bg-white px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50 dark:bg-slate-900 dark:text-emerald-400"
-                    >
-                      Allow Once
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onSetAppState(app.id, 'blocked')}
-                      className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500"
-                    >
-                      Block Process
-                    </button>
-                  </div>
-                </div>
-                {app.riskLevel !== 'safe' ? (
-                  <ThreatExplanationPanel explanation={explainAppThreat(app)} compact />
-                ) : (
-                  <AppImpactPanel impact={explainAppImpact(app)} compact />
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
 
       {/* Application Firewall Rules Table */}
       <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]">

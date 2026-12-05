@@ -159,8 +159,7 @@ function loadThreatPolicy(): ThreatProtectionPolicy {
           typeof parsed.autoBlockHighConfidence === 'boolean'
             ? parsed.autoBlockHighConfidence
             : DEFAULT_THREAT_POLICY.autoBlockHighConfidence,
-        behaviorAnomalyAction:
-          parsed.behaviorAnomalyAction === 'ask-to-connect' ? 'ask-to-connect' : 'alert-only',
+        behaviorAnomalyAction: 'alert-only',
         showThreatPopups:
           typeof parsed.showThreatPopups === 'boolean'
             ? parsed.showThreatPopups
@@ -722,7 +721,7 @@ export function useNetworkMonitor() {
   });
 
   const [firewallMode, setFirewallModeState] = useState<FirewallMode>(
-    persisted.current?.firewallMode ?? 'click-to-block'
+    persisted.current?.firewallMode === 'block-all' ? 'block-all' : 'click-to-block'
   );
   const [isPaused, setIsPausedState] = useState(false);
   const [pausedAt, setPausedAt] = useState<number | null>(null);

@@ -7,6 +7,11 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.34] - 2026-12-05
+
+- Finished removing leftover **Ask to Connect** UI surfaces: removed the unused **Hold & Ask to Connect** toggle under Tier 2 Behavioral Anomalies, the dead **Pending Ask-to-Connect Queue**, and stale `"Mode: Ask to Connect"` status labels.
+- Automatically migrates any persisted `ask-to-connect` firewall mode from `v1.0.31` or earlier to `Click to Block` on launch.
+
 ## [1.0.33] - 2026-12-05
 
 - Moved the seen-apps store from `localStorage` (600-entry FIFO cap) to a main-process `%APPDATA%\GlassShark\seen-apps.json` store with `lastSeenMs` timestamps, multi-window merge semantics, a 10,000-entry LRU cap, 180-day TTL pruning, split flush debouncing (2 s on new keys / 60 s on refreshes), and automatic one-time migration so daily apps and Visual Studio helpers stop re-alerting.
