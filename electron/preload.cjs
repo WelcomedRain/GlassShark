@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
   historySetRetention: (retentionMonths) =>
     ipcRenderer.invoke('glassshark:history-set-retention', { retentionMonths }),
   notifyAlert: (payload) => ipcRenderer.invoke('glassshark:notify-alert', payload || {}),
+  hashFile: (filePath) => ipcRenderer.invoke('glassshark:hash-file', { filePath }),
 
   getUpdaterConfig: () => ipcRenderer.invoke('glassshark:updater-get-config'),
   saveUpdaterConfig: (patch) => ipcRenderer.invoke('glassshark:updater-save-config', patch),

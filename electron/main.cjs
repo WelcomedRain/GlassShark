@@ -1,6 +1,7 @@
 'use strict';
 
 const { app, BrowserWindow, Menu, Notification, Tray, ipcMain, nativeImage, safeStorage, screen, shell } = require('electron');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const bridge = require('./windowsBridge.cjs');
@@ -51,6 +52,7 @@ let eeroClient = null;
 let aiAnalyst = null;
 let historyStore = null;
 const toastDedupeMap = new Map(); // key -> timestampMs
+const fileSha256Cache = new Map(); // "lowerPath|mtimeMs|size" -> hex sha256
 let currentViewMode = 'expanded';
 let currentFocusTab = 'graph';
 let currentDashboardId = 'default';
@@ -1009,6 +1011,42 @@ function registerIpcHandlers() {
   ipcMain.handle('glassshark:history-set-retention', (event, payload) => {
     if (!isTrustedSender(event) || !historyStore) return { ok: false };
     return historyStore.setRetentionMonths(payload && payload.retentionMonths);
+  });
+
+  ipcMain.handle('glassshark:hash-file', async (event, payload) => {
+    if (!isTrustedSender(event)) return { ok: false, reason: 'untrusted' };
+    const rawPath = payload && typeof payload.filePath === 'string' ? payload.filePath.trim() : '';
+    if (
+      !rawPath ||
+      !rawPath.includes('\\') ||
+      rawPath.toLowerCase().includes('(protected system process)')
+    ) {
+      return { ok: false, reason: 'unavailable' };
+    }
+    try {
+      const st = await fs.promises.stat(rawPath);
+      if (!st.isFile()) return { ok: false, reason: 'not-a-file' };
+      if (st.size > 512 * 1024 * 1024) return { ok: false, reason: 'too-large' };
+      const cacheKey = `${rawPath.toLowerCase()}|${Math.round(st.mtimeMs)}|${st.size}`;
+      const cached = fileSha256Cache.get(cacheKey);
+      if (cached) return { ok: true, sha256: cached };
+
+      const sha256 = await new Promise((resolve, reject) => {
+        const hash = crypto.createHash('sha256');
+        const stream = fs.createReadStream(rawPath);
+        stream.on('data', (chunk) => hash.update(chunk));
+        stream.on('end', () => resolve(hash.digest('hex')));
+        stream.on('error', reject);
+      });
+      if (fileSha256Cache.size > 400) {
+        const oldest = fileSha256Cache.keys().next().value;
+        if (oldest) fileSha256Cache.delete(oldest);
+      }
+      fileSha256Cache.set(cacheKey, sha256);
+      return { ok: true, sha256 };
+    } catch {
+      return { ok: false, reason: 'unreadable' };
+    }
   });
 
   ipcMain.handle('glassshark:notify-alert', (event, payload) => {

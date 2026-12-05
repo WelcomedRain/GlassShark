@@ -551,7 +551,7 @@ export function mergeWindowsNetworkSnapshot(
             : 'Unknown Publisher'),
       signed: effectiveSigned,
       userTrusted: isUserTrusted,
-      sha256: prev?.sha256 || `win-pid-${proc.pid}`,
+      sha256: prev?.sha256 || '',
       category: classifyAppCategory(displayName, proc.path),
       pid: proc.pid,
       firewallState,

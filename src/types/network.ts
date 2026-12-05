@@ -90,6 +90,18 @@ export interface TrafficPoint {
   markers: TrafficEventMarker[];
 }
 
+export interface AlertProcessSnapshot {
+  binaryName: string;
+  path: string;
+  publisher: string;
+  signed: boolean;
+  pid: number;
+  category?: string;
+  riskLevel?: RiskLevel;
+  firewallState?: AppFirewallState;
+  capturedAt: number;
+}
+
 export interface SecurityAlert {
   id: string;
   timestamp: number;
@@ -108,6 +120,7 @@ export interface SecurityAlert {
   appId?: string;
   appName?: string;
   processPath?: string;
+  processSnapshot?: AlertProcessSnapshot;
   remoteIp?: string;
   remoteHost?: string;
   remotePort?: number;

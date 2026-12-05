@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { AlertRetentionDays } from '../engine/useNetworkMonitor';
 import { usePersistentState } from '../hooks/usePersistentState';
+import { buildWindowsRuleId } from '../engine/windowsLiveAdapter';
 import type { AiAnalystConfig, AiEvaluationResult } from '../types/desktop';
 import { AlertSeverity, NetworkApp, SecurityAlert } from '../types/network';
 import { buildSanitizedAlertPayload } from '../utils/aiAnalyst';
@@ -240,6 +241,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   const [expandedAlertIds, setExpandedAlertIds] = useState<Record<string, boolean>>({});
   const [reviewOpenIds, setReviewOpenIds] = useState<Record<string, boolean>>({});
   const [aiOpenIds, setAiOpenIds] = useState<Record<string, boolean>>({});
+  const [blockedPathAlertIds, setBlockedPathAlertIds] = useState<Record<string, boolean>>({});
   const [aiCache, setAiCache] = useState<Record<string, AiEvaluationResult>>({});
 
   const toggleExplain = (id: string) => {
@@ -544,13 +546,22 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                       {alert.appName && (
                         <span>
                           Process:{' '}
-                          <button
-                            type="button"
-                            onClick={() => alert.appId && onInspectApp(alert.appId)}
-                            className="font-medium text-slate-800 underline underline-offset-2 hover:text-sky-600 dark:text-slate-200 dark:hover:text-sky-400"
-                          >
-                            {alert.appName}
-                          </button>
+                          {linkedApp ? (
+                            <button
+                              type="button"
+                              onClick={() => alert.appId && onInspectApp(alert.appId)}
+                              className="font-medium text-slate-800 underline underline-offset-2 hover:text-sky-600 dark:text-slate-200 dark:hover:text-sky-400"
+                            >
+                              {alert.appName}
+                            </button>
+                          ) : (
+                            <span className="font-medium text-slate-700 dark:text-slate-300">
+                              {alert.appName}{' '}
+                              <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+                                Exited
+                              </span>
+                            </span>
+                          )}
                         </span>
                       )}
                       {alert.remoteIp && (
@@ -576,6 +587,38 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                         </button>
                       )}
                     </div>
+
+                    {alert.processSnapshot && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="font-medium text-slate-600 dark:text-slate-300">
+                          Process details at {formatTime(alert.processSnapshot.capturedAt)}:
+                        </span>
+                        <span className="font-mono">{alert.processSnapshot.binaryName}</span>
+                        <span>·</span>
+                        <span>{alert.processSnapshot.publisher || 'Unknown Publisher'}</span>
+                        <span>·</span>
+                        <span
+                          className={
+                            alert.processSnapshot.signed
+                              ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                              : 'text-amber-600 dark:text-amber-400 font-medium'
+                          }
+                        >
+                          {alert.processSnapshot.signed ? 'Signed' : 'Unsigned'}
+                        </span>
+                        {alert.processSnapshot.path && (
+                          <>
+                            <span>·</span>
+                            <span
+                              className="font-mono truncate max-w-md"
+                              title={alert.processSnapshot.path}
+                            >
+                              {alert.processSnapshot.path}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Column 3: Direct Remediation Actions (Reviewed alerts collapse cleanly behind a single Review button) */}
@@ -610,7 +653,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                           <span>{aiOpenIds[alert.id] ? 'Hide AI' : 'Analyze'}</span>
                         </button>
 
-                        {linkedApp && (
+                        {linkedApp ? (
                           <button
                             type="button"
                             onClick={() => onBlockApp(linkedApp.id)}
@@ -624,6 +667,37 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                             <ShieldBan className="h-3.5 w-3.5" />
                             {isAppBlocked ? 'Process Blocked' : 'Block Process'}
                           </button>
+                        ) : (
+                          alert.processSnapshot?.path &&
+                          alert.processSnapshot.path.includes('\\') &&
+                          !alert.processSnapshot.path.toLowerCase().includes('(protected system process)') &&
+                          typeof window !== 'undefined' &&
+                          window.glasssharkDesktop?.isDesktop && (
+                            <button
+                              type="button"
+                              disabled={Boolean(blockedPathAlertIds[alert.id])}
+                              onClick={async () => {
+                                const snap = alert.processSnapshot!;
+                                const ruleId = buildWindowsRuleId({
+                                  binaryName: snap.binaryName,
+                                  path: snap.path,
+                                });
+                                const res = await window.glasssharkDesktop?.blockApp(ruleId, snap.path);
+                                if (res?.ok) {
+                                  setBlockedPathAlertIds((prev) => ({ ...prev, [alert.id]: true }));
+                                }
+                              }}
+                              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                                blockedPathAlertIds[alert.id]
+                                  ? 'border border-slate-200 text-slate-500 dark:border-slate-700 dark:text-slate-400'
+                                  : 'bg-red-600 text-white hover:bg-red-500'
+                              }`}
+                              title="Process has exited; create a Windows Defender Firewall rule blocking this executable path"
+                            >
+                              <ShieldBan className="h-3.5 w-3.5" />
+                              {blockedPathAlertIds[alert.id] ? 'Path Blocked' : 'Block Executable Path'}
+                            </button>
+                          )
                         )}
 
                         {alert.remoteIp &&

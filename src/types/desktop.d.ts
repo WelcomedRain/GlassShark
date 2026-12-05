@@ -422,6 +422,7 @@ export interface GlassSharkDesktopApi {
     onlyWhenBackground?: boolean;
     silent?: boolean;
   }) => Promise<{ shown: boolean; reason?: string }>;
+  hashFile?: (filePath: string) => Promise<{ ok: boolean; sha256?: string; reason?: string }>;
   getUpdaterConfig: () => Promise<UpdaterConfig>;
   saveUpdaterConfig: (
     patch: Partial<

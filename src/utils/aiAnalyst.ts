@@ -100,7 +100,41 @@ export function buildSanitizedAlertPayload(
     }
   }
 
-  if (linkedApp) {
+  const snap = alert.processSnapshot;
+  if (snap) {
+    const capturedLocal = new Date(snap.capturedAt).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    payload.process = {
+      name: alert.appName || snap.binaryName,
+      binary: snap.binaryName,
+      publisher: snap.publisher || 'Unknown',
+      signed: Boolean(snap.signed),
+      category: snap.category || linkedApp?.category || 'Other',
+      risk_level: snap.riskLevel || linkedApp?.riskLevel || 'safe',
+      firewall_state: snap.firewallState || linkedApp?.firewallState || 'allowed',
+      path: redactSensitive ? redactWindowsPaths(snap.path || '') : snap.path,
+      captured_at_local: capturedLocal,
+      process_currently_running: Boolean(linkedApp),
+      snapshot_note: `Process details are as observed at ${capturedLocal} when the alert fired, not necessarily current live state.`,
+      ...(linkedApp
+        ? {
+            active_connections: linkedApp.activeConnections,
+            top_remote_hosts: linkedApp.hosts.slice(0, 4).map((h) => ({
+              host: h.hostname || h.ip,
+              ip: h.ip,
+              port: h.port,
+              protocol: h.protocol,
+              asn: h.asn,
+              country: h.country,
+              suspicious: Boolean(h.suspicious),
+            })),
+          }
+        : {}),
+    };
+  } else if (linkedApp) {
     payload.process = {
       name: linkedApp.name,
       binary: linkedApp.binaryName,
@@ -110,6 +144,7 @@ export function buildSanitizedAlertPayload(
       risk_level: linkedApp.riskLevel,
       firewall_state: linkedApp.firewallState,
       path: redactSensitive ? redactWindowsPaths(linkedApp.path || '') : linkedApp.path,
+      process_currently_running: true,
       active_connections: linkedApp.activeConnections,
       bytes_in: linkedApp.totalInBytes,
       bytes_out: linkedApp.totalOutBytes,
@@ -122,6 +157,12 @@ export function buildSanitizedAlertPayload(
         country: h.country,
         suspicious: Boolean(h.suspicious),
       })),
+    };
+  } else if (alert.processPath) {
+    payload.process = {
+      name: alert.appName || 'Unknown',
+      path: redactSensitive ? redactWindowsPaths(alert.processPath) : alert.processPath,
+      process_currently_running: false,
     };
   }
 

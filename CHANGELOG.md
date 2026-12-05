@@ -7,6 +7,12 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.30] - 2026-12-04
+
+- Alerts now capture a point-in-time `processSnapshot` (binary, executable path, publisher, and digital signature) at the moment the alert fires, so the AI Threat Analyst and Alerts view keep full evidence even after transient processes exit.
+- Exited-process alerts are clearly labeled **Exited** with a timestamped process details line and a working path-based **Block Executable Path** firewall action.
+- Replaced the placeholder `win-pid-...` string in the Process Inspector's **SHA-256** field with real lazy, cached SHA-256 file hashing computed on demand when the drawer opens (with clean *Computing…* and *Unavailable* states for protected binaries).
+
 ## [1.0.29] - 2026-12-04
 
 - Removed the light-blue unselected background tint on DNS rows in the Inspect packet stream so blue row highlighting is reserved strictly for the selected frame.

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -39,6 +39,53 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
   onFocusOnGraph,
   onAddIpRule,
 }) => {
+  const [resolvedHash, setResolvedHash] = useState<{
+    status: 'idle' | 'computing' | 'ready' | 'unavailable';
+    sha256?: string;
+  }>({ status: 'idle' });
+
+  useEffect(() => {
+    if (!app) {
+      setResolvedHash({ status: 'idle' });
+      return;
+    }
+    const existing = String(app.sha256 || '').trim();
+    if (/^[a-f0-9]{64}$/i.test(existing)) {
+      setResolvedHash({ status: 'ready', sha256: existing });
+      return;
+    }
+    const api =
+      typeof window !== 'undefined' &&
+      window.glasssharkDesktop?.isDesktop &&
+      typeof window.glasssharkDesktop.hashFile === 'function'
+        ? window.glasssharkDesktop
+        : null;
+    if (!api) {
+      setResolvedHash(
+        existing ? { status: 'ready', sha256: existing } : { status: 'unavailable' }
+      );
+      return;
+    }
+    let cancelled = false;
+    setResolvedHash({ status: 'computing' });
+    api
+      .hashFile!(app.path)
+      .then((res) => {
+        if (cancelled) return;
+        if (res?.ok && res.sha256) {
+          setResolvedHash({ status: 'ready', sha256: res.sha256 });
+        } else {
+          setResolvedHash({ status: 'unavailable' });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setResolvedHash({ status: 'unavailable' });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [app?.id, app?.path, app?.sha256]);
+
   if (!app) return null;
 
   const appAlerts = alerts.filter((a) => a.appId === app.id);
@@ -219,7 +266,11 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
               </span>
               <span className="text-slate-500 dark:text-slate-400">SHA-256</span>
               <span className="break-all font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                {app.sha256}
+                {resolvedHash.status === 'ready' && resolvedHash.sha256
+                  ? resolvedHash.sha256
+                  : resolvedHash.status === 'computing'
+                    ? 'Computing SHA-256…'
+                    : 'Unavailable (protected or inaccessible binary)'}
               </span>
               <span className="text-slate-500 dark:text-slate-400">Signature</span>
               <span className="text-slate-800 dark:text-slate-200">
