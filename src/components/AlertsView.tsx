@@ -595,8 +595,16 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => toggleAiEval(alert.id)}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-500/20 dark:text-sky-300 whitespace-nowrap transition-colors"
-                          title="Analyze sanitized metadata for this alert with AI"
+                          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                            aiOpenIds[alert.id]
+                              ? 'border-amber-400/60 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25'
+                              : 'border-sky-500/40 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300'
+                          }`}
+                          title={
+                            aiOpenIds[alert.id]
+                              ? 'Hide the AI Threat Analyst panel'
+                              : 'Analyze sanitized metadata for this alert with AI'
+                          }
                         >
                           <Sparkles className="h-3.5 w-3.5" />
                           <span>{aiOpenIds[alert.id] ? 'Hide AI' : 'Analyze'}</span>

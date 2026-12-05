@@ -7,6 +7,11 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.29] - 2026-12-04
+
+- Removed the light-blue unselected background tint on DNS rows in the Inspect packet stream so blue row highlighting is reserved strictly for the selected frame.
+- Styled the **Hide AI** button in light amber (in both Alerts and the Threat Intervention popup) so it visually distinguishes closing the AI panel from the blue **Analyze** action.
+
 ## [1.0.28] - 2026-12-04
 
 - Fixed blinking/jumping row highlights on the Inspect page when selecting a frame while live capture is running, and pinned the selected frame in the Protocol Dissector.

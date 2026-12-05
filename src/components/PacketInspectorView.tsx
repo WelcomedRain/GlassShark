@@ -570,9 +570,7 @@ export const PacketInspectorView: React.FC<PacketInspectorViewProps> = ({
                             ? 'bg-red-500/[0.07]'
                             : f.riskLevel === 'elevated'
                               ? 'bg-amber-500/[0.06]'
-                              : f.protocol === 'DNS'
-                                ? 'bg-sky-500/[0.04]'
-                                : '';
+                              : '';
 
                       return (
                         <tr
