@@ -61,11 +61,6 @@ const FIREWALL_MODES: {
     description: 'Permit outbound apps by default; click any process to cut its network access immediately.',
   },
   {
-    id: 'ask-to-connect',
-    label: 'Ask to Connect',
-    description: 'Hold new or unrecognized executables in a pending queue until you explicitly Allow or Block.',
-  },
-  {
     id: 'block-all',
     label: 'Pause Internet',
     description: 'Temporarily hold all outbound PC traffic without modifying your individual app rules. Click Resume Internet anytime.',
@@ -222,7 +217,7 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
           )}
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
           {FIREWALL_MODES.map((m) => {
             const active = firewallMode === m.id;
             const isLockdown = m.id === 'block-all';

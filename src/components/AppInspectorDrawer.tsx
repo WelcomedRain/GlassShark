@@ -223,7 +223,7 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
             </div>
           </div>
 
-          {app.riskLevel !== 'safe' || isPending ? (
+          {app.riskLevel !== 'safe' ? (
             <ThreatExplanationPanel explanation={explainAppThreat(app)} compact />
           ) : (
             <AppImpactPanel impact={explainAppImpact(app)} compact />

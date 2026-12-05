@@ -1323,6 +1323,7 @@ function registerIpcHandlers() {
         description: 'GlassShark — Network Monitor & Host Firewall',
         icon: iconPath,
         iconIndex: 0,
+        appUserModelId: 'com.glassshark.monitor',
       });
       return {
         ok: Boolean(ok),

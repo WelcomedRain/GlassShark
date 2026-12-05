@@ -38,15 +38,28 @@ export const ThreatExplanationPanel: React.FC<ThreatExplanationPanelProps> = ({
             {explanation.summary}
           </p>
         </div>
-        <span
-          className={`shrink-0 font-semibold ${
-            isBlockRec
-              ? 'text-red-600 dark:text-red-400'
-              : 'text-amber-600 dark:text-amber-400'
-          }`}
-        >
-          {explanation.recommendedLabel}
-        </span>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <span
+            className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+              explanation.confidence === 'high'
+                ? 'border-red-500/35 bg-red-500/10 text-red-700 dark:text-red-300'
+                : explanation.confidence === 'medium'
+                  ? 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                  : 'border-slate-300 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+            }`}
+          >
+            Confidence: {explanation.confidence}
+          </span>
+          <span
+            className={`font-semibold ${
+              isBlockRec
+                ? 'text-red-600 dark:text-red-400'
+                : 'text-amber-600 dark:text-amber-400'
+            }`}
+          >
+            {explanation.recommendedLabel}
+          </span>
+        </div>
       </div>
 
       {/* Why This Is Flagged */}

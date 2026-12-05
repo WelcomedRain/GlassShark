@@ -54,7 +54,7 @@ Modern Windows systems constantly open dozens of background connections—update
 ### Visual Bandwidth Usage & Host Firewall
 ![GlassShark Usage Breakdown](docs/screenshots/usage.png)
 * Interactive donut + table breakdown across **Applications**, **Connection Types**, **Traffic Types**, **Remote Hosts**, **Categories**, and **Countries**, with CSV export.
-* Real **Windows Defender Firewall** integration (block/unblock executables, custom IP/port/domain rules, Ask-to-Connect mode, and one-click dual-stack **IPv4 + IPv6 Pause Internet** lockdown).
+* Real **Windows Defender Firewall** integration (block/unblock executables, custom IP/port/domain rules, and one-click dual-stack **IPv4 + IPv6 Pause Internet** lockdown).
 
 ### World Connection Map & VPN Detection
 ![GlassShark World Connection Map](docs/screenshots/world-map.png)

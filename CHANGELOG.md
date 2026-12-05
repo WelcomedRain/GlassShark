@@ -7,6 +7,14 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.32] - 2026-12-05
+
+- Removed the unimplemented **Ask to Connect** mode from the Firewall mode selector and README until a dedicated notify-on-new-app workflow is built.
+- Fixed Process Inspector gating so safe apps always show the neutral **AppImpactPanel** regardless of pending state.
+- Added calibrated **Confidence: High / Medium / Low** grading to the static threat explainer (`ThreatExplanationPanel`), matching the AI Threat Analyst's graded verdicts so single weak signals never assert "high-confidence" or "block immediately."
+- Removed the fabricated `Nx` egress byte ratio from `whyFlagged` in favor of an honest qualitative description.
+- Added `appUserModelId: 'com.glassshark.monitor'` to GlassShark's Desktop shortcut creator so pinned taskbar shortcuts stay associated with the running app across updates.
+
 ## [1.0.31] - 2026-12-05
 
 - Added a neutral **"What happens if you block this"** consequence panel (`AppImpactPanel`) for safe, signed applications in both the Process Inspector drawer and the Firewall Application Access Rules table (via an **Impact** toggle).

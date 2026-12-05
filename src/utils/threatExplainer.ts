@@ -182,6 +182,7 @@ export function explainAppImpact(app: NetworkApp): AppImpact {
 
 export interface ThreatExplanation {
   summary: string;
+  confidence: 'high' | 'medium' | 'low';
   whyFlagged: string[];
   likelyOrigin: string;
   ifYouBlock: string;
@@ -227,12 +228,18 @@ export function explainAppThreat(app: NetworkApp): ThreatExplanation {
     }
   }
 
+  const hasSuspiciousPort = Boolean(host && (host.port === 4444 || host.port === 3333));
+  const hasRelayPort = Boolean(host && (host.port === 8080 || host.port === 8443));
+  const isTempOrDownloads =
+    pathLower.includes('\\temp\\') || pathLower.includes('\\downloads\\');
+  const isProgramData = pathLower.includes('\\programdata\\');
+
   const totalOut = Math.max(app.totalOutBytes, app.outBps);
   const totalIn = Math.max(app.totalInBytes, app.inBps, 1);
-  if (totalOut > totalIn * 2.5) {
-    const ratio = Math.min(99, Math.round(totalOut / totalIn));
+  const hasHeavyEgress = totalOut > totalIn * 2.5;
+  if (hasHeavyEgress) {
     whyFlagged.push(
-      `Unusual upload ratio: transmitting roughly ${ratio}× more data out than it receives. Normal software updaters download far more than they upload; heavy one-way egress points to file, telemetry, or credential exfiltration.`
+      'Unusual upload balance: sending substantially more data out than it receives. Normal software updaters download far more than they upload; sustained one-way egress can indicate file, telemetry, or credential upload.'
     );
   }
 
@@ -260,24 +267,46 @@ export function explainAppThreat(app: NetworkApp): ThreatExplanation {
       'Typically installed as a background analytics or telemetry helper by a third-party hardware driver or freeware package.';
   }
 
-  const isSuspicious = app.riskLevel === 'suspicious';
+  // Derive calibrated confidence from observed heuristic signals
+  const secondarySignalCount =
+    (isProgramData ? 1 : 0) + (hasRelayPort ? 1 : 0) + (hasHeavyEgress ? 1 : 0);
+  const confidence: ThreatExplanation['confidence'] =
+    hasSuspiciousPort || (!app.signed && isTempOrDownloads)
+      ? 'high'
+      : !app.signed && secondarySignalCount >= 1
+        ? 'medium'
+        : 'low';
+
+  const isHighConfidence = confidence === 'high';
+  const summary =
+    confidence === 'high'
+      ? `${app.name} matches multiple high-risk indicators (${
+          hasSuspiciousPort ? `port ${host?.port}` : 'unsigned binary in a temporary/downloads folder'
+        }) and should be blocked unless you explicitly launched it.`
+      : confidence === 'medium'
+        ? `${app.name} is unsigned and shows additional atypical network signals; verify that you recognize this binary before leaving it allowed.`
+        : !app.signed
+          ? `${app.name} is not Authenticode-signed, so GlassShark cannot verify its publisher. No malicious port or temp-folder execution was observed—review whether you recognize it.`
+          : `${app.name} triggered a low-confidence heuristic alert. Review its destination and publisher before taking action.`;
 
   return {
-    summary: isSuspicious
-      ? `${app.name} shows high-confidence signs of unauthorized network activity and should be blocked immediately.`
-      : `${app.name} is an unverified background sender transmitting data to an external VPS; review whether you recognize it.`,
+    summary,
+    confidence,
     whyFlagged,
     likelyOrigin,
-    ifYouBlock: isSuspicious
+    ifYouBlock: isHighConfidence
       ? 'Safe to block. Windows, your browser, and normal applications will continue working uninterrupted. Active sockets terminate immediately and no further data can leave this process.'
-      : 'Low risk to block. It stops background outbound reporting immediately. If a recently installed tool stops syncing or updating, you can re-enable it anytime in Firewall.',
-    ifYouAllow: isSuspicious
-      ? `High risk. Permits an unsigned program to keep communicating with ${host?.ip ?? 'an external server'} (${host?.country ?? 'unknown location'}), risking data theft, remote access, or wasted CPU/GPU power.`
-      : `Allows an unverified process to continue sending background diagnostics or system metadata to ${host?.hostname ?? 'a third-party server'}.`,
-    recommendedAction: isSuspicious ? 'block' : 'review',
-    recommendedLabel: isSuspicious
-      ? 'Recommended: Block immediately'
-      : 'Recommended: Block unless you recognize this tool',
+      : 'Low risk to block. Outbound traffic from this binary stops immediately; if a tool you rely on stops working, you can allow it again anytime in Firewall.',
+    ifYouAllow: isHighConfidence
+      ? `High risk. Permits an unverified program to keep communicating with ${host?.ip ?? 'an external server'} (${host?.country ?? 'unknown location'}).`
+      : `Allows ${app.name} to continue communicating with ${host?.hostname ?? 'its remote endpoint'} while publisher verification remains unconfirmed.`,
+    recommendedAction: isHighConfidence ? 'block' : 'review',
+    recommendedLabel:
+      confidence === 'high'
+        ? 'Recommended: Block immediately'
+        : confidence === 'medium'
+          ? 'Recommended: Review or block if unrecognized'
+          : 'Recommended: Verify publisher before trusting',
   };
 }
 
@@ -295,6 +324,7 @@ export function explainAlert(
     return {
       summary:
         'A device that GlassShark has not seen before just obtained an IP address on your local Wi-Fi or Ethernet network.',
+      confidence: 'low',
       whyFlagged: [
         `Unknown hardware address joined your local subnet at ${alert.remoteIp ?? 'a new DHCP lease'}.`,
         'Many IoT gadgets (smart plugs, ESP32 boards, IP cameras) join quietly and ship with weak defaults or open management ports.',
@@ -312,6 +342,7 @@ export function explainAlert(
 
   return {
     summary: alert.title,
+    confidence: alert.severity === 'critical' ? 'high' : 'medium',
     whyFlagged: [alert.description],
     likelyOrigin: alert.processPath
       ? `Originated from executable at ${alert.processPath}.`
@@ -365,6 +396,7 @@ export function explainScannedHost(host: ScannedHost): ThreatExplanation | null 
     summary: isExposed
       ? `${host.hostname} (${host.ip}) has insecure or unauthenticated services open on your local network.`
       : `${host.hostname} (${host.ip}) runs administrative or file-sharing services that are normal for a NAS/server, but worth verifying.`,
+    confidence: isExposed ? 'high' : 'medium',
     whyFlagged,
     likelyOrigin: isExposed
       ? `Factory firmware configuration on ${host.vendor} hardware (${host.osFingerprint}). Budget IoT modules and IP cameras frequently ship with Telnet or debug endpoints enabled by default.`
