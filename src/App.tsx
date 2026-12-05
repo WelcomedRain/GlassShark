@@ -168,6 +168,14 @@ export default function App() {
   const [autoInstallingVersion, setAutoInstallingVersion] = useState<string | null>(null);
   const [pendingUpdatePrompt, setPendingUpdatePrompt] = useState<UpdateStatusEvent | null>(null);
   const [lockdownConfirmOpen, setLockdownConfirmOpen] = useState(false);
+  const [notifyNewApps, setNotifyNewApps] = usePersistentState<boolean>(
+    'glassshark_notify_new_apps_v1',
+    true
+  );
+  const [notifyNewSignedApps, setNotifyNewSignedApps] = usePersistentState<boolean>(
+    'glassshark_notify_new_signed_apps_v1',
+    false
+  );
   const [updaterCheckInterval, setUpdaterCheckInterval] = useState<number>(120);
   const [updaterAutoInstall, setUpdaterAutoInstall] = useState<boolean>(false);
   const [updaterRepoConfigured, setUpdaterRepoConfigured] = useState<boolean>(false);
@@ -198,9 +206,42 @@ export default function App() {
     );
   }, [monitor.unreadAlertsCount, monitor.isSnoozed]);
 
-  // Fire native Windows Toast notifications for newly detected critical/warning alerts while minimized or unfocused
+  // Fire native Windows Toast notifications for:
+  // (a) newly detected critical/warning alerts while backgrounded, and
+  // (b) two-tier coalesced "Notify on new app" alerts (20s grouping, publisher roll-up, 6/hr ceiling).
   const notifiedAlertIdsRef = useRef<Set<string> | null>(null);
+  const newAppToastBufferRef = useRef<
+    {
+      alertId: string;
+      appId?: string;
+      appName: string;
+      publisher: string;
+      signed: boolean;
+      endpoint: string;
+      isNotable: boolean;
+    }[]
+  >([]);
+  const newAppToastTimerRef = useRef<number | null>(null);
+  const newAppToastTimestampsRef = useRef<number[]>([]);
+  const isSnoozedLatestRef = useRef(monitor.isSnoozed);
+  isSnoozedLatestRef.current = monitor.isSnoozed;
+
   useEffect(() => {
+    return () => {
+      if (newAppToastTimerRef.current !== null) {
+        window.clearTimeout(newAppToastTimerRef.current);
+        newAppToastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    // Only the primary window emits toasts (floating Focus widgets never double-fire)
+    const isFloatingWidget =
+      typeof window !== 'undefined' &&
+      Boolean(new URLSearchParams(window.location.search).get('focusWidget'));
+    if (isFloatingWidget) return;
+
     if (notifiedAlertIdsRef.current === null) {
       // Seed initial alerts so launch never replays old toasts
       notifiedAlertIdsRef.current = new Set(monitor.alerts.map((a) => a.id));
@@ -211,10 +252,103 @@ export default function App() {
       monitor.alerts.forEach((a) => notifiedAlertIdsRef.current?.add(a.id));
       return;
     }
+
+    const flushNewAppToastBuffer = () => {
+      newAppToastTimerRef.current = null;
+      const items = newAppToastBufferRef.current.splice(0, newAppToastBufferRef.current.length);
+      if (items.length === 0 || isSnoozedLatestRef.current) return;
+
+      const now = Date.now();
+      const oneHourAgo = now - 3600 * 1000;
+      newAppToastTimestampsRef.current = newAppToastTimestampsRef.current.filter(
+        (t) => t > oneHourAgo
+      );
+      if (newAppToastTimestampsRef.current.length >= 6) {
+        // Hard hourly ceiling reached; alerts remain in the durable in-app Alerts list
+        return;
+      }
+      newAppToastTimestampsRef.current.push(now);
+
+      if (items.length === 1) {
+        const it = items[0];
+        const sigLabel = it.signed ? 'Signed' : 'Unsigned';
+        api
+          .notifyAlert!({
+            title: `New app connecting: ${it.appName}`,
+            body: `${it.publisher} (${sigLabel})${it.endpoint ? ` → ${it.endpoint}` : ''}. Click to inspect.`,
+            dedupeKey: `new-app:${it.appId || it.appName}`,
+            appId: it.appId,
+            onlyWhenBackground: false,
+          })
+          .catch(() => {});
+        return;
+      }
+
+      // Group by publisher when known so a toolchain reads as one concise notification
+      const knownPubs = Array.from(
+        new Set(
+          items
+            .map((i) => i.publisher)
+            .filter((p) => p && p !== 'Unknown Publisher' && p !== 'Unknown')
+        )
+      );
+      const uniqueNames = Array.from(new Set(items.map((i) => i.appName)));
+      const leadNames = uniqueNames.slice(0, 2).join(', ');
+      const restCount = uniqueNames.length - 2;
+      const title =
+        knownPubs.length === 1
+          ? `${items.length} new ${knownPubs[0]} programs started connecting`
+          : `${items.length} new programs started connecting`;
+      const body =
+        restCount > 0
+          ? `${leadNames} and ${restCount} other${restCount === 1 ? '' : 's'}. Click to review.`
+          : `${leadNames}. Click to review.`;
+
+      api
+        .notifyAlert!({
+          title,
+          body,
+          dedupeKey: `new-app-batch:${Math.floor(now / 20000)}`,
+          onlyWhenBackground: false,
+        })
+        .catch(() => {});
+    };
+
     for (const alert of monitor.alerts) {
       if (notifiedAlertIdsRef.current.has(alert.id)) continue;
       notifiedAlertIdsRef.current.add(alert.id);
       if (alert.acknowledged) continue;
+
+      const isNewAppEvent = alert.type === 'First Network Activity';
+      if (isNewAppEvent) {
+        if (!notifyNewApps) continue;
+        const snap = alert.processSnapshot;
+        if (snap?.binaryName?.toLowerCase() === 'glassshark.exe') continue;
+        const hasVerifiedPub = Boolean(
+          snap?.publisher && snap.publisher !== 'Unknown Publisher' && snap.publisher !== 'Unknown'
+        );
+        const isNotable =
+          !snap?.signed ||
+          !hasVerifiedPub ||
+          alert.severity !== 'info' ||
+          Boolean(snap?.riskLevel && snap.riskLevel !== 'safe');
+        if (!isNotable && !notifyNewSignedApps) continue;
+
+        newAppToastBufferRef.current.push({
+          alertId: alert.id,
+          appId: alert.appId,
+          appName: alert.appName || snap?.binaryName || 'Unknown App',
+          publisher: snap?.publisher || 'Unknown Publisher',
+          signed: Boolean(snap?.signed),
+          endpoint: alert.remoteHost || alert.remoteIp || '',
+          isNotable,
+        });
+        if (newAppToastTimerRef.current === null) {
+          newAppToastTimerRef.current = window.setTimeout(flushNewAppToastBuffer, 20000);
+        }
+        continue;
+      }
+
       if (alert.severity !== 'critical' && alert.severity !== 'warning') continue;
       const prefix = alert.severity === 'critical' ? 'Critical Security Alert' : 'Network Warning';
       api
@@ -222,11 +356,12 @@ export default function App() {
           title: `${prefix}: ${alert.title}`,
           body: `${alert.appName ? `${alert.appName} — ` : ''}${alert.description}`,
           dedupeKey: `${alert.type}:${alert.appName || ''}:${alert.remoteHost || alert.title}`,
+          appId: alert.appId,
           onlyWhenBackground: true,
         })
         .catch(() => {});
     }
-  }, [monitor.alerts, monitor.isSnoozed]);
+  }, [monitor.alerts, monitor.isSnoozed, notifyNewApps, notifyNewSignedApps]);
 
   // Sync updater config & listen for background update checks / auto-install status from Electron main process
   useEffect(() => {
@@ -408,6 +543,19 @@ export default function App() {
       } else if (action === 'open-updates') {
         setIsMinimized(false);
         setUpdateModalOpen(true);
+      } else if (action === 'open-alerts') {
+        setIsMinimized(false);
+        setActiveTab('alerts');
+        setViewDensity('expanded');
+      } else if (action.startsWith('open-app:')) {
+        const targetAppId = action.slice('open-app:'.length);
+        setIsMinimized(false);
+        setViewDensity('expanded');
+        if (targetAppId) {
+          setInspectedAppId(targetAppId);
+        } else {
+          setActiveTab('alerts');
+        }
       }
     });
   }, [detachedFocusWidget, monitor.setIsPaused, setViewDensity]);
@@ -1383,6 +1531,49 @@ export default function App() {
                   <option value={0}>Manual only</option>
                 </select>
               </div>
+            </div>
+
+            {/* Section 1.5: New App Notifications */}
+            <div className="p-2.5 space-y-2 border-b border-slate-200/80 dark:border-white/10">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <Bell className="h-3.5 w-3.5" />
+                New App Notifications
+              </div>
+              <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={notifyNewApps}
+                  onChange={(e) => setNotifyNewApps(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                />
+                <span>
+                  <span className="font-medium">Notify me when something new connects</span>
+                  <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                    Toasts for new unsigned or unverified apps (grouped in 20s bursts)
+                  </span>
+                </span>
+              </label>
+              <label
+                className={`flex items-start gap-2 text-xs cursor-pointer select-none pl-4 ${
+                  notifyNewApps
+                    ? 'text-slate-700 dark:text-slate-200'
+                    : 'text-slate-400 dark:text-slate-500 opacity-60 pointer-events-none'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={notifyNewSignedApps}
+                  disabled={!notifyNewApps}
+                  onChange={(e) => setNotifyNewSignedApps(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                />
+                <span>
+                  <span className="font-medium">Include signed apps from known publishers</span>
+                  <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                    Note: dev tools like Visual Studio spawn many signed helpers
+                  </span>
+                </span>
+              </label>
             </div>
 
             {/* Section 2: Snooze Monitoring */}

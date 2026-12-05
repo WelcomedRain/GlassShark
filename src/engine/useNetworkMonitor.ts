@@ -1133,16 +1133,24 @@ export function useNetworkMonitor() {
         }
 
         // Seed seen-apps set on first poll so baseline processes do not fire "first network activity"
+        const tickKeys: string[] = [];
+        for (const app of merged.apps) {
+          tickKeys.push(getWindowsAppKey(app.path, app.binaryName));
+          tickKeys.push(getTrustedAppKey(app.path, app.binaryName));
+        }
+
         if (!winFirstPollDoneRef.current) {
-          for (const app of merged.apps) {
-            seenWinAppsRef.current.add(getWindowsAppKey(app.path, app.binaryName));
-            seenWinAppsRef.current.add(getTrustedAppKey(app.path, app.binaryName));
+          for (const k of tickKeys) {
+            seenWinAppsRef.current.add(k);
           }
-          persistSeenWindowsApps(seenWinAppsRef.current);
+          if (desktopApi.seenAppsTouch) {
+            desktopApi.seenAppsTouch(tickKeys, now, true).catch(() => {});
+          } else {
+            persistSeenWindowsApps(seenWinAppsRef.current);
+          }
           winFirstPollDoneRef.current = true;
         } else {
           const policy = threatPolicyRef.current;
-          let seenSetChanged = false;
           const genuinelyNewApps = merged.newApps.filter((app) => {
             const key = getWindowsAppKey(app.path, app.binaryName);
             const trustKey = getTrustedAppKey(app.path, app.binaryName);
@@ -1151,9 +1159,10 @@ export function useNetworkMonitor() {
             if (!alreadySeen) {
               seenWinAppsRef.current.add(key);
               seenWinAppsRef.current.add(trustKey);
-              seenSetChanged = true;
             }
             if (alreadySeen) return false;
+            // Never alert on GlassShark's own binary
+            if (app.binaryName.toLowerCase() === 'glassshark.exe') return false;
             // Suppress routine "first network activity" alerts for user-trusted or built-in Windows core apps unless suspicious
             if (
               app.riskLevel !== 'suspicious' &&
@@ -1166,7 +1175,10 @@ export function useNetworkMonitor() {
             }
             return true;
           });
-          if (seenSetChanged) {
+          // Always touch active keys in main-process store (merge with max(lastSeenMs); 2s add-flush / 60s refresh-flush)
+          if (desktopApi.seenAppsTouch && tickKeys.length > 0) {
+            desktopApi.seenAppsTouch(tickKeys, now, false).catch(() => {});
+          } else if (genuinelyNewApps.length > 0) {
             persistSeenWindowsApps(seenWinAppsRef.current);
           }
 
@@ -1333,11 +1345,48 @@ export function useNetworkMonitor() {
       }
     };
 
-    runPoll();
-    const timer = window.setInterval(runPoll, 1200);
+    let timer: number | null = null;
+    const initSeenAppsAndStart = async () => {
+      // Load persisted main-process seen-apps store + run one-time localStorage migration BEFORE first poll
+      if (desktopApi.seenAppsLoad) {
+        try {
+          const loaded = await desktopApi.seenAppsLoad();
+          if (cancelled) return;
+          if (loaded && Array.isArray(loaded.keys)) {
+            for (const k of loaded.keys) {
+              seenWinAppsRef.current.add(k);
+            }
+          }
+          // One-time migration from legacy localStorage array -> main-process seen-apps.json
+          try {
+            const legacyRaw = localStorage.getItem(SEEN_WIN_APPS_KEY);
+            if (legacyRaw) {
+              const parsed = JSON.parse(legacyRaw);
+              if (Array.isArray(parsed) && parsed.length > 0) {
+                const validKeys = parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+                for (const k of validKeys) seenWinAppsRef.current.add(k);
+                if (validKeys.length > 0 && desktopApi.seenAppsTouch) {
+                  await desktopApi.seenAppsTouch(validKeys, Date.now(), true);
+                }
+              }
+              localStorage.removeItem(SEEN_WIN_APPS_KEY);
+            }
+          } catch {
+            // ignore migration storage errors
+          }
+        } catch {
+          // ignore IPC load error
+        }
+      }
+      if (cancelled) return;
+      runPoll();
+      timer = window.setInterval(runPoll, 1200);
+    };
+
+    initSeenAppsAndStart();
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (timer !== null) window.clearInterval(timer);
     };
   }, [desktopApi, isSnoozed]);
 

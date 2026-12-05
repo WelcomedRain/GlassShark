@@ -10,6 +10,7 @@ const { createUpdater } = require('./updater.cjs');
 const { createEeroClient } = require('./eeroClient.cjs');
 const { createAiAnalyst } = require('./aiAnalyst.cjs');
 const { createHistoryStore } = require('./historyStore.cjs');
+const { createSeenAppsStore } = require('./seenAppsStore.cjs');
 const { geoIpResolver } = require('./geoIp.cjs');
 
 if (process.platform === 'win32') {
@@ -51,6 +52,7 @@ let updater = null;
 let eeroClient = null;
 let aiAnalyst = null;
 let historyStore = null;
+let seenAppsStore = null;
 const toastDedupeMap = new Map(); // key -> timestampMs
 const fileSha256Cache = new Map(); // "lowerPath|mtimeMs|size" -> hex sha256
 let currentViewMode = 'expanded';
@@ -1013,6 +1015,19 @@ function registerIpcHandlers() {
     return historyStore.setRetentionMonths(payload && payload.retentionMonths);
   });
 
+  ipcMain.handle('glassshark:seen-apps-load', (event) => {
+    if (!isTrustedSender(event) || !seenAppsStore) return { keys: [] };
+    return { keys: seenAppsStore.getAllKeys() };
+  });
+
+  ipcMain.handle('glassshark:seen-apps-touch', (event, payload) => {
+    if (!isTrustedSender(event) || !seenAppsStore) return { added: [], size: 0 };
+    const keys = payload && Array.isArray(payload.keys) ? payload.keys : [];
+    const nowMs = payload && typeof payload.nowMs === 'number' ? payload.nowMs : Date.now();
+    const immediateFlush = Boolean(payload && payload.immediateFlush);
+    return seenAppsStore.touch(keys, nowMs, { immediateFlush });
+  });
+
   ipcMain.handle('glassshark:hash-file', async (event, payload) => {
     if (!isTrustedSender(event)) return { ok: false, reason: 'untrusted' };
     const rawPath = payload && typeof payload.filePath === 'string' ? payload.filePath.trim() : '';
@@ -1084,8 +1099,12 @@ function registerIpcHandlers() {
         icon: fs.existsSync(ICON_PNG_PATH) ? ICON_PNG_PATH : undefined,
         silent: Boolean(payload && payload.silent),
       });
+      const clickAppId =
+        payload && typeof payload.appId === 'string' && payload.appId.trim()
+          ? payload.appId.trim().slice(0, 120)
+          : '';
       notif.on('click', () => {
-        showMainWindowFromTray('open-alerts');
+        showMainWindowFromTray(clickAppId ? `open-app:${clickAppId}` : 'open-alerts');
       });
       notif.show();
       return { shown: true };
@@ -1468,6 +1487,7 @@ if (!gotLock) {
     Menu.setApplicationMenu(null);
     geoIpResolver.init(app.getPath('userData'));
     historyStore = createHistoryStore(app.getPath('userData'));
+    seenAppsStore = createSeenAppsStore(app.getPath('userData'));
     bridge.setHistoryStore(historyStore);
     updater = createUpdater({
       app,
@@ -1499,6 +1519,13 @@ if (!gotLock) {
     if (historyStore) {
       try {
         historyStore.flush({ finalizeOpenBucket: true });
+      } catch {
+        // ignore
+      }
+    }
+    if (seenAppsStore) {
+      try {
+        seenAppsStore.flush();
       } catch {
         // ignore
       }

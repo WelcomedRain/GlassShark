@@ -419,10 +419,17 @@ export interface GlassSharkDesktopApi {
     title: string;
     body: string;
     dedupeKey?: string;
+    appId?: string;
     onlyWhenBackground?: boolean;
     silent?: boolean;
   }) => Promise<{ shown: boolean; reason?: string }>;
   hashFile?: (filePath: string) => Promise<{ ok: boolean; sha256?: string; reason?: string }>;
+  seenAppsLoad?: () => Promise<{ keys: string[] }>;
+  seenAppsTouch?: (
+    keys: string[],
+    nowMs?: number,
+    immediateFlush?: boolean
+  ) => Promise<{ added: string[]; size: number }>;
   getUpdaterConfig: () => Promise<UpdaterConfig>;
   saveUpdaterConfig: (
     patch: Partial<

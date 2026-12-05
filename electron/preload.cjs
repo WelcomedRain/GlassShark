@@ -57,6 +57,13 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
     ipcRenderer.invoke('glassshark:history-set-retention', { retentionMonths }),
   notifyAlert: (payload) => ipcRenderer.invoke('glassshark:notify-alert', payload || {}),
   hashFile: (filePath) => ipcRenderer.invoke('glassshark:hash-file', { filePath }),
+  seenAppsLoad: () => ipcRenderer.invoke('glassshark:seen-apps-load'),
+  seenAppsTouch: (keys, nowMs, immediateFlush) =>
+    ipcRenderer.invoke('glassshark:seen-apps-touch', {
+      keys: Array.isArray(keys) ? keys : [],
+      nowMs: typeof nowMs === 'number' ? nowMs : Date.now(),
+      immediateFlush: Boolean(immediateFlush),
+    }),
 
   getUpdaterConfig: () => ipcRenderer.invoke('glassshark:updater-get-config'),
   saveUpdaterConfig: (patch) => ipcRenderer.invoke('glassshark:updater-save-config', patch),

@@ -7,6 +7,12 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.33] - 2026-12-05
+
+- Moved the seen-apps store from `localStorage` (600-entry FIFO cap) to a main-process `%APPDATA%\GlassShark\seen-apps.json` store with `lastSeenMs` timestamps, multi-window merge semantics, a 10,000-entry LRU cap, 180-day TTL pruning, split flush debouncing (2 s on new keys / 60 s on refreshes), and automatic one-time migration so daily apps and Visual Studio helpers stop re-alerting.
+- Added two-tier **Notify on new app** Windows 11 desktop toasts (default: unsigned/unverified/flagged apps only; opt-in toggle for signed apps from known publishers) with 20-second burst coalescing, publisher grouping, a 6-toasts/hour cap, Snooze support, and click-to-inspect deep links straight to the Process Inspector drawer.
+- Updated `README.md` to reflect the new blocking-impact guidance and two-tier new-app notifications.
+
 ## [1.0.32] - 2026-12-05
 
 - Removed the unimplemented **Ask to Connect** mode from the Firewall mode selector and README until a dedicated notify-on-new-app workflow is built.
