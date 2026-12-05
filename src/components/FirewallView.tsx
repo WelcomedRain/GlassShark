@@ -21,7 +21,8 @@ import {
   ThreatTier,
 } from '../types/network';
 import { formatBytes, formatRelativeTime, formatSpeed } from '../utils/format';
-import { explainAppThreat } from '../utils/threatExplainer';
+import { explainAppImpact, explainAppThreat } from '../utils/threatExplainer';
+import { AppImpactPanel } from './AppImpactPanel';
 import { ThreatExplanationPanel } from './ThreatExplanationPanel';
 
 interface FirewallViewProps {
@@ -463,7 +464,11 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
                     </button>
                   </div>
                 </div>
-                <ThreatExplanationPanel explanation={explainAppThreat(app)} compact />
+                {app.riskLevel !== 'safe' ? (
+                  <ThreatExplanationPanel explanation={explainAppThreat(app)} compact />
+                ) : (
+                  <AppImpactPanel impact={explainAppImpact(app)} compact />
+                )}
               </div>
             ))}
           </div>
@@ -578,7 +583,7 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
                               </span>
                             )}
 
-                            {isFlagged && (
+                            {isFlagged ? (
                               <>
                                 <button
                                   type="button"
@@ -601,6 +606,18 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
                                   </button>
                                 )}
                               </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExplainedRuleAppId(isExplaining ? null : app.id)
+                                }
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400"
+                                title="See what stops working if you block this app"
+                              >
+                                <HelpCircle className="h-3 w-3" />
+                                {isExplaining ? 'Hide impact' : 'Impact'}
+                              </button>
                             )}
 
                             {app.userTrusted && onUntrustApp && (
@@ -644,10 +661,14 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
                           </button>
                         </td>
                       </tr>
-                      {isFlagged && isExplaining && (
+                      {isExplaining && (
                         <tr className="bg-slate-50/70 dark:bg-slate-900/50">
                           <td colSpan={5} className="p-3.5">
-                            <ThreatExplanationPanel explanation={explainAppThreat(app)} compact />
+                            {isFlagged ? (
+                              <ThreatExplanationPanel explanation={explainAppThreat(app)} compact />
+                            ) : (
+                              <AppImpactPanel impact={explainAppImpact(app)} compact />
+                            )}
                           </td>
                         </tr>
                       )}

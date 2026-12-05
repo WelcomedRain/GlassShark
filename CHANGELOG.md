@@ -7,6 +7,12 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.31] - 2026-12-05
+
+- Added a neutral **"What happens if you block this"** consequence panel (`AppImpactPanel`) for safe, signed applications in both the Process Inspector drawer and the Firewall Application Access Rules table (via an **Impact** toggle).
+- Core Windows system binaries (`svchost.exe`, `lsass.exe`, `System`, `C:\Windows\*`) are clearly flagged **System-critical · Do not block**; Cloud Sync, updaters, Media, Communication, Browser, Development, and Unknown apps show plain-language network role, blocking impact, common reasons, and reversibility notes.
+- Flagged and suspicious applications continue to show the red threat assessment panel unchanged.
+
 ## [1.0.30] - 2026-12-04
 
 - Alerts now capture a point-in-time `processSnapshot` (binary, executable path, publisher, and digital signature) at the moment the alert fires, so the AI Threat Analyst and Alerts view keep full evidence even after transient processes exit.

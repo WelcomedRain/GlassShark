@@ -1,5 +1,184 @@
 import { ScannedHost, ScannedPort } from '../data/scannerData';
+import { isWindowsCoreSystemBinary } from '../engine/windowsLiveAdapter';
 import { NetworkApp, SecurityAlert } from '../types/network';
+
+export interface AppImpact {
+  kind: 'impact';
+  networkRole: string;
+  ifYouBlock: string;
+  reversible: string;
+  commonReasons: string[];
+  safetyTier: 'safe-to-block' | 'caution' | 'do-not-block';
+  tierNote?: string;
+}
+
+const UPDATER_OR_TELEMETRY_RE =
+  /update|updater|autoupdate|backgrounddownload|crashpad|telemetry|diag|reporter|feedback|metrics/i;
+
+export function explainAppImpact(app: NetworkApp): AppImpact {
+  const name = app.name || app.binaryName;
+  const binLower = (app.binaryName || '').toLowerCase();
+  const reversible =
+    'Reversible anytime — click Allow Traffic here or in Firewall to restore network access immediately.';
+
+  // 1. Core Windows system binaries are load-bearing and must ALWAYS be 'do-not-block'
+  if (isWindowsCoreSystemBinary(app.binaryName, app.path)) {
+    const isAuthOrNet =
+      binLower === 'svchost.exe' ||
+      binLower === 'lsass.exe' ||
+      binLower === 'system' ||
+      binLower === 'services.exe' ||
+      binLower === 'csrss.exe' ||
+      binLower === 'wininit.exe' ||
+      binLower === 'winlogon.exe';
+
+    return {
+      kind: 'impact',
+      networkRole: isAuthOrNet
+        ? `${name} (${app.binaryName}) is a core Windows OS networking, authentication, or service-host process.`
+        : `${name} (${app.binaryName}) is a built-in Windows system component located under Windows system directories.`,
+      ifYouBlock: isAuthOrNet
+        ? 'Blocking this can break DNS resolution, Windows networking, sign-in/authentication, Windows Update, or internet access across multiple apps.'
+        : 'Blocking this can disrupt built-in Windows features such as Defender signatures, time sync, search, or OS updates.',
+      reversible,
+      commonReasons: [
+        'Usually best left allowed — if you want to restrict a specific destination, prefer a targeted IP/domain rule instead of blocking the system binary.',
+      ],
+      safetyTier: 'do-not-block',
+      tierNote:
+        'Core Windows binary — blocking this process can break essential OS networking or security services.',
+    };
+  }
+
+  // 2. Non-core background updaters & telemetry helpers (outside C:\Windows\)
+  if (UPDATER_OR_TELEMETRY_RE.test(app.binaryName) || UPDATER_OR_TELEMETRY_RE.test(app.name)) {
+    return {
+      kind: 'impact',
+      networkRole: `${name} handles background software update checks, downloads, or diagnostic reporting${
+        app.publisher && app.publisher !== 'Unknown Publisher' ? ` for ${app.publisher}` : ''
+      }.`,
+      ifYouBlock: `Blocking this stops background update checks and telemetry from ${name}. The main application keeps working; it just will not fetch new versions automatically until you allow it again.`,
+      reversible,
+      commonReasons: [
+        'Stop an updater from replacing a version that already works.',
+        'Save bandwidth on a metered or tethered connection.',
+        'Limit background diagnostic or telemetry traffic.',
+      ],
+      safetyTier: 'safe-to-block',
+      tierNote: 'Background helper — blocking typically affects only automatic updates or telemetry.',
+    };
+  }
+
+  // 3. Category-driven impact descriptions (grounded in existing app.category)
+  switch (app.category) {
+    case 'Cloud Sync':
+      return {
+        kind: 'impact',
+        networkRole: `${name} syncs local files and folders with cloud storage${
+          app.publisher && app.publisher !== 'Unknown Publisher' ? ` (${app.publisher})` : ''
+        }.`,
+        ifYouBlock: `Blocking this stops ${name} from uploading or downloading file changes. Files already on this PC stay intact, and syncing resumes automatically when you allow it again.`,
+        reversible,
+        commonReasons: [
+          'Pause heavy background uploads while on a metered connection, VPN, or video call.',
+          'Keep local work strictly offline temporarily.',
+        ],
+        safetyTier: 'safe-to-block',
+      };
+
+    case 'Browser':
+      return {
+        kind: 'impact',
+        networkRole: `${name} is a web browser used to load websites, web apps, and extensions.`,
+        ifYouBlock: `Blocking this stops ${name} from reaching the internet entirely. Open tabs will fail to load or refresh until you allow it again.`,
+        reversible,
+        commonReasons: [
+          'Silence background traffic from a secondary browser you are not actively using.',
+          'Isolate a browser profile temporarily while troubleshooting.',
+        ],
+        safetyTier: 'caution',
+        tierNote: 'All web pages and downloads in this browser will stop working while blocked.',
+      };
+
+    case 'Communication':
+      return {
+        kind: 'impact',
+        networkRole: `${name} handles messaging, voice/video calls, or email delivery.`,
+        ifYouBlock: `Blocking this stops ${name} from sending or receiving messages, calls, and notifications. Existing local history stays readable, and messages sync once you allow it again.`,
+        reversible,
+        commonReasons: [
+          'Stay focused offline without background call/chat traffic.',
+          'Reduce background bandwidth on a metered or slow connection.',
+        ],
+        safetyTier: 'safe-to-block',
+      };
+
+    case 'Media':
+      return {
+        kind: 'impact',
+        networkRole: `${name} streams audio/video, downloads media or game updates, or syncs library metadata.`,
+        ifYouBlock: `Blocking this stops ${name} from streaming, downloading updates, or fetching artwork/store pages. Local media or offline modes continue working if the app supports them.`,
+        reversible,
+        commonReasons: [
+          'Prevent large background game or media updates on a metered link.',
+          'Keep a local media player strictly offline.',
+        ],
+        safetyTier: 'safe-to-block',
+      };
+
+    case 'Development':
+      return {
+        kind: 'impact',
+        networkRole: `${name} is a developer tool or runtime that may fetch packages, extensions, Git remotes, or telemetry.`,
+        ifYouBlock: `Blocking this stops ${name} from reaching package registries, remote repositories, or update servers. Local editing and offline builds continue working, but network-dependent tasks will fail.`,
+        reversible,
+        commonReasons: [
+          'Prevent IDE telemetry or automatic extension/runtime downloads.',
+          'Test how a local service or script behaves with no outbound internet.',
+        ],
+        safetyTier: 'caution',
+        tierNote: 'Package installs, remote Git operations, and cloud extensions will fail while blocked.',
+      };
+
+    case 'System':
+      return {
+        kind: 'impact',
+        networkRole: `${name} is a system utility or vendor service${
+          app.publisher && app.publisher !== 'Unknown Publisher' ? ` from ${app.publisher}` : ''
+        }.`,
+        ifYouBlock: `Blocking this stops ${name} from checking for updates, licensing, or cloud companion features. Core Windows networking should remain unaffected, though vendor-specific features may pause.`,
+        reversible,
+        commonReasons: [
+          'Stop background driver/vendor update checks or hardware companion telemetry.',
+          'Conserve background bandwidth on a metered connection.',
+        ],
+        safetyTier: 'caution',
+        tierNote: 'System utility — verify you do not rely on its background service before blocking.',
+      };
+
+    case 'Unknown':
+    default: {
+      const hasPublisher = Boolean(
+        app.publisher && app.publisher !== 'Unknown Publisher' && app.publisher.trim().length > 0
+      );
+      return {
+        kind: 'impact',
+        networkRole: hasPublisher
+          ? `${name} is a ${app.signed ? 'signed ' : ''}application from ${app.publisher}. GlassShark does not have a specific feature map for what this binary uses the network for.`
+          : `GlassShark cannot determine the exact network role of ${name} (${app.binaryName}) from its binary metadata alone.`,
+        ifYouBlock: `Blocking this cuts all outbound and inbound network access for ${name}. Any online features, sync, sign-in, or update checks inside this app will stop working until you allow it again.`,
+        reversible,
+        commonReasons: [
+          'Stop background check-ins or telemetry from an app you only use offline.',
+          'Test whether the app actually needs internet access to do its job.',
+        ],
+        safetyTier: 'caution',
+        tierNote:
+          'Exact dependencies are not known — if something in this app stops working after blocking, you can allow it again in one click.',
+      };
+    }
+  }
+}
 
 export interface ThreatExplanation {
   summary: string;

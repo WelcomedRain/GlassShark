@@ -11,7 +11,8 @@ import {
 } from 'lucide-react';
 import { NetworkApp, SecurityAlert } from '../types/network';
 import { formatBytes, formatRelativeTime, formatSpeed, formatTime } from '../utils/format';
-import { explainAppThreat } from '../utils/threatExplainer';
+import { explainAppImpact, explainAppThreat } from '../utils/threatExplainer';
+import { AppImpactPanel } from './AppImpactPanel';
 import { ThreatExplanationPanel } from './ThreatExplanationPanel';
 
 interface AppInspectorDrawerProps {
@@ -222,8 +223,10 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
             </div>
           </div>
 
-          {(app.riskLevel !== 'safe' || isPending) && (
+          {app.riskLevel !== 'safe' || isPending ? (
             <ThreatExplanationPanel explanation={explainAppThreat(app)} compact />
+          ) : (
+            <AppImpactPanel impact={explainAppImpact(app)} compact />
           )}
 
           {/* Live Throughput Readout */}
