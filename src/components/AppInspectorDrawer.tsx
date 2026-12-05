@@ -47,7 +47,7 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-[1px]"
+      className="fixed inset-x-0 bottom-0 top-8 z-50 flex justify-end bg-slate-950/45 backdrop-blur-[1px]"
       onClick={onClose}
     >
       <aside

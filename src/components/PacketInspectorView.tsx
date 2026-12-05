@@ -233,6 +233,7 @@ export const PacketInspectorView: React.FC<PacketInspectorViewProps> = ({
     ''
   );
   const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
+  const [selectedFrameSnapshot, setSelectedFrameSnapshot] = useState<CapturedFrame | null>(null);
   const [dnsOnlyFlagged, setDnsOnlyFlagged] = usePersistentState<boolean>(
     'prismwire_inspect_dnsFlagged',
     false
@@ -259,13 +260,17 @@ export const PacketInspectorView: React.FC<PacketInspectorViewProps> = ({
     if (selectedFrameId) {
       const found = filteredFrames.find((f) => f.id === selectedFrameId);
       if (found) return found;
+      // Preserve user's clicked frame even after the 140-frame ring buffer rolls past it
+      if (selectedFrameSnapshot && selectedFrameSnapshot.id === selectedFrameId) {
+        return selectedFrameSnapshot;
+      }
     }
     return (
       filteredFrames.find((f) => f.riskLevel !== 'safe') ??
       filteredFrames[0] ??
       null
     );
-  }, [filteredFrames, selectedFrameId]);
+  }, [filteredFrames, selectedFrameId, selectedFrameSnapshot]);
 
   const selectedLinkedApp = selectedFrame ? appMap.get(selectedFrame.appId) : undefined;
   const selectedThreatExplanation =
@@ -496,7 +501,9 @@ export const PacketInspectorView: React.FC<PacketInspectorViewProps> = ({
           ) : (
             <div className="flex items-center justify-between text-xs">
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                Inspecting encrypted DNS-over-TLS lookups resolved via 1.1.1.1:853
+                {typeof window !== 'undefined' && window.glasssharkDesktop?.isDesktop
+                  ? 'Live Windows DNS Client cache lookups (Get-DnsClientCache)'
+                  : 'Inspecting sample DNS lookups (browser preview mode)'}
               </span>
               <button
                 type="button"
@@ -540,14 +547,23 @@ export const PacketInspectorView: React.FC<PacketInspectorViewProps> = ({
                         colSpan={8}
                         className="py-10 text-center font-sans text-xs text-slate-500 dark:text-slate-400"
                       >
-                        No packets match your display filter.
+                        <div>No packets match your display filter.</div>
+                        {displayFilter.trim().toLowerCase() === 'dns' && dnsQueries.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setMode('dns')}
+                            className="mt-2 inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/10 px-3 py-1 text-xs font-medium text-sky-700 hover:bg-sky-500/15 dark:text-sky-300"
+                          >
+                            View {dnsQueries.length} cached lookups in DNS Query Log
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ) : (
                     filteredFrames.map((f) => {
                       const isSelected = selectedFrame?.id === f.id;
                       const rowTint = isSelected
-                        ? 'bg-sky-500/15'
+                        ? 'bg-sky-500/15 border-l-2 border-l-sky-500'
                         : f.dropped
                           ? 'bg-slate-500/[0.06] text-slate-400 line-through'
                           : f.riskLevel === 'suspicious'
@@ -561,8 +577,11 @@ export const PacketInspectorView: React.FC<PacketInspectorViewProps> = ({
                       return (
                         <tr
                           key={f.id}
-                          onClick={() => setSelectedFrameId(f.id)}
-                          className={`cursor-pointer transition-colors ${tokens.rowHover} ${rowTint}`}
+                          onClick={() => {
+                            setSelectedFrameId(f.id);
+                            setSelectedFrameSnapshot(f);
+                          }}
+                          className={`cursor-pointer ${tokens.rowHover} ${rowTint}`}
                         >
                           <td className="py-1.5 pl-3 pr-2 tabular-nums text-slate-500 dark:text-slate-400">
                             {f.frameNo}

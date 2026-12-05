@@ -7,6 +7,12 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.28] - 2026-12-04
+
+- Fixed blinking/jumping row highlights on the Inspect page when selecting a frame while live capture is running, and pinned the selected frame in the Protocol Dissector.
+- Fixed the **DNS Traffic** quick filter in the Live Packet Stream by emitting live Windows DNS Client cache lookups as `DNS` frames (with a quick link to the full DNS Query Log).
+- Fixed the Process Inspector drawer's close (`×`) button being partially covered by the Windows title bar controls in the top-right corner.
+
 ## [1.0.27] - 2026-12-04
 
 - Real persistent usage history across reboots stored locally as append-only hourly JSONL archives (`%APPDATA%\GlassShark\history`) with per-adapter NIC counter deltas, VPN double-count protection, sleep-gap accounting, and 12-month default retention.

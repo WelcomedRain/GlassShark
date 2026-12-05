@@ -638,15 +638,17 @@ export function mergeWindowsNetworkSnapshot(
 
   nextApps.sort((a, b) => b.inBps + b.outBps - (a.inBps + a.outBps));
 
-  // Merge live Windows DNS client cache records
+  // Merge live Windows DNS client cache records and emit DNS frames for the Packet Inspector
   const existingDnsKeys = new Set(prevDns.map((d) => `${d.domain}:${d.resolvedIp}`));
   const nextDns: DnsQueryRecord[] = [...prevDns];
+  let dnsFramesAdded = 0;
   for (const entry of dnsCache) {
     const k = `${entry.domain}:${entry.data}`;
     if (existingDnsKeys.has(k)) continue;
     existingDnsKeys.add(k);
     const qType: DnsQueryRecord['queryType'] =
       entry.type === 28 ? 'AAAA' : entry.type === 65 ? 'HTTPS' : 'A';
+    const isPriv = isPrivateIp(entry.data);
     nextDns.unshift({
       id: `wdns-${now}-${hashString(k).toString(36)}`,
       timestamp: now,
@@ -658,10 +660,37 @@ export function mergeWindowsNetworkSnapshot(
       resolver: 'Windows DNS Cache',
       status: entry.status === 0 ? 'NOERROR' : 'NXDOMAIN',
       latencyMs: 8,
-      country: isPrivateIp(entry.data) ? 'Local Network' : 'Internet',
-      countryCode: isPrivateIp(entry.data) ? 'LAN' : 'US',
+      country: isPriv ? 'Local Network' : 'Internet',
+      countryCode: isPriv ? 'LAN' : 'DNS',
       riskLevel: 'safe',
     });
+
+    if (dnsFramesAdded < 4) {
+      dnsFramesAdded += 1;
+      frames.push({
+        id: `win-dns-${now}-${frameNo}`,
+        frameNo: frameNo++,
+        timestamp: now,
+        appId: nextApps[0]?.id || 'windows-dns',
+        appName: 'Windows DNS Client',
+        binaryName: 'svchost.exe',
+        srcIp: snapshot.localIp || '127.0.0.1',
+        srcPort: 53000 + (hashString(k) % 10000),
+        dstIp: entry.data,
+        dstHost: entry.domain,
+        dstPort: 53,
+        country: isPriv ? 'Local Network' : 'Internet',
+        countryCode: isPriv ? 'LAN' : 'DNS',
+        asn: 'Windows DNS Client Cache',
+        protocol: 'DNS',
+        direction: 'outbound',
+        lengthBytes: 74 + Math.min(180, entry.domain.length),
+        riskLevel: 'safe',
+        dropped: false,
+        encrypted: false,
+        info: `DNS ${qType} ${entry.domain} → ${entry.data} (${entry.status === 0 ? 'NOERROR' : 'NXDOMAIN'})`,
+      });
+    }
   }
 
   // Build live external destinations list for This PC from active Windows sockets
