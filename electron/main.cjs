@@ -25,12 +25,15 @@ const TRAY_ICON_PATH = path.join(__dirname, '..', 'build', 'tray-icon.png');
 
 const MIN_WIN_WIDTH = 420;
 const MIN_WIN_HEIGHT = 260;
+const MIN_COMPACT_WIDTH = 520;
+const MIN_COMPACT_HEIGHT = 96;
 const TASKBAR_SNAP_PX = 14;
 const VALID_FOCUS_TABS = new Set(['graph', 'map', 'devices', 'speed', 'usage', 'hardware']);
 const DEFAULT_MODE_BOUNDS = {
   expanded: { width: 1360, height: 860 },
   focus: { width: 980, height: 340 },
   dashboard: { width: 1520, height: 920 },
+  compact: { width: 880, height: 108 },
 };
 const DEFAULT_FOCUS_VIEW_BOUNDS = {
   graph: { width: 980, height: 340 },
@@ -96,7 +99,7 @@ function getBoundsStorePath() {
   return path.join(app.getPath('userData'), 'window-bounds.json');
 }
 
-function isValidBoundsObj(b) {
+function isValidBoundsObj(b, minHeight = MIN_WIN_HEIGHT, minWidth = MIN_WIN_WIDTH) {
   return Boolean(
     b &&
       typeof b === 'object' &&
@@ -104,13 +107,13 @@ function isValidBoundsObj(b) {
       typeof b.height === 'number' &&
       Number.isFinite(b.width) &&
       Number.isFinite(b.height) &&
-      b.width >= MIN_WIN_WIDTH &&
-      b.height >= MIN_WIN_HEIGHT
+      b.width >= minWidth &&
+      b.height >= minHeight
   );
 }
 
-function normalizeBoundsEntry(b, fallback) {
-  if (!isValidBoundsObj(b)) return { ...fallback };
+function normalizeBoundsEntry(b, fallback, minHeight = MIN_WIN_HEIGHT, minWidth = MIN_WIN_WIDTH) {
+  if (!isValidBoundsObj(b, minHeight, minWidth)) return { ...fallback };
   const out = {
     width: Math.round(b.width),
     height: Math.round(b.height),
@@ -140,6 +143,7 @@ function loadModeBoundsStore() {
     expanded: { ...DEFAULT_MODE_BOUNDS.expanded },
     focus: { ...DEFAULT_MODE_BOUNDS.focus },
     dashboard: { ...DEFAULT_MODE_BOUNDS.dashboard },
+    compact: { ...DEFAULT_MODE_BOUNDS.compact },
     focusViews: buildDefaultFocusViews(null),
     dashboardViews: { default: { ...DEFAULT_MODE_BOUNDS.dashboard } },
   };
@@ -182,7 +186,9 @@ function loadModeBoundsStore() {
       }
       modeBoundsStore = {
         activeMode:
-          parsed.activeMode === 'focus' || parsed.activeMode === 'dashboard'
+          parsed.activeMode === 'focus' ||
+          parsed.activeMode === 'dashboard' ||
+          parsed.activeMode === 'compact'
             ? parsed.activeMode
             : 'expanded',
         activeFocusTab: VALID_FOCUS_TABS.has(parsed.activeFocusTab)
@@ -192,6 +198,12 @@ function loadModeBoundsStore() {
         expanded: normalizeBoundsEntry(parsed.expanded, DEFAULT_MODE_BOUNDS.expanded),
         focus: normalizeBoundsEntry(parsed.focus, DEFAULT_MODE_BOUNDS.focus),
         dashboard: normalizeBoundsEntry(parsed.dashboard, DEFAULT_MODE_BOUNDS.dashboard),
+        compact: normalizeBoundsEntry(
+          parsed.compact,
+          DEFAULT_MODE_BOUNDS.compact,
+          MIN_COMPACT_HEIGHT,
+          MIN_COMPACT_WIDTH
+        ),
         focusViews,
         dashboardViews,
       };
@@ -228,7 +240,15 @@ function writeModeBoundsStore(immediate = false) {
   boundsWriteTimer = setTimeout(flush, 250);
 }
 
-function clampBoundsToWorkArea(rawBounds, { snapToTaskbar = false, constrainX = false } = {}) {
+function clampBoundsToWorkArea(
+  rawBounds,
+  {
+    snapToTaskbar = false,
+    constrainX = false,
+    minWidth = MIN_WIN_WIDTH,
+    minHeight = MIN_WIN_HEIGHT,
+  } = {}
+) {
   const probe = {
     x: typeof rawBounds.x === 'number' ? Math.round(rawBounds.x) : 0,
     y: typeof rawBounds.y === 'number' ? Math.round(rawBounds.y) : 0,
@@ -242,8 +262,8 @@ function clampBoundsToWorkArea(rawBounds, { snapToTaskbar = false, constrainX = 
       : screen.getPrimaryDisplay();
   const wa = display.workArea;
 
-  const width = Math.min(Math.max(probe.width, MIN_WIN_WIDTH), wa.width);
-  const height = Math.min(Math.max(probe.height, MIN_WIN_HEIGHT), wa.height);
+  const width = Math.min(Math.max(probe.width, minWidth), wa.width);
+  const height = Math.min(Math.max(probe.height, minHeight), wa.height);
 
   let x =
     typeof rawBounds.x === 'number'
@@ -295,7 +315,8 @@ function enforceTaskbarBoundary(win, { isResize = false, snapToTaskbar = false }
     }
     if (nextY + nextHeight > bottomLimit) {
       const available = bottomLimit - nextY;
-      if (available >= MIN_WIN_HEIGHT) {
+      const minAllowedHeight = currentViewMode === 'compact' ? MIN_COMPACT_HEIGHT : MIN_WIN_HEIGHT;
+      if (available >= minAllowedHeight) {
         nextHeight = available;
       } else {
         nextHeight = Math.min(nextHeight, wa.height);
@@ -354,11 +375,13 @@ function saveWindowBounds(win, explicitMode, explicitFocusTab) {
     return;
   }
   const mode = explicitMode || currentViewMode;
-  if (mode !== 'expanded' && mode !== 'focus' && mode !== 'dashboard') return;
+  if (mode !== 'expanded' && mode !== 'focus' && mode !== 'dashboard' && mode !== 'compact') return;
 
   const store = loadModeBoundsStore();
   const bounds = win.getBounds();
-  if (!isValidBoundsObj(bounds)) return;
+  const minH = mode === 'compact' ? MIN_COMPACT_HEIGHT : MIN_WIN_HEIGHT;
+  const minW = mode === 'compact' ? MIN_COMPACT_WIDTH : MIN_WIN_WIDTH;
+  if (!isValidBoundsObj(bounds, minH, minW)) return;
   const entry = {
     x: bounds.x,
     y: bounds.y,
@@ -377,6 +400,8 @@ function saveWindowBounds(win, explicitMode, explicitFocusTab) {
     store.dashboardViews[dashId] = entry;
     store.dashboard = entry;
     store.activeDashboardId = dashId;
+  } else if (mode === 'compact') {
+    store.compact = entry;
   } else {
     store.expanded = entry;
   }
@@ -413,7 +438,10 @@ function applyViewModeBounds(nextMode, nextSubKey) {
   const dashboardChanged =
     prevMode === 'dashboard' && nextMode === 'dashboard' && prevDashboardId !== targetDashboardId;
   if (
-    (prevMode === 'expanded' || prevMode === 'focus' || prevMode === 'dashboard') &&
+    (prevMode === 'expanded' ||
+      prevMode === 'focus' ||
+      prevMode === 'dashboard' ||
+      prevMode === 'compact') &&
     (modeChanged || focusTabChanged || dashboardChanged)
   ) {
     saveWindowBounds(
@@ -430,11 +458,6 @@ function applyViewModeBounds(nextMode, nextSubKey) {
     currentDashboardId = targetDashboardId;
   }
 
-  // Compact mode leaves native bounds unchanged per user preference
-  if (nextMode === 'compact') {
-    return true;
-  }
-
   const store = loadModeBoundsStore();
   store.activeMode = nextMode;
   if (nextMode === 'focus') {
@@ -444,19 +467,29 @@ function applyViewModeBounds(nextMode, nextSubKey) {
   }
   writeModeBoundsStore();
 
+  const isCompactTarget = nextMode === 'compact';
+  mainWindow.setMinimumSize(
+    isCompactTarget ? MIN_COMPACT_WIDTH : MIN_WIN_WIDTH,
+    isCompactTarget ? MIN_COMPACT_HEIGHT : MIN_WIN_HEIGHT
+  );
+
   const savedEntry =
-    nextMode === 'focus'
-      ? (store.focusViews && store.focusViews[targetFocusTab]) ||
-        DEFAULT_FOCUS_VIEW_BOUNDS[targetFocusTab] ||
-        DEFAULT_MODE_BOUNDS.focus
-      : nextMode === 'dashboard'
-        ? (store.dashboardViews && store.dashboardViews[targetDashboardId]) ||
-          store.dashboard ||
-          DEFAULT_MODE_BOUNDS.dashboard
-        : store.expanded || DEFAULT_MODE_BOUNDS.expanded;
+    nextMode === 'compact'
+      ? store.compact || DEFAULT_MODE_BOUNDS.compact
+      : nextMode === 'focus'
+        ? (store.focusViews && store.focusViews[targetFocusTab]) ||
+          DEFAULT_FOCUS_VIEW_BOUNDS[targetFocusTab] ||
+          DEFAULT_MODE_BOUNDS.focus
+        : nextMode === 'dashboard'
+          ? (store.dashboardViews && store.dashboardViews[targetDashboardId]) ||
+            store.dashboard ||
+            DEFAULT_MODE_BOUNDS.dashboard
+          : store.expanded || DEFAULT_MODE_BOUNDS.expanded;
   const target = clampBoundsToWorkArea(savedEntry, {
     snapToTaskbar: false,
     constrainX: true,
+    minWidth: isCompactTarget ? MIN_COMPACT_WIDTH : MIN_WIN_WIDTH,
+    minHeight: isCompactTarget ? MIN_COMPACT_HEIGHT : MIN_WIN_HEIGHT,
   });
 
   isApplyingBounds = true;
@@ -779,25 +812,32 @@ function createTray() {
 function createMainWindow() {
   const store = loadModeBoundsStore();
   currentViewMode =
-    store.activeMode === 'focus' || store.activeMode === 'dashboard'
+    store.activeMode === 'focus' ||
+    store.activeMode === 'dashboard' ||
+    store.activeMode === 'compact'
       ? store.activeMode
       : 'expanded';
   currentFocusTab = VALID_FOCUS_TABS.has(store.activeFocusTab) ? store.activeFocusTab : 'graph';
   currentDashboardId = sanitizeDashboardId(store.activeDashboardId);
+  const isCompactStart = currentViewMode === 'compact';
   const startupEntry =
-    currentViewMode === 'focus'
-      ? (store.focusViews && store.focusViews[currentFocusTab]) ||
-        DEFAULT_FOCUS_VIEW_BOUNDS[currentFocusTab] ||
-        DEFAULT_MODE_BOUNDS.focus
-      : currentViewMode === 'dashboard'
-        ? (store.dashboardViews && store.dashboardViews[currentDashboardId]) ||
-          store.dashboard ||
-          DEFAULT_MODE_BOUNDS.dashboard
-        : store.expanded || DEFAULT_MODE_BOUNDS.expanded;
-  const initialBounds = clampBoundsToWorkArea(
-    startupEntry,
-    { snapToTaskbar: false, constrainX: true }
-  );
+    isCompactStart
+      ? store.compact || DEFAULT_MODE_BOUNDS.compact
+      : currentViewMode === 'focus'
+        ? (store.focusViews && store.focusViews[currentFocusTab]) ||
+          DEFAULT_FOCUS_VIEW_BOUNDS[currentFocusTab] ||
+          DEFAULT_MODE_BOUNDS.focus
+        : currentViewMode === 'dashboard'
+          ? (store.dashboardViews && store.dashboardViews[currentDashboardId]) ||
+            store.dashboard ||
+            DEFAULT_MODE_BOUNDS.dashboard
+          : store.expanded || DEFAULT_MODE_BOUNDS.expanded;
+  const initialBounds = clampBoundsToWorkArea(startupEntry, {
+    snapToTaskbar: false,
+    constrainX: true,
+    minWidth: isCompactStart ? MIN_COMPACT_WIDTH : MIN_WIN_WIDTH,
+    minHeight: isCompactStart ? MIN_COMPACT_HEIGHT : MIN_WIN_HEIGHT,
+  });
   const windowIcon = loadNativeImageFromCandidates([ICON_PNG_PATH, ICON_ICO_PATH]);
 
   mainWindow = new BrowserWindow({
@@ -805,8 +845,8 @@ function createMainWindow() {
     height: initialBounds.height,
     x: initialBounds.x,
     y: initialBounds.y,
-    minWidth: MIN_WIN_WIDTH,
-    minHeight: MIN_WIN_HEIGHT,
+    minWidth: isCompactStart ? MIN_COMPACT_WIDTH : MIN_WIN_WIDTH,
+    minHeight: isCompactStart ? MIN_COMPACT_HEIGHT : MIN_WIN_HEIGHT,
     title: 'GlassShark — Network Monitor & Firewall',
     icon: windowIcon && !windowIcon.isEmpty() ? windowIcon : undefined,
     backgroundColor: '#0B1120',

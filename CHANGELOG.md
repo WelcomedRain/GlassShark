@@ -7,6 +7,10 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.38] - 2026-12-06
+
+- Fixed **Compact** view floating inside a full-size white window: Electron now shrinks the native window to a dedicated, remembered compact bar size (`880×108`, `minHeight: 96`) and renders the traffic bar edge-to-edge with a slim draggable title strip clear of the Windows window controls.
+
 ## [1.0.37] - 2026-12-06
 
 - Styled the Graph page's **Inbound** and **Outbound** filter buttons to match their chart ribbon colors (sky blue for Inbound, amber for Outbound).
