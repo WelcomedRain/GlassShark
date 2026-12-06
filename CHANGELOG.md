@@ -7,6 +7,11 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.36] - 2026-12-05
+
+- Made main-process `seenAppsTouch().added` the cross-window authority for newly seen apps in `useNetworkMonitor.ts` (keeping the per-window `seenWinAppsRef` as a fast-path cache), preventing duplicate in-app alerts when Focus widgets are open alongside the main window.
+- Updated the **"Why GlassShark?"** copy in `README.md`.
+
 ## [1.0.35] - 2026-12-05
 
 - Extended the neutral blocking-impact layer (`explainAppImpact`) to every remaining app surface: **Graph** (expandable **Impact** / **Hide impact** row using `AppImpactPanel`), **World Map** (compact neutral inline block shown for both allowed and blocked safe apps), and **Inspect** (neutral 3-part stream context card).

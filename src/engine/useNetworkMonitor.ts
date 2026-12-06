@@ -1150,16 +1150,40 @@ export function useNetworkMonitor() {
           winFirstPollDoneRef.current = true;
         } else {
           const policy = threatPolicyRef.current;
+          // Use main-process seenAppsTouch().added as the cross-window authority for "genuinely new"
+          // so multiple renderers (main + Focus widgets) never independently alert on the same app.
+          let addedByMain: Set<string> | null = null;
+          if (desktopApi.seenAppsTouch && tickKeys.length > 0) {
+            try {
+              const touchRes = await desktopApi.seenAppsTouch(tickKeys, now, false);
+              if (cancelled) return;
+              addedByMain = new Set(Array.isArray(touchRes?.added) ? touchRes.added : []);
+            } catch {
+              addedByMain = null;
+            }
+          }
+
+          let fallbackChanged = false;
           const genuinelyNewApps = merged.newApps.filter((app) => {
             const key = getWindowsAppKey(app.path, app.binaryName);
             const trustKey = getTrustedAppKey(app.path, app.binaryName);
-            const alreadySeen =
+            const alreadySeenLocal =
               seenWinAppsRef.current.has(key) || seenWinAppsRef.current.has(trustKey);
-            if (!alreadySeen) {
-              seenWinAppsRef.current.add(key);
-              seenWinAppsRef.current.add(trustKey);
+
+            // Always keep per-window ref warm as a fast-path cache
+            seenWinAppsRef.current.add(key);
+            seenWinAppsRef.current.add(trustKey);
+
+            let isGenuinelyNew: boolean;
+            if (addedByMain !== null) {
+              // Authoritative main-process check: both exact key and normalized trustKey must be newly added
+              isGenuinelyNew = !alreadySeenLocal && addedByMain.has(key) && addedByMain.has(trustKey);
+            } else {
+              if (!alreadySeenLocal) fallbackChanged = true;
+              isGenuinelyNew = !alreadySeenLocal;
             }
-            if (alreadySeen) return false;
+
+            if (!isGenuinelyNew) return false;
             // Never alert on GlassShark's own binary
             if (app.binaryName.toLowerCase() === 'glassshark.exe') return false;
             // Suppress routine "first network activity" alerts for user-trusted or built-in Windows core apps unless suspicious
@@ -1174,10 +1198,8 @@ export function useNetworkMonitor() {
             }
             return true;
           });
-          // Always touch active keys in main-process store (merge with max(lastSeenMs); 2s add-flush / 60s refresh-flush)
-          if (desktopApi.seenAppsTouch && tickKeys.length > 0) {
-            desktopApi.seenAppsTouch(tickKeys, now, false).catch(() => {});
-          } else if (genuinelyNewApps.length > 0) {
+
+          if (addedByMain === null && fallbackChanged) {
             persistSeenWindowsApps(seenWinAppsRef.current);
           }
 
