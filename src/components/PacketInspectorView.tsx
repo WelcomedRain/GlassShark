@@ -30,7 +30,7 @@ import {
   formatSpeed,
   formatTime,
 } from '../utils/format';
-import { explainAppThreat } from '../utils/threatExplainer';
+import { explainAppImpact, explainAppThreat } from '../utils/threatExplainer';
 
 interface PacketInspectorViewProps {
   frames: CapturedFrame[];
@@ -276,6 +276,10 @@ export const PacketInspectorView: React.FC<PacketInspectorViewProps> = ({
   const selectedThreatExplanation =
     selectedLinkedApp && selectedLinkedApp.riskLevel !== 'safe'
       ? explainAppThreat(selectedLinkedApp)
+      : null;
+  const selectedAppImpact =
+    selectedLinkedApp && !selectedThreatExplanation
+      ? explainAppImpact(selectedLinkedApp)
       : null;
 
   const filteredDns = useMemo(() => {
@@ -784,6 +788,42 @@ export const PacketInspectorView: React.FC<PacketInspectorViewProps> = ({
                           </span>
                           <span className="text-slate-600 dark:text-slate-300">
                             {selectedThreatExplanation.ifYouBlock}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ) : selectedAppImpact ? (
+                    <div
+                      className={`rounded-lg border p-3 text-xs space-y-2 ${
+                        selectedAppImpact.safetyTier === 'do-not-block'
+                          ? 'border-amber-500/35 bg-amber-500/[0.06] dark:border-amber-400/30 dark:bg-amber-500/[0.08]'
+                          : 'border-slate-200 bg-slate-50/80 dark:border-slate-700/80 dark:bg-slate-800/40'
+                      }`}
+                    >
+                      <div
+                        className={`flex items-center gap-1.5 font-semibold ${
+                          selectedAppImpact.safetyTier === 'do-not-block'
+                            ? 'text-amber-800 dark:text-amber-300'
+                            : 'text-slate-800 dark:text-slate-100'
+                        }`}
+                      >
+                        <ShieldCheck className="h-4 w-4 shrink-0" />
+                        {selectedAppImpact.safetyTier === 'do-not-block'
+                          ? 'System-critical · Do not block'
+                          : selectedAppImpact.safetyTier === 'caution'
+                            ? 'Review before blocking'
+                            : 'Low impact to block'}
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-slate-700 dark:text-slate-300">
+                        {selectedAppImpact.networkRole}
+                      </p>
+                      <div className="grid grid-cols-1 gap-1.5 pt-1 text-[11px]">
+                        <div>
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            If you block:{' '}
+                          </span>
+                          <span className="text-slate-600 dark:text-slate-300">
+                            {selectedAppImpact.ifYouBlock}
                           </span>
                         </div>
                       </div>

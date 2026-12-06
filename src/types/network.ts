@@ -9,7 +9,7 @@ export type ActiveTab =
   | 'hardware'
   | 'alerts';
 
-export type FirewallMode = 'click-to-block' | 'ask-to-connect' | 'block-all';
+export type FirewallMode = 'click-to-block' | 'block-all';
 
 export type AppFirewallState = 'allowed' | 'blocked' | 'pending';
 
@@ -250,7 +250,7 @@ export interface ThreatProtectionPolicy {
   /** Tier 1: Auto-block known C2 hosts, Temp-folder unsigned exfiltration, cryptojackers, and port scans */
   autoBlockHighConfidence: boolean;
   /** Tier 2: How to handle ambiguous behavioral anomalies (never silently auto-blocked) */
-  behaviorAnomalyAction: 'alert-only' | 'ask-to-connect';
+  behaviorAnomalyAction: 'alert-only';
   /** Display live intervention popups with instant Allow/Block overrides (paused while Snoozed) */
   showThreatPopups: boolean;
 }

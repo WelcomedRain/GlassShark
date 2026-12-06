@@ -7,6 +7,12 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.35] - 2026-12-05
+
+- Extended the neutral blocking-impact layer (`explainAppImpact`) to every remaining app surface: **Graph** (expandable **Impact** / **Hide impact** row using `AppImpactPanel`), **World Map** (compact neutral inline block shown for both allowed and blocked safe apps), and **Inspect** (neutral 3-part stream context card).
+- Removed remaining dead `pendingApps` and `'ask-to-connect'` type/state leftovers across `FirewallView`, `App`, `useNetworkMonitor`, and `types/network.ts`.
+- Updated `README.md` with the new **"Why GlassShark?"** positioning copy and an embedded `Dropbox.exe` Process Inspector screenshot.
+
 ## [1.0.34] - 2026-12-05
 
 - Finished removing leftover **Ask to Connect** UI surfaces: removed the unused **Hold & Ask to Connect** toggle under Tier 2 Behavioral Anomalies, the dead **Pending Ask-to-Connect Queue**, and stale `"Mode: Ask to Connect"` status labels.

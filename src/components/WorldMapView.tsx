@@ -37,7 +37,7 @@ import { NetworkApp, RemoteHost } from '../types/network';
 import type { WindowsVpnStatus } from '../types/desktop';
 import { ThemeTokens } from '../types/theme';
 import { formatBytes, formatSpeed, useSpeedUnit } from '../utils/format';
-import { explainAppThreat } from '../utils/threatExplainer';
+import { explainAppImpact, explainAppThreat } from '../utils/threatExplainer';
 
 interface WorldMapViewProps {
   apps: NetworkApp[];
@@ -881,6 +881,7 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
         ) : (
           activeSelectedCountry.connections.map(({ host, app, isBlocked, isFlagged }) => {
             const explanation = isFlagged ? explainAppThreat(app) : null;
+            const impact = !isFlagged ? explainAppImpact(app) : null;
             return (
               <div
                 key={`${app.id}-${host.id}`}
@@ -923,6 +924,31 @@ export const WorldMapView: React.FC<WorldMapViewProps> = ({
                       {explanation.recommendedLabel}
                     </div>
                     <p className="mt-0.5">{explanation.summary}</p>
+                  </div>
+                )}
+
+                {impact && (
+                  <div
+                    className={`rounded-md border px-2.5 py-2 text-[11px] leading-relaxed text-slate-700 dark:text-slate-300 ${
+                      impact.safetyTier === 'do-not-block'
+                        ? 'border-amber-500/35 bg-amber-500/[0.06] dark:border-amber-400/30 dark:bg-amber-500/[0.08]'
+                        : 'border-slate-200 bg-slate-50/80 dark:border-slate-700/80 dark:bg-slate-800/40'
+                    }`}
+                  >
+                    <div
+                      className={`font-semibold ${
+                        impact.safetyTier === 'do-not-block'
+                          ? 'text-amber-800 dark:text-amber-300'
+                          : 'text-slate-800 dark:text-slate-100'
+                      }`}
+                    >
+                      {impact.safetyTier === 'do-not-block'
+                        ? 'System-critical · Do not block'
+                        : impact.safetyTier === 'caution'
+                          ? 'Review before blocking'
+                          : 'Low impact to block'}
+                    </div>
+                    <p className="mt-0.5">{impact.ifYouBlock}</p>
                   </div>
                 )}
 

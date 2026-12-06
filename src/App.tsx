@@ -1892,7 +1892,6 @@ export default function App() {
           apps={monitor.apps}
           customRules={monitor.customRules}
           firewallMode={monitor.firewallMode}
-          pendingApps={monitor.pendingApps}
           activeThreatCount={monitor.activeThreatCount}
           threatPolicy={monitor.threatPolicy}
           onUpdateThreatPolicy={monitor.updateThreatPolicy}

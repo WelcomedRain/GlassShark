@@ -32,7 +32,8 @@ import {
 } from '../types/network';
 import { DesignLayoutId, ThemeTokens } from '../types/theme';
 import { formatBytes, formatSpeed, formatTime, SpeedUnit, useSpeedUnit } from '../utils/format';
-import { explainAlert, explainAppThreat } from '../utils/threatExplainer';
+import { explainAlert, explainAppImpact, explainAppThreat } from '../utils/threatExplainer';
+import { AppImpactPanel } from './AppImpactPanel';
 import { ThreatExplanationPanel } from './ThreatExplanationPanel';
 import { GraphDisplayMode, TrafficGraphCanvas } from './TrafficGraphCanvas';
 
@@ -939,7 +940,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
                               </span>
                               <span aria-hidden="true">·</span>
                               <span className="truncate max-w-[130px]">{app.publisher}</span>
-                              {isFlagged && (
+                              {isFlagged ? (
                                 <>
                                   <span aria-hidden="true">·</span>
                                   <span
@@ -961,6 +962,21 @@ export const GraphView: React.FC<GraphViewProps> = ({
                                   >
                                     <HelpCircle className="h-3 w-3" />
                                     {isExplaining ? 'Hide risk' : 'Why flagged?'}
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExplainedAppId(isExplaining ? null : app.id)
+                                    }
+                                    className="inline-flex items-center gap-1 font-medium text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 whitespace-nowrap"
+                                    title="See what stops working if you block this app"
+                                  >
+                                    <HelpCircle className="h-3 w-3" />
+                                    {isExplaining ? 'Hide impact' : 'Impact'}
                                   </button>
                                 </>
                               )}
@@ -1024,10 +1040,14 @@ export const GraphView: React.FC<GraphViewProps> = ({
                           </div>
                         </td>
                       </tr>
-                      {isFlagged && isExplaining && (
+                      {isExplaining && (
                         <tr className={tokens.surfaceSubtle}>
                           <td colSpan={5} className="p-3.5">
-                            <ThreatExplanationPanel explanation={explainAppThreat(app)} compact />
+                            {isFlagged ? (
+                              <ThreatExplanationPanel explanation={explainAppThreat(app)} compact />
+                            ) : (
+                              <AppImpactPanel impact={explainAppImpact(app)} compact />
+                            )}
                           </td>
                         </tr>
                       )}

@@ -20,7 +20,15 @@
 
 ## Why GlassShark?
 
-Modern Windows systems constantly open dozens of background connections—updaters, cloud sync services, browsers, telemetry agents, and smart-home LAN devices. **GlassShark** gives you clean, instant visibility into what your PC and local network are talking to, with one-click Windows Firewall control and zero cloud telemetry.
+Modern Windows systems constantly open dozens of background connections from updaters, cloud sync services, browsers, telemetry agents, and smart-home LAN devices. Seeing that list is the easy part, and it's where most tools stop. The question that actually matters comes next: this process is sending data somewhere I don't recognize... is it dangerous, and what happens if I stop it?
+
+That's the question GlassShark is built around. For every application it shows what the connection is for, what breaks if you block it, and what you're accepting if you allow it. All of it in plain language, computed locally, with no API key and no account. The answer isn't always definitive, and it doesn't pretend to be. But it should be enough to decide.
+
+And GlassShark isn't only for threat response. Blocking something safe is just as legitimate a reason to use it. Telemetry you'd rather not send, an updater you don't want running on a metered connection, a sync client you'd like on your own schedule. GlassShark writes real Windows Defender Firewall rules for any of it, tells you the cost before you commit, and keeps everything that has permission and everything that doesn't, in one list.
+
+<p align="center">
+  <img src="docs/screenshots/app-inspector-impact.png" alt="GlassShark Process Inspector showing blocking impact for Dropbox.exe" width="460" />
+</p>
 
 ---
 

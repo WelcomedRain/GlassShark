@@ -1731,9 +1731,7 @@ export function useNetworkMonitor() {
     const modeLabel =
       mode === 'block-all'
         ? 'Internet paused — outbound PC traffic on hold'
-        : mode === 'ask-to-connect'
-          ? 'Ask to Connect mode enabled'
-          : 'Click to Block mode active';
+        : 'Click to Block mode active';
 
     pendingMarkersRef.current.push({
       id: `mk-mode-${now}`,
@@ -2101,12 +2099,6 @@ export function useNetworkMonitor() {
       } else if (scenario.tier === 'high-confidence' && policy.autoBlockHighConfidence) {
         initialState = 'blocked';
         actionTaken = 'auto-blocked';
-      } else if (
-        mode === 'ask-to-connect' ||
-        (scenario.tier === 'behavioral' && policy.behaviorAnomalyAction === 'ask-to-connect')
-      ) {
-        initialState = 'pending';
-        actionTaken = 'held-pending';
       } else {
         initialState = 'allowed';
         actionTaken = 'alerted-allowed';
@@ -2196,9 +2188,7 @@ export function useNetworkMonitor() {
       const outcomeSuffix =
         actionTaken === 'auto-blocked'
           ? ' Automatically blocked by Tier 1 protection (one-click Allow override available).'
-          : actionTaken === 'held-pending'
-            ? ' Connection held pending your Firewall approval.'
-            : ' Allowed while flagged (Tier 2 behavioral anomaly—review before blocking).';
+          : ' Allowed while flagged (Tier 2 behavioral anomaly—review before blocking).';
 
       setAlerts((prev) => [
         {

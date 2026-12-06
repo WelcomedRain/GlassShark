@@ -29,7 +29,6 @@ interface FirewallViewProps {
   apps: NetworkApp[];
   customRules: CustomFirewallRule[];
   firewallMode: FirewallMode;
-  pendingApps: NetworkApp[];
   activeThreatCount: number;
   threatPolicy: ThreatProtectionPolicy;
   onUpdateThreatPolicy: (patch: Partial<ThreatProtectionPolicy>) => void;
@@ -71,7 +70,6 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
   apps,
   customRules,
   firewallMode,
-  pendingApps,
   activeThreatCount,
   threatPolicy,
   onUpdateThreatPolicy,
@@ -453,7 +451,7 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
               ) : (
                 filteredApps.map((app) => {
                   const isBlocked = app.firewallState === 'blocked';
-                  const isFlagged = app.riskLevel !== 'safe' || app.firewallState === 'pending';
+                  const isFlagged = app.riskLevel !== 'safe';
                   const isExplaining = explainedRuleAppId === app.id;
                   return (
                     <React.Fragment key={app.id}>
