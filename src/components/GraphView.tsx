@@ -339,20 +339,38 @@ export const GraphView: React.FC<GraphViewProps> = ({
               { id: 'inbound', label: 'Inbound' },
               { id: 'outbound', label: 'Outbound' },
             ] as { id: TrafficChannel; label: string }[]
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setChannel(item.id)}
-              className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-                channel === item.id
-                  ? tokens.segmentedActive
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+          ).map((item) => {
+            const isActive = channel === item.id;
+            const colorCls =
+              item.id === 'inbound'
+                ? isActive
+                  ? 'bg-sky-500/15 text-sky-700 shadow-xs ring-1 ring-inset ring-sky-500/35 dark:bg-sky-500/20 dark:text-sky-300 dark:ring-sky-400/40'
+                  : 'text-sky-600/85 hover:text-sky-700 dark:text-sky-400/85 dark:hover:text-sky-300'
+                : item.id === 'outbound'
+                  ? isActive
+                    ? 'bg-amber-500/15 text-amber-700 shadow-xs ring-1 ring-inset ring-amber-500/35 dark:bg-amber-500/20 dark:text-amber-300 dark:ring-amber-400/40'
+                    : 'text-amber-600/85 hover:text-amber-700 dark:text-amber-400/85 dark:hover:text-amber-300'
+                  : isActive
+                    ? tokens.segmentedActive
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200';
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setChannel(item.id)}
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${colorCls}`}
+              >
+                {item.id !== 'all' && (
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      item.id === 'inbound' ? 'bg-sky-500' : 'bg-amber-500'
+                    }`}
+                  />
+                )}
+                {item.label}
+              </button>
+            );
+          })}
         </div>
 
         {/* Speed unit toggle (MB/s vs Mbps) */}
@@ -1439,6 +1457,20 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
   const activeMarkerKey = selectedChartMarker?.alertId ?? selectedChartMarker?.id ?? null;
 
+  const appsRibbonEstimateBanner =
+    displayMode === 'stacked' ? (
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/70 px-4 py-1.5 text-[11px] text-slate-600 dark:border-slate-800/80 dark:bg-slate-900/40 dark:text-slate-400 shrink-0">
+        <span className="inline-flex items-center gap-1.5">
+          <Info className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+          <span>
+            Machine totals are <strong>measured</strong> from Windows NIC counters. Per-app
+            ribbons apportion total NIC throughput by each app&apos;s share of open sockets and are{' '}
+            <strong>estimates</strong>, not measured per-process byte counts.
+          </span>
+        </span>
+      </div>
+    ) : null;
+
   // FOCUS VIEW:
   // Standalone resizable chart box: Header row (selectors + Expand, Alerts + Pause + Resize/Minimize) ->
   // 4 center-justified telemetry displays across full width -> Dynamically sized Scrolling Graph ->
@@ -1449,6 +1481,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
         {selectorRow}
         <div className="shrink-0">{telemetryStrip}</div>
         {flaggedInspectorBar}
+        {appsRibbonEstimateBanner}
         <div className="flex-1 min-h-[200px] flex flex-col px-2 pt-2 pb-1 overflow-hidden">
           <TrafficGraphCanvas
             history={history}
@@ -1480,6 +1513,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
           <div className="lg:col-span-8 space-y-5 min-w-0">
             <section className={panelFrameClass}>
               {selectorRow}
+              {appsRibbonEstimateBanner}
               <div className="h-[clamp(210px,34vh,520px)] flex flex-col px-2 py-2">
                 <TrafficGraphCanvas
                   history={history}
@@ -1515,6 +1549,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
       <section className={panelFrameClass}>
         {selectorRow}
+        {appsRibbonEstimateBanner}
         <div
           className={`${
             isInstrument

@@ -7,6 +7,11 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.37] - 2026-12-06
+
+- Styled the Graph page's **Inbound** and **Outbound** filter buttons to match their chart ribbon colors (sky blue for Inbound, amber for Outbound).
+- Added an inline estimate note in **Apps Ribbon** mode on the Graph page (matching the Usage page disclaimer) clarifying that machine totals are measured from Windows NIC counters while per-app ribbons are apportioned estimates by open socket share. Hidden in **In / Out** mode where totals are directly measured.
+
 ## [1.0.36] - 2026-12-05
 
 - Made main-process `seenAppsTouch().added` the cross-window authority for newly seen apps in `useNetworkMonitor.ts` (keeping the per-window `seenWinAppsRef` as a fast-path cache), preventing duplicate in-app alerts when Focus widgets are open alongside the main window.
