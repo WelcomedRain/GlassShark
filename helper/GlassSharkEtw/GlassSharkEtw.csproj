@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- -windows so the platform analyzer knows WindowsIdentity and the
+         advapi32 interop are in scope. This helper is Windows-only by nature. -->
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <AssemblyName>glassshark-etw</AssemblyName>
+    <RootNamespace>GlassShark.Etw</RootNamespace>
+
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+
+    <!-- NativeAOT: one self-contained exe, no .NET runtime on the user's machine,
+         no native Node addon in the Electron app. See spec section 2. -->
+    <PublishAot>true</PublishAot>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <StackTraceSupport>false</StackTraceSupport>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <IlcOptimizationPreference>Speed</IlcOptimizationPreference>
+
+    <!-- Nothing but NDJSON may ever reach stdout. -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+</Project>

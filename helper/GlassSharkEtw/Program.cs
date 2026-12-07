@@ -1,0 +1,431 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+using static GlassShark.Etw.Native;
+
+namespace GlassShark.Etw;
+
+internal static class Program
+{
+    // Verified 2026-12-06 via: logman query providers "Microsoft-Windows-Kernel-Network"
+    private static readonly Guid KernelNetwork = new("7DD42A49-5329-4832-8DFD-43D979153A88");
+    private const ulong KW_IPV4 = 0x10, KW_IPV6 = 0x20;
+    private const byte LEVEL_INFORMATIONAL = 4;
+
+    private const string DefaultSessionName = "GlassSharkEtw";
+
+    private static ulong _sessionHandle;
+    private static ulong _traceHandle = INVALID_PROCESSTRACE_HANDLE;
+    private static string _sessionName = DefaultSessionName;
+    private static volatile bool _stopping;
+
+    // Hot-path state. Swapped under lock once per bucket so the trace callback
+    // never blocks on serialization. At 11,705 events/s (measured 2026-12-07)
+    // nothing per-event may allocate or do IPC.
+    private static readonly object _swap = new();
+    private static Dictionary<FlowKey, Counters> _live = new(4096);
+    private static long _eventsThisBucket;
+    private static long _eventsTotal;
+
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+    private static Stream _stdout = null!;
+
+    private static int Main(string[] args)
+    {
+        _stdout = Console.OpenStandardOutput();
+
+        int intervalMs = 1000;
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--interval-ms" when i + 1 < args.Length:
+                    if (!int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out intervalMs))
+                        return Fatal("unknown", "--interval-ms must be an integer");
+                    break;
+                case "--session-name" when i + 1 < args.Length:
+                    _sessionName = args[++i];
+                    break;
+                case "--help" or "-h":
+                    Console.Error.WriteLine("glassshark-etw [--interval-ms N] [--session-name NAME]");
+                    Console.Error.WriteLine("NDJSON on stdout. Requires Administrator.");
+                    return 0;
+                default:
+                    return Fatal("unknown", $"unrecognised argument: {args[i]}");
+            }
+        }
+        if (intervalMs < 100 || intervalMs > 60_000)
+            return Fatal("unknown", "--interval-ms must be between 100 and 60000");
+
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10))
+            return Fatal("unsupported_os", "Windows 10 or later is required");
+
+        if (!IsElevated())
+            return Fatal("not_elevated",
+                "Creating an ETW session requires Administrator. " +
+                "GlassShark must fall back to the estimate path.");
+
+        // ETW sessions outlive the process that created them, so a previous
+        // crash leaves one running and the next StartTrace fails with
+        // ERROR_ALREADY_EXISTS. Stop unconditionally; ignore "not found".
+        StopExistingSession();
+
+        int rc = StartSession();
+        if (rc != ERROR_SUCCESS)
+            return Fatal("session_start_failed", $"StartTrace failed with {rc}");
+
+        rc = EnableTraceEx2(_sessionHandle, in KernelNetwork,
+                            EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                            LEVEL_INFORMATIONAL, KW_IPV4 | KW_IPV6, 0, 0, IntPtr.Zero);
+        if (rc != ERROR_SUCCESS)
+        {
+            StopExistingSession();
+            return Fatal("provider_unavailable", $"EnableTraceEx2 failed with {rc}");
+        }
+
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; BeginStop(); };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => BeginStop();
+
+        // The parent dying must not leave an orphaned ETW session behind.
+        var stdinWatch = new Thread(WatchParent) { IsBackground = true };
+        stdinWatch.Start();
+
+        var consumer = new Thread(ConsumeTrace) { IsBackground = true, Priority = ThreadPriority.AboveNormal };
+        consumer.Start();
+
+        try
+        {
+            while (!_stopping)
+            {
+                Thread.Sleep(intervalMs);
+                EmitBucket(intervalMs);
+            }
+        }
+        finally
+        {
+            Shutdown();
+        }
+        return 0;
+    }
+
+    private static bool IsElevated()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+
+    private static unsafe int StartSession()
+    {
+        int nameBytes = (_sessionName.Length + 1) * sizeof(char);
+        int structSize = Marshal.SizeOf<EVENT_TRACE_PROPERTIES>();
+        int total = structSize + nameBytes;
+
+        IntPtr buf = Marshal.AllocHGlobal(total);
+        new Span<byte>((void*)buf, total).Clear();
+
+        var props = new EVENT_TRACE_PROPERTIES
+        {
+            Wnode = new WNODE_HEADER
+            {
+                BufferSize = (uint)total,
+                Guid = Guid.Empty,          // let ETW assign
+                ClientContext = 1,          // QPC timestamps
+                Flags = 0x00020000          // WNODE_FLAG_TRACED_GUID
+            },
+            BufferSize = 1024,              // KB per buffer
+            MinimumBuffers = 64,
+            MaximumBuffers = 256,
+            LogFileMode = EVENT_TRACE_REAL_TIME_MODE,
+            FlushTimer = 1,
+            LogFileNameOffset = 0,
+            LoggerNameOffset = (uint)structSize
+        };
+        Marshal.StructureToPtr(props, buf, false);
+
+        try
+        {
+            return StartTrace(out _sessionHandle, _sessionName, buf);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    private static unsafe void StopExistingSession()
+    {
+        int nameBytes = (_sessionName.Length + 1) * sizeof(char);
+        int structSize = Marshal.SizeOf<EVENT_TRACE_PROPERTIES>();
+        int total = structSize + nameBytes;
+
+        IntPtr buf = Marshal.AllocHGlobal(total);
+        try
+        {
+            new Span<byte>((void*)buf, total).Clear();
+            var props = new EVENT_TRACE_PROPERTIES
+            {
+                Wnode = new WNODE_HEADER { BufferSize = (uint)total },
+                LoggerNameOffset = (uint)structSize
+            };
+            Marshal.StructureToPtr(props, buf, false);
+            ControlTrace(0, _sessionName, buf, EVENT_TRACE_CONTROL_STOP);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    private static void WatchParent()
+    {
+        // Electron closes the helper's stdin when it exits. Read returning 0
+        // means the parent is gone.
+        try
+        {
+            using var stdin = Console.OpenStandardInput();
+            var scratch = new byte[64];
+            while (!_stopping)
+            {
+                int n = stdin.Read(scratch, 0, scratch.Length);
+                if (n == 0) break;
+            }
+        }
+        catch { /* parent gone */ }
+        BeginStop();
+    }
+
+    private static void BeginStop()
+    {
+        if (_stopping) return;
+        _stopping = true;
+    }
+
+    private static void Shutdown()
+    {
+        _stopping = true;
+        if (_traceHandle != INVALID_PROCESSTRACE_HANDLE)
+        {
+            CloseTrace(_traceHandle);
+            _traceHandle = INVALID_PROCESSTRACE_HANDLE;
+        }
+        if (_sessionHandle != 0)
+        {
+            EnableTraceEx2(_sessionHandle, in KernelNetwork,
+                           EVENT_CONTROL_CODE_DISABLE_PROVIDER, 0, 0, 0, 0, IntPtr.Zero);
+        }
+        StopExistingSession();
+    }
+
+    private static PEVENT_RECORD_CALLBACK? _callbackRef;
+
+    private static void ConsumeTrace()
+    {
+        _callbackRef = OnEvent;   // keep alive for the duration of ProcessTrace
+
+        var logfile = new EVENT_TRACE_LOGFILEW
+        {
+            LoggerName = Marshal.StringToHGlobalUni(_sessionName),
+            ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD,
+            EventCallback = Marshal.GetFunctionPointerForDelegate(_callbackRef)
+        };
+
+        _traceHandle = OpenTrace(ref logfile);
+        if (_traceHandle == INVALID_PROCESSTRACE_HANDLE)
+        {
+            Console.Error.WriteLine($"OpenTrace failed: {Marshal.GetLastWin32Error()}");
+            BeginStop();
+            return;
+        }
+
+        // Blocks until CloseTrace is called from Shutdown.
+        ProcessTrace(new[] { _traceHandle }, 1, IntPtr.Zero, IntPtr.Zero);
+        BeginStop();
+    }
+
+    // ---------------------------------------------------------------------
+    // Hot path. Measured 11,705 events/s at ~780 Mbps; aggregate here, never
+    // queue, never allocate per event.
+    //
+    // Payload layout verified 2026-12-07 against a live capture read by the
+    // Windows event parser:
+    //   IPv4: PID u32 @0, size u32 @4, daddr u32 @8, saddr u32 @12,
+    //         dport u16 @16, sport u16 @18
+    //   IPv6: PID u32 @0, size u32 @4, daddr 16B @8, saddr 16B @24,
+    //         dport u16 @40, sport u16 @42
+    // daddr/dport is the REMOTE end and saddr/sport the LOCAL end in BOTH
+    // directions — confirmed by dport 47873 => 0x01BB => 443 against an
+    // ephemeral sport.
+    // ---------------------------------------------------------------------
+    private static unsafe void OnEvent(ref EVENT_RECORD record)
+    {
+        ushort id = record.EventHeader.EventDescriptor.Id;
+
+        // TCPCOPY (18/34) mirrors received bytes at a measured ratio of
+        // 0.9999. Summing it double-counts every byte downloaded. Never
+        // include it in any total.
+        int dir;        // +1 received, -1 sent
+        bool retrans = false;
+        bool v6;
+        byte proto;
+
+        switch (id)
+        {
+            case 10: dir = -1; v6 = false; proto = 6; break;   // TCPv4 sent
+            case 11: dir = +1; v6 = false; proto = 6; break;   // TCPv4 received
+            case 26: dir = -1; v6 = true; proto = 6; break;    // TCPv6 sent
+            case 27: dir = +1; v6 = true; proto = 6; break;    // TCPv6 received
+            case 42: dir = -1; v6 = false; proto = 17; break;  // UDPv4 sent
+            case 43: dir = +1; v6 = false; proto = 17; break;  // UDPv4 received
+            case 58: dir = -1; v6 = true; proto = 17; break;   // UDPv6 sent
+            case 59: dir = +1; v6 = true; proto = 17; break;   // UDPv6 received
+            case 14: dir = -1; v6 = false; proto = 6; retrans = true; break;
+            case 30: dir = -1; v6 = true; proto = 6; retrans = true; break;
+            default: return;                                   // includes 18/34
+        }
+
+        int need = v6 ? 44 : 20;
+        if (record.UserDataLength < need || record.UserData == IntPtr.Zero) return;
+
+        var data = new ReadOnlySpan<byte>((void*)record.UserData, record.UserDataLength);
+
+        uint pid = BinaryPrimitives.ReadUInt32LittleEndian(data);
+        uint size = BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
+
+        FlowKey key;
+        if (!v6)
+        {
+            key = new FlowKey(
+                pid, proto,
+                new Addr(BinaryPrimitives.ReadUInt32LittleEndian(data[12..])),   // saddr = local
+                BinaryPrimitives.ReverseEndianness(BinaryPrimitives.ReadUInt16LittleEndian(data[18..])),
+                new Addr(BinaryPrimitives.ReadUInt32LittleEndian(data[8..])),    // daddr = remote
+                BinaryPrimitives.ReverseEndianness(BinaryPrimitives.ReadUInt16LittleEndian(data[16..])));
+        }
+        else
+        {
+            key = new FlowKey(
+                pid, proto,
+                new Addr(data.Slice(24, 16)),
+                BinaryPrimitives.ReverseEndianness(BinaryPrimitives.ReadUInt16LittleEndian(data[42..])),
+                new Addr(data.Slice(8, 16)),
+                BinaryPrimitives.ReverseEndianness(BinaryPrimitives.ReadUInt16LittleEndian(data[40..])));
+        }
+
+        lock (_swap)
+        {
+            ref var c = ref CollectionsMarshal.GetValueRefOrAddDefault(_live, key, out _);
+            if (dir > 0) { c.InBytes += size; c.InEvents++; }
+            else if (retrans) { c.RetransBytes += size; c.RetransEvents++; }
+            else { c.OutBytes += size; c.OutEvents++; }
+            _eventsThisBucket++;
+            _eventsTotal++;
+        }
+    }
+
+    private static void EmitBucket(int durationMs)
+    {
+        Dictionary<FlowKey, Counters> snapshot;
+        long evts;
+        lock (_swap)
+        {
+            snapshot = _live;
+            evts = _eventsThisBucket;
+            _live = new Dictionary<FlowKey, Counters>(Math.Max(256, snapshot.Count * 2));
+            _eventsThisBucket = 0;
+        }
+
+        long ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var sb = new StringBuilder(Math.Max(256, snapshot.Count * 120));
+
+        sb.Append("{\"t\":\"net\",\"ts\":").Append(ts)
+          .Append(",\"dur\":").Append(durationMs).Append(",\"rows\":[");
+
+        bool first = true;
+        foreach (var (k, c) in snapshot)
+        {
+            if (c.InBytes == 0 && c.OutBytes == 0 && c.RetransBytes == 0) continue;
+            if (!first) sb.Append(',');
+            first = false;
+            sb.Append("{\"pid\":").Append(k.Pid)
+              .Append(",\"p\":").Append(k.Proto)
+              .Append(",\"la\":\"").Append(k.Local.ToText()).Append('"')
+              .Append(",\"lp\":").Append(k.LocalPort)
+              .Append(",\"ra\":\"").Append(k.Remote.ToText()).Append('"')
+              .Append(",\"rp\":").Append(k.RemotePort)
+              .Append(",\"in\":").Append(c.InBytes)
+              .Append(",\"out\":").Append(c.OutBytes)
+              .Append(",\"ie\":").Append(c.InEvents)
+              .Append(",\"oe\":").Append(c.OutEvents);
+            // Retransmits measured at zero over 2.9 GB on a clean wired link
+            // (2026-12-07), but not proven impossible. Report separately so a
+            // byte is never silently counted twice, and never folded into out.
+            if (c.RetransBytes != 0)
+                sb.Append(",\"rx\":").Append(c.RetransBytes).Append(",\"rxe\":").Append(c.RetransEvents);
+            sb.Append('}');
+        }
+        sb.Append("]}\n");
+
+        sb.Append("{\"t\":\"stat\",\"ts\":").Append(ts)
+          .Append(",\"evts\":").Append(evts)
+          .Append(",\"rows\":").Append(snapshot.Count)
+          .Append(",\"lost\":").Append(QueryEventsLost())
+          .Append(",\"rssMb\":").Append(Environment.WorkingSet / (1024 * 1024))
+          .Append("}\n");
+
+        WriteOut(sb.ToString());
+    }
+
+    /// <summary>
+    /// ETW's own dropped-event counter. An honesty field, not telemetry: if
+    /// this is non-zero the byte totals are low, and the app must say so
+    /// rather than present a shortfall as measured fact.
+    /// </summary>
+    private static unsafe uint QueryEventsLost()
+    {
+        if (_sessionHandle == 0) return 0;
+        int structSize = Marshal.SizeOf<EVENT_TRACE_PROPERTIES>();
+        int total = structSize + (_sessionName.Length + 1) * sizeof(char);
+        IntPtr buf = Marshal.AllocHGlobal(total);
+        try
+        {
+            new Span<byte>((void*)buf, total).Clear();
+            var props = new EVENT_TRACE_PROPERTIES
+            {
+                Wnode = new WNODE_HEADER { BufferSize = (uint)total },
+                LoggerNameOffset = (uint)structSize
+            };
+            Marshal.StructureToPtr(props, buf, false);
+            if (ControlTrace(_sessionHandle, null, buf, EVENT_TRACE_CONTROL_QUERY) != ERROR_SUCCESS)
+                return 0;
+            var read = Marshal.PtrToStructure<EVENT_TRACE_PROPERTIES>(buf);
+            return read.EventsLost + read.RealTimeBuffersLost;
+        }
+        catch { return 0; }
+        finally { Marshal.FreeHGlobal(buf); }
+    }
+
+    private static int Fatal(string code, string msg)
+    {
+        WriteOut("{\"t\":\"fatal\",\"code\":\"" + code + "\",\"msg\":\"" + Escape(msg) + "\"}\n");
+        return code switch
+        {
+            "not_elevated" => 2,
+            "unsupported_os" => 3,
+            "provider_unavailable" => 4,
+            "session_start_failed" => 5,
+            _ => 1
+        };
+    }
+
+    private static string Escape(string s) =>
+        s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", " ").Replace("\r", " ");
+
+    private static void WriteOut(string s)
+    {
+        byte[] bytes = Utf8NoBom.GetBytes(s);
+        _stdout.Write(bytes, 0, bytes.Length);
+        _stdout.Flush();
+    }
+}

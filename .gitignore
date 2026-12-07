@@ -13,3 +13,7 @@ release-notes.md
 helper/spike/out/
 *.etl
 *.trace.json
+
+# .NET build output for the ETW helper
+helper/GlassSharkEtw/bin/
+helper/GlassSharkEtw/obj/
