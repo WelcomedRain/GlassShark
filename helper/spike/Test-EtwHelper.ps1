@@ -58,6 +58,7 @@ function Complete-Log {
 
 function Hide-Addr([string]$a) {
   if ([string]::IsNullOrWhiteSpace($a)) { return '(none)' }
+  if ($a -eq '0.0.0.0' -or $a -eq '::') { return 'this-host' }
   if ($a -match ':') { return 'ipv6:masked' }
   $p = $a.Split('.')
   if ($p.Count -ne 4) { return 'masked' }
@@ -200,8 +201,25 @@ Write-Host ("  rows by protocol      : {0}" -f ($byProto -join '  '))
 # Orientation, split by address family. The old single figure mixed the two
 # and the IPv4-only private-range test counted every legitimate IPv6 row as a
 # failure, so a real local/remote swap could hide inside the shortfall.
-$v4 = @($rows | Where-Object { $_.la -notmatch ':' })
-$v6 = @($rows | Where-Object { $_.la -match     ':' })
+# Received multicast carries no local address — the provider names the group,
+# not the receiver — so the helper reports the unspecified address there. Those
+# rows are correct and must not be counted as orientation failures.
+$unspec = @($rows | Where-Object { $_.la -eq '0.0.0.0' -or $_.la -eq '::' })
+$v4 = @($rows | Where-Object { $_.la -notmatch ':' -and $_.la -ne '0.0.0.0' })
+$v6 = @($rows | Where-Object { $_.la -match     ':' -and $_.la -ne '::' })
+
+if ($unspec.Count) {
+  $ports = ($unspec | Group-Object lp | Sort-Object Count -Descending |
+            Select-Object -First 6 | ForEach-Object { "$($_.Name)x$($_.Count)" }) -join ' '
+  Write-Host ("  local addr not given  : {0} rows  (received multicast; lports {1})" -f $unspec.Count, $ports)
+  # 5353 mDNS, 1900 SSDP, 137/138 NetBIOS, 67/68 DHCP, 5355 LLMNR. A local port
+  # outside that family here would mean the multicast test is over-matching.
+  $odd = @($unspec | Where-Object { [int]$_.lp -notin @(5353, 1900, 5355, 137, 138, 67, 68, 3702) })
+  if ($odd.Count) {
+    Write-Host ("    {0} rows on unexpected lports: {1}" -f $odd.Count,
+      (($odd | Group-Object lp | Select-Object -First 8 | ForEach-Object { $_.Name }) -join ' ')) -ForegroundColor Yellow
+  }
+}
 
 $v4Priv = @($v4 | Where-Object { $_.la -match '^(10|127|192\.168|169\.254|172\.(1[6-9]|2\d|3[01]))\.' })
 Write-Host ("  IPv4 local is LAN-side: {0} of {1}" -f $v4Priv.Count, $v4.Count) `

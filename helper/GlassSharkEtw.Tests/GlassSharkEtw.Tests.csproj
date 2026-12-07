@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Deliberately not a test-framework project. The helper itself has zero
+       NuGet dependencies and that is a property worth keeping, so this is a
+       plain console exe that returns a non-zero exit code on failure:
+
+         cd helper/GlassSharkEtw.Tests && dotnet run
+
+       It COMPILES the shipped FlowKey.cs rather than copying it, so it tests
+       the real address decoding instead of a restatement of what it should do.
+       None of these need elevation, which is the point: the field layout came
+       from measurement, but the arithmetic over it should never again require
+       Gene to open an admin shell to check. -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <AssemblyName>glassshark-etw-tests</AssemblyName>
+    <RootNamespace>GlassShark.Etw</RootNamespace>
+
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+
+    <!-- Counters' fields are written only by Program.cs, which this project
+         does not include, so CS0649 fires here and is meaningless. -->
+    <NoWarn>CS0649</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="AddrTests.cs" />
+    <Compile Include="..\GlassSharkEtw\FlowKey.cs" />
+  </ItemGroup>
+
+</Project>

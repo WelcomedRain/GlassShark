@@ -17,3 +17,6 @@ helper/spike/out/
 # .NET build output for the ETW helper
 helper/GlassSharkEtw/bin/
 helper/GlassSharkEtw/obj/
+
+helper/GlassSharkEtw.Tests/bin/
+helper/GlassSharkEtw.Tests/obj/

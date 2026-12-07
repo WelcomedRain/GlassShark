@@ -351,6 +351,16 @@ internal static class Program
             remote = new Addr(BinaryPrimitives.ReadUInt32LittleEndian(data[rAddrOff..]));
         }
 
+        // A received MULTICAST datagram has no local address in it at all:
+        // daddr is the group (224.0.0.0/4, or ff00::/8), saddr is the sender.
+        // Measured 2026-12-07 — mDNS rows on lport 5353/rport 5353, and IPv6
+        // rows whose local prefix read ff02:, which is the mDNS group itself.
+        // The swap above is still right about which side is remote; it is only
+        // the local ADDRESS that the provider does not carry. Say so with the
+        // unspecified address rather than claim this host owns the group. The
+        // local PORT is real — it is the port the socket is bound to.
+        if (swap && local.IsMulticastOrBroadcast) local = Addr.Unspecified(v6);
+
         var key = new FlowKey(pid, proto, local, ReadPort(data, lPortOff), remote, ReadPort(data, rPortOff));
 
         lock (_swap)

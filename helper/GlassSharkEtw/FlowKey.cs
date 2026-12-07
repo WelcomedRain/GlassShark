@@ -33,6 +33,32 @@ internal readonly struct Addr : IEquatable<Addr>
         _v6 = true;
     }
 
+    /// <summary>
+    /// A group or broadcast address, never a host. Measured 2026-12-07: a
+    /// received mDNS datagram carries the group in <c>daddr</c>, confirmed
+    /// directly by IPv6 rows whose local prefix read <c>ff02:</c>.
+    /// </summary>
+    internal bool IsMulticastOrBroadcast
+    {
+        get
+        {
+            if (_v6) return (_hi & 0xFF) == 0xFF;          // ff00::/8
+            uint firstOctet = (uint)_hi & 0xFF;            // dotted quad is little-endian
+            return (firstOctet >= 224 && firstOctet <= 239) // 224.0.0.0/4
+                || (uint)_hi == 0xFFFFFFFFu;                // 255.255.255.255
+        }
+    }
+
+    private static readonly Addr UnspecifiedV6 = new(new byte[16]);
+
+    /// <summary>
+    /// 0.0.0.0 or ::, meaning "this host, address not reported". Used where the
+    /// provider genuinely does not carry a local address — a received multicast
+    /// datagram names the group, not the receiver. Honest about the gap rather
+    /// than passing a group address off as this machine's.
+    /// </summary>
+    internal static Addr Unspecified(bool v6) => v6 ? UnspecifiedV6 : default;
+
     internal string ToText()
     {
         if (!_v6)
