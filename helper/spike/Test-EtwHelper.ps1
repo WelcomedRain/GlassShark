@@ -141,6 +141,9 @@ if ($stat.Count) {
   Write-Host ("  events per second     : {0:N0}" -f ($evs / [Math]::Max(1, $stat.Count * ($IntervalMs / 1000))))
   Write-Host ("  EVENTS LOST           : {0}" -f $lost) -ForegroundColor $(if ($lost) { 'Red' } else { 'Gray' })
   Write-Host ("  peak RSS              : {0} MB" -f $rss)
+  # A flat series is startup allocation; a climbing one is a leak, and the
+  # peak alone cannot tell them apart.
+  Write-Host ("  RSS per interval      : {0}" -f (($stat | ForEach-Object { $_.rssMb }) -join ' '))
   if ($lost) {
     Write-Host '  Lost events mean the byte totals are LOW. Raise buffers.' -ForegroundColor Red
   }
@@ -179,10 +182,48 @@ Write-Host ''
 Write-Host '=== sanity checks ===' -ForegroundColor Green
 $portsSane = -not ($rows | Where-Object { $_.rp -eq 0 -or $_.rp -gt 65535 })
 Write-Host ("  remote ports in range : {0}" -f $(if ($portsSane) { 'yes' } else { 'NO - byteswap wrong' })) -ForegroundColor $(if ($portsSane) { 'Gray' } else { 'Red' })
-$https = ($rows | Where-Object { $_.rp -eq 443 }).Count
-Write-Host ("  rows on port 443      : {0}  (expected to dominate)" -f $https)
-$localSane = ($rows | Where-Object { $_.la -match '^(10|127|192\.168|172\.(1[6-9]|2\d|3[01]))\.' }).Count
-Write-Host ("  rows with private la  : {0} of {1}  (local should be the LAN side)" -f $localSane, $rows.Count)
+
+# Share of BYTES, not of rows. A chatty low-volume flow emits as many rows
+# per interval as a saturating download, so a row count here says nothing.
+$allBytes  = ($rows | Measure-Object in -Sum).Sum + ($rows | Measure-Object out -Sum).Sum
+$httpsRows = @($rows | Where-Object { $_.rp -eq 443 })
+$httpsBytes = ($httpsRows | Measure-Object in -Sum).Sum + ($httpsRows | Measure-Object out -Sum).Sum
+Write-Host ("  port 443              : {0} of {1} rows, {2:P1} of bytes" -f `
+  $httpsRows.Count, $rows.Count, $(if ($allBytes) { $httpsBytes / $allBytes } else { 0 }))
+
+$byProto = $rows | Group-Object p | Sort-Object Name | ForEach-Object {
+  $n = switch ($_.Name) { '6' { 'tcp' } '17' { 'udp' } default { "proto$($_.Name)" } }
+  "$n=$($_.Count)"
+}
+Write-Host ("  rows by protocol      : {0}" -f ($byProto -join '  '))
+
+# Orientation, split by address family. The old single figure mixed the two
+# and the IPv4-only private-range test counted every legitimate IPv6 row as a
+# failure, so a real local/remote swap could hide inside the shortfall.
+$v4 = @($rows | Where-Object { $_.la -notmatch ':' })
+$v6 = @($rows | Where-Object { $_.la -match     ':' })
+
+$v4Priv = @($v4 | Where-Object { $_.la -match '^(10|127|192\.168|169\.254|172\.(1[6-9]|2\d|3[01]))\.' })
+Write-Host ("  IPv4 local is LAN-side: {0} of {1}" -f $v4Priv.Count, $v4.Count) `
+  -ForegroundColor $(if ($v4.Count -and $v4Priv.Count -eq $v4.Count) { 'Gray' } else { 'Red' })
+$v4Odd = @($v4 | Where-Object { $_ -notin $v4Priv })
+if ($v4Odd.Count) {
+  Write-Host '    IPv4 rows whose local address is NOT LAN-side:' -ForegroundColor Red
+  $v4Odd | Group-Object la | Sort-Object Count -Descending | Select-Object -First 6 | ForEach-Object {
+    Write-Host ("      {0,-18} {1} rows" -f (Hide-Addr $_.Name), $_.Count) -ForegroundColor Red
+  }
+}
+
+Write-Host ("  IPv6 rows             : {0}" -f $v6.Count)
+if ($v6.Count) {
+  # Prefix only. A local side showing a provider prefix (2600:, 2a00:) rather
+  # than this machine's own fd00::/8 or fe80::/10 means the sides are swapped.
+  Write-Host '    IPv6 local prefixes (expect fd.. or fe80, not a provider):'
+  $v6 | Group-Object { ($_.la -split ':')[0] } | Sort-Object Count -Descending |
+    Select-Object -First 6 | ForEach-Object {
+      Write-Host ("      {0,-8} {1} rows" -f "$($_.Name):", $_.Count)
+    }
+}
 
 if (-not $KeepRaw) {
   Remove-Item $OutFile -Force -ErrorAction SilentlyContinue

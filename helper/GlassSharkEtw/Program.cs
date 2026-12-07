@@ -134,9 +134,14 @@ internal static class Program
                 ClientContext = 1,          // QPC timestamps
                 Flags = 0x00020000          // WNODE_FLAG_TRACED_GUID
             },
-            BufferSize = 1024,              // KB per buffer
-            MinimumBuffers = 64,
-            MaximumBuffers = 256,
+            // KB per buffer. 1024 here (1 MB) reserved 64 MB up front and
+            // showed up as a 73 MB peak working set on 2026-12-07 for a
+            // process holding 48 flows. 64 KB is the conventional size; the
+            // ceiling still allows 20 MB under pressure, and ETW grows into
+            // it only when the consumer falls behind.
+            BufferSize = 64,
+            MinimumBuffers = 64,            // 4 MB steady state
+            MaximumBuffers = 320,           // 20 MB ceiling
             LogFileMode = EVENT_TRACE_REAL_TIME_MODE,
             FlushTimer = 1,
             LogFileNameOffset = 0,
