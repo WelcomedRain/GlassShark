@@ -22,6 +22,7 @@ param(
   [int]$IntervalMs = 1000,
   [string]$Exe = (Join-Path $PSScriptRoot '..\GlassSharkEtw\bin\Release\net9.0-windows\win-x64\publish\glassshark-etw.exe'),
   [string]$OutFile = (Join-Path (Join-Path $PSScriptRoot 'out') 'helper-run.ndjson'),
+  [string]$LogFile = (Join-Path (Join-Path $PSScriptRoot 'out') 'last-helper-test.txt'),
   [switch]$KeepRaw
 )
 
@@ -36,6 +37,24 @@ $Exe = (Resolve-Path $Exe).Path
 
 New-Item -ItemType Directory -Force -Path (Split-Path $OutFile -Parent) | Out-Null
 if (Test-Path $OutFile) { Remove-Item $OutFile -Force }
+
+# Record the console output. Without this, a run in a window I cannot see is
+# lost the moment it scrolls. Addresses in it are already masked; process names
+# and pids are not, which is why out/ is gitignored.
+$transcribing = $false
+if ($LogFile) {
+  try { Start-Transcript -Path $LogFile -Force | Out-Null; $transcribing = $true }
+  catch { Write-Host "Could not start the log file: $($_.Exception.Message)" -ForegroundColor Yellow }
+}
+
+function Complete-Log {
+  if ($script:transcribing) {
+    Write-Host ''
+    Write-Host "Run recorded at: $LogFile" -ForegroundColor Cyan
+    try { Stop-Transcript | Out-Null } catch {}
+    $script:transcribing = $false
+  }
+}
 
 function Hide-Addr([string]$a) {
   if ([string]::IsNullOrWhiteSpace($a)) { return '(none)' }
@@ -77,6 +96,7 @@ Write-Host ''
 if (-not (Test-Path $OutFile) -or (Get-Item $OutFile).Length -eq 0) {
   Write-Host 'No output at all. stderr:' -ForegroundColor Red
   Get-Content (Join-Path (Split-Path $OutFile -Parent) 'helper-run.stderr.txt') -ErrorAction SilentlyContinue
+  Complete-Log
   exit 1
 }
 
@@ -107,6 +127,7 @@ if ($fatal.Count) {
     Write-Host ''
     Write-Host '  Run this from an elevated PowerShell to capture anything.' -ForegroundColor Yellow
   }
+  Complete-Log
   exit 2
 }
 
@@ -172,3 +193,4 @@ if (-not $KeepRaw) {
   Write-Host "Raw NDJSON retained: $OutFile  (names real endpoints; do not commit)" -ForegroundColor Yellow
 }
 Write-Host ''
+Complete-Log
