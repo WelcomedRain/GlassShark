@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
@@ -259,9 +260,14 @@ internal static class Program
     //         dport u16 @16, sport u16 @18
     //   IPv6: PID u32 @0, size u32 @4, daddr 16B @8, saddr 16B @24,
     //         dport u16 @40, sport u16 @42
-    // daddr/dport is the REMOTE end and saddr/sport the LOCAL end in BOTH
-    // directions — confirmed by dport 47873 => 0x01BB => 443 against an
-    // ephemeral sport.
+    // Which side is this machine depends on the PROTOCOL, not the direction:
+    //   TCP (all four ids): saddr/sport is local in both directions, because
+    //     the fields describe the connection. Confirmed by dport 47873 =>
+    //     0x01BB => 443 against an ephemeral sport.
+    //   UDP sent (42/58): saddr/sport is local, same as TCP.
+    //   UDP received (43/59): saddr/sport is the REMOTE sender, because a
+    //     datagram has no connection and the fields describe the datagram.
+    //     Confirmed 2026-12-07; see the swap comment inside OnEvent.
     // ---------------------------------------------------------------------
     private static unsafe void OnEvent(ref EVENT_RECORD record)
     {
@@ -274,6 +280,10 @@ internal static class Program
         bool retrans = false;
         bool v6;
         byte proto;
+        // True where saddr/sport holds the REMOTE end, so the two must be
+        // swapped before aggregating. See the swap comment below for why this
+        // is set only on received UDP.
+        bool swap = false;
 
         switch (id)
         {
@@ -282,9 +292,9 @@ internal static class Program
             case 26: dir = -1; v6 = true; proto = 6; break;    // TCPv6 sent
             case 27: dir = +1; v6 = true; proto = 6; break;    // TCPv6 received
             case 42: dir = -1; v6 = false; proto = 17; break;  // UDPv4 sent
-            case 43: dir = +1; v6 = false; proto = 17; break;  // UDPv4 received
+            case 43: dir = +1; v6 = false; proto = 17; swap = true; break;  // UDPv4 received
             case 58: dir = -1; v6 = true; proto = 17; break;   // UDPv6 sent
-            case 59: dir = +1; v6 = true; proto = 17; break;   // UDPv6 received
+            case 59: dir = +1; v6 = true; proto = 17; swap = true; break;   // UDPv6 received
             case 14: dir = -1; v6 = false; proto = 6; retrans = true; break;
             case 30: dir = -1; v6 = true; proto = 6; retrans = true; break;
             default: return;                                   // includes 18/34
@@ -298,25 +308,50 @@ internal static class Program
         uint pid = BinaryPrimitives.ReadUInt32LittleEndian(data);
         uint size = BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
 
-        FlowKey key;
-        if (!v6)
+        // Field offsets, identical across TCPv4 and UDPv4 and confirmed against
+        // the provider manifest: PID@0, size@4, daddr@8, saddr@12, dport@16,
+        // sport@18. IPv6 widens the addresses: daddr@8(16), saddr@24(16),
+        // dport@40, sport@42.
+        int sAddrOff = v6 ? 24 : 12;
+        int sPortOff = v6 ? 42 : 18;
+        const int dAddrOff = 8;
+        int dPortOff = v6 ? 40 : 16;
+
+        // WHICH SIDE IS THIS MACHINE.
+        //
+        // TCP names these fields relative to the CONNECTION, so saddr/sport is
+        // the local end in both directions — measured 2026-12-07 on a 2.94 GB
+        // download (dport 47873 => 0x01BB => 443 against an ephemeral sport).
+        //
+        // A UDP datagram has no connection, so the fields are named relative to
+        // the DATAGRAM. On a SENT datagram that still puts this machine in
+        // saddr, but on a RECEIVED one saddr is the remote sender. Measured
+        // 2026-12-07: 14 of 14 reversed rows were UDP inbound, carrying local
+        // port 443 against an ephemeral remote port (QUIC) and local port 53 in
+        // svchost (DNS replies).
+        //
+        // Reading these the TCP way did more than mislabel endpoints: it filed
+        // each UDP flow's receives under a different key from its sends, so one
+        // flow became two rows, each unidirectional, and QUIC's bytes were
+        // attributed to an ephemeral port instead of 443.
+        int lAddrOff = swap ? dAddrOff : sAddrOff;
+        int lPortOff = swap ? dPortOff : sPortOff;
+        int rAddrOff = swap ? sAddrOff : dAddrOff;
+        int rPortOff = swap ? sPortOff : dPortOff;
+
+        Addr local, remote;
+        if (v6)
         {
-            key = new FlowKey(
-                pid, proto,
-                new Addr(BinaryPrimitives.ReadUInt32LittleEndian(data[12..])),   // saddr = local
-                BinaryPrimitives.ReverseEndianness(BinaryPrimitives.ReadUInt16LittleEndian(data[18..])),
-                new Addr(BinaryPrimitives.ReadUInt32LittleEndian(data[8..])),    // daddr = remote
-                BinaryPrimitives.ReverseEndianness(BinaryPrimitives.ReadUInt16LittleEndian(data[16..])));
+            local  = new Addr(data.Slice(lAddrOff, 16));
+            remote = new Addr(data.Slice(rAddrOff, 16));
         }
         else
         {
-            key = new FlowKey(
-                pid, proto,
-                new Addr(data.Slice(24, 16)),
-                BinaryPrimitives.ReverseEndianness(BinaryPrimitives.ReadUInt16LittleEndian(data[42..])),
-                new Addr(data.Slice(8, 16)),
-                BinaryPrimitives.ReverseEndianness(BinaryPrimitives.ReadUInt16LittleEndian(data[40..])));
+            local  = new Addr(BinaryPrimitives.ReadUInt32LittleEndian(data[lAddrOff..]));
+            remote = new Addr(BinaryPrimitives.ReadUInt32LittleEndian(data[rAddrOff..]));
         }
+
+        var key = new FlowKey(pid, proto, local, ReadPort(data, lPortOff), remote, ReadPort(data, rPortOff));
 
         lock (_swap)
         {
@@ -328,6 +363,15 @@ internal static class Program
             _eventsTotal++;
         }
     }
+
+    /// <summary>
+    /// Ports are carried in network byte order while the addresses beside them
+    /// are not, so these alone need swapping. Verified 2026-12-07: dport 47873
+    /// is 0x01BB byteswapped, which is 443.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ushort ReadPort(ReadOnlySpan<byte> data, int offset) =>
+        BinaryPrimitives.ReverseEndianness(BinaryPrimitives.ReadUInt16LittleEndian(data[offset..]));
 
     private static void EmitBucket(int durationMs)
     {
