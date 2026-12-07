@@ -75,6 +75,14 @@ function Test-Elevated {
 function Hide-Address([string]$a) {
   if ([string]::IsNullOrWhiteSpace($a)) { return '' }
   if ($a -match ':') { return 'ipv6:masked' }
+  # The kernel-network provider reports addresses as a UInt32, not as a dotted
+  # string. Verified 2026-12-07 against a real capture. Decode first so the mask
+  # can still say private-vs-public, which is the only part worth knowing here.
+  if ($a -match '^\d+$') {
+    $u = [uint32]$a
+    $b = [BitConverter]::GetBytes($u)   # network byte order as stored
+    $a = "{0}.{1}.{2}.{3}" -f $b[0], $b[1], $b[2], $b[3]
+  }
   $p = $a.Split('.')
   if ($p.Count -ne 4) { return 'masked' }
   $priv = ($p[0] -eq '10') -or ($p[0] -eq '127') -or
@@ -155,10 +163,18 @@ Write-Host 'Parsing capture with the Windows event parser...' -ForegroundColor C
 
 $events = @()
 try {
-  $events = Get-WinEvent -Path $etl -ErrorAction Stop
+  # -Oldest is mandatory for .etl and .evt: they can only be read forward in
+  # chronological order, and Get-WinEvent throws without it. The trace also
+  # begins with header events that carry no provider and no payload, so filter
+  # to the provider rather than trusting every record in the file.
+  $events = Get-WinEvent -Path $etl -Oldest -ErrorAction Stop |
+            Where-Object { $_.ProviderName -eq $ProviderName }
 } catch {
   Write-Host "Could not read the .etl: $($_.Exception.Message)" -ForegroundColor Red
   Write-Host 'Fallback: tracerpt "' -NoNewline; Write-Host "$etl`" -of CSV -o $OutDir\dump.csv"
+  Write-Host ''
+  Write-Host "The capture was NOT deleted so it can be re-parsed: $etl" -ForegroundColor Yellow
+  Write-Host 'It contains real endpoints. Delete it once done; never commit it.' -ForegroundColor Yellow
   exit 4
 }
 
