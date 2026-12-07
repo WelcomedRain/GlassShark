@@ -39,6 +39,9 @@
 param(
   [int]$Seconds = 30,
   [string]$OutDir = (Join-Path $env:TEMP 'glassshark-spike'),
+  # Console output is also written here so the run can be read back without
+  # copying it out of the terminal. Gitignored: it names real processes.
+  [string]$LogFile = (Join-Path (Join-Path $PSScriptRoot 'out') 'last-run.txt'),
   [switch]$KeepEtl
 )
 
@@ -91,6 +94,16 @@ if (-not (Test-Elevated)) {
 }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+
+# Record the console output to a file as well. Without this the run exists only
+# in the terminal it was typed into.
+$transcribing = $false
+if ($LogFile) {
+  New-Item -ItemType Directory -Force -Path (Split-Path $LogFile -Parent) | Out-Null
+  try { Start-Transcript -Path $LogFile -Force | Out-Null; $transcribing = $true }
+  catch { Write-Host "Could not start the log file: $($_.Exception.Message)" -ForegroundColor Yellow }
+}
+
 $etl = Join-Path $OutDir 'kernelnet.etl'
 if (Test-Path $etl) { Remove-Item $etl -Force }
 
@@ -270,3 +283,7 @@ if (-not $KeepEtl) {
   Write-Host "Capture retained: $etl  (contains real endpoints; do not commit)" -ForegroundColor Yellow
 }
 Write-Host ''
+if ($transcribing) {
+  Write-Host "Run recorded at: $LogFile" -ForegroundColor Cyan
+  try { Stop-Transcript | Out-Null } catch {}
+}
