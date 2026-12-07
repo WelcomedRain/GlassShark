@@ -209,9 +209,23 @@ Write-Host ("  IPv4 local is LAN-side: {0} of {1}" -f $v4Priv.Count, $v4.Count) 
 $v4Odd = @($v4 | Where-Object { $_ -notin $v4Priv })
 if ($v4Odd.Count) {
   Write-Host '    IPv4 rows whose local address is NOT LAN-side:' -ForegroundColor Red
-  $v4Odd | Group-Object la | Sort-Object Count -Descending | Select-Object -First 6 | ForEach-Object {
-    Write-Host ("      {0,-18} {1} rows" -f (Hide-Addr $_.Name), $_.Count) -ForegroundColor Red
+  # A host behind NAT has no public address on its interface, so these rows
+  # are reversed. Protocol and direction discriminate the likely cause: TCP
+  # names the fields relative to the CONNECTION (daddr is remote both ways),
+  # but a UDP datagram has no connection, so a received one may name them
+  # relative to the DATAGRAM, putting the local host in daddr and the sender
+  # in saddr. If these rows are udp and inbound, that is the explanation.
+  Write-Host ("      {0,-5} {1,-22} {2,-7} {3,-7} {4,12} {5,9}  {6}" -f `
+    'proto', 'process', 'lport', 'rport', 'in', 'out', 'direction') -ForegroundColor DarkGray
+  $v4Odd | Sort-Object { $_.in + $_.out } -Descending | Select-Object -First 10 | ForEach-Object {
+    $pn = switch ([string]$_.p) { '6' { 'tcp' } '17' { 'udp' } default { "p$($_.p)" } }
+    $nm = try { (Get-Process -Id ([int]$_.pid) -ErrorAction Stop).ProcessName } catch { '(exited)' }
+    Write-Host ("      {0,-5} {1,-22} {2,-7} {3,-7} {4,12:N0} {5,9:N0}  {6}" -f `
+      $pn, $nm, $_.lp, $_.rp, $_.in, $_.out,
+      $(if ($_.in -gt $_.out) { 'inbound' } else { 'outbound' })) -ForegroundColor Red
   }
+  $oddUdpIn = @($v4Odd | Where-Object { [string]$_.p -eq '17' -and $_.in -gt $_.out }).Count
+  Write-Host ("      -> {0} of {1} are UDP inbound" -f $oddUdpIn, $v4Odd.Count) -ForegroundColor Yellow
 }
 
 Write-Host ("  IPv6 rows             : {0}" -f $v6.Count)
