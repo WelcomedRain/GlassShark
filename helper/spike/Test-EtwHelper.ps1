@@ -1,0 +1,174 @@
+<#
+.SYNOPSIS
+  Runs the built ETW helper for a few seconds and checks its output.
+
+.DESCRIPTION
+  Requires an ELEVATED PowerShell: the helper cannot create an ETW session
+  otherwise, and will exit 2 with a not_elevated fatal (which is itself a
+  valid thing to see — it is the path a standard-account user hits).
+
+  Prints aggregates only. Remote addresses are masked to private-vs-public,
+  because a real bucket names every endpoint this machine is talking to.
+  The raw NDJSON is kept at helper/spike/out/helper-run.ndjson, which is
+  gitignored — delete it when done.
+
+.EXAMPLE
+  .\Test-EtwHelper.ps1 -Seconds 15
+#>
+
+[CmdletBinding()]
+param(
+  [int]$Seconds = 15,
+  [int]$IntervalMs = 1000,
+  [string]$Exe = (Join-Path $PSScriptRoot '..\GlassSharkEtw\bin\Release\net9.0-windows\win-x64\publish\glassshark-etw.exe'),
+  [string]$OutFile = (Join-Path (Join-Path $PSScriptRoot 'out') 'helper-run.ndjson'),
+  [switch]$KeepRaw
+)
+
+$ErrorActionPreference = 'Stop'
+
+if (-not (Test-Path $Exe)) {
+  Write-Host "Helper not built. Run this first:" -ForegroundColor Red
+  Write-Host '  cd helper\GlassSharkEtw; dotnet publish -c Release -r win-x64' -ForegroundColor Yellow
+  exit 1
+}
+$Exe = (Resolve-Path $Exe).Path
+
+New-Item -ItemType Directory -Force -Path (Split-Path $OutFile -Parent) | Out-Null
+if (Test-Path $OutFile) { Remove-Item $OutFile -Force }
+
+function Hide-Addr([string]$a) {
+  if ([string]::IsNullOrWhiteSpace($a)) { return '(none)' }
+  if ($a -match ':') { return 'ipv6:masked' }
+  $p = $a.Split('.')
+  if ($p.Count -ne 4) { return 'masked' }
+  if ($p[0] -eq '10' -or $p[0] -eq '127' -or
+      ($p[0] -eq '192' -and $p[1] -eq '168') -or
+      ($p[0] -eq '172' -and [int]$p[1] -ge 16 -and [int]$p[1] -le 31)) {
+    "private/$($p[0]).$($p[1]).x.x"
+  } else { 'public/x.x.x.x' }
+}
+
+Write-Host ''
+Write-Host "Running helper for $Seconds s. GENERATE SOME TRAFFIC." -ForegroundColor Cyan
+Write-Host "  exe      : $Exe"
+Write-Host "  interval : $IntervalMs ms"
+Write-Host ''
+
+# Redirect stdout to the log and let it run. The helper stops when its stdin
+# closes or on Ctrl+C; here we just kill it after the window, which also
+# exercises the orphaned-session cleanup on the next run.
+$p = Start-Process -FilePath $Exe `
+                   -ArgumentList @('--interval-ms', $IntervalMs) `
+                   -RedirectStandardOutput $OutFile `
+                   -RedirectStandardError (Join-Path (Split-Path $OutFile -Parent) 'helper-run.stderr.txt') `
+                   -NoNewWindow -PassThru
+
+for ($i = $Seconds; $i -gt 0; $i--) {
+  if ($p.HasExited) { break }
+  Write-Host -NoNewline "`r  $i s remaining   "
+  Start-Sleep -Seconds 1
+}
+Write-Host "`r  window complete        "
+
+if (-not $p.HasExited) { $p.Kill(); $p.WaitForExit(5000) }
+
+Write-Host ''
+if (-not (Test-Path $OutFile) -or (Get-Item $OutFile).Length -eq 0) {
+  Write-Host 'No output at all. stderr:' -ForegroundColor Red
+  Get-Content (Join-Path (Split-Path $OutFile -Parent) 'helper-run.stderr.txt') -ErrorAction SilentlyContinue
+  exit 1
+}
+
+$lines = Get-Content $OutFile
+$bad = 0; $net = @(); $stat = @(); $fatal = @()
+foreach ($l in $lines) {
+  if (-not $l.Trim()) { continue }
+  try { $o = $l | ConvertFrom-Json } catch { $bad++; continue }
+  switch ($o.t) {
+    'net'   { $net   += $o }
+    'stat'  { $stat  += $o }
+    'fatal' { $fatal += $o }
+    default { $bad++ }
+  }
+}
+
+Write-Host '=== output contract ===' -ForegroundColor Green
+Write-Host ("  lines                 : {0}" -f $lines.Count)
+Write-Host ("  unparseable lines     : {0}" -f $bad) -ForegroundColor $(if ($bad) { 'Red' } else { 'Gray' })
+Write-Host ("  net buckets           : {0}" -f $net.Count)
+Write-Host ("  stat buckets          : {0}" -f $stat.Count)
+Write-Host ("  fatals                : {0}" -f $fatal.Count)
+
+if ($fatal.Count) {
+  Write-Host ''
+  foreach ($f in $fatal) { Write-Host ("  FATAL {0}: {1}" -f $f.code, $f.msg) -ForegroundColor Red }
+  if ($fatal[0].code -eq 'not_elevated') {
+    Write-Host ''
+    Write-Host '  Run this from an elevated PowerShell to capture anything.' -ForegroundColor Yellow
+  }
+  exit 2
+}
+
+if ($stat.Count) {
+  $lost = ($stat | Measure-Object -Property lost -Maximum).Maximum
+  $evs  = ($stat | Measure-Object -Property evts -Sum).Sum
+  $rss  = ($stat | Measure-Object -Property rssMb -Maximum).Maximum
+  Write-Host ''
+  Write-Host '=== volume and health ===' -ForegroundColor Green
+  Write-Host ("  events total          : {0:N0}" -f $evs)
+  Write-Host ("  events per second     : {0:N0}" -f ($evs / [Math]::Max(1, $stat.Count * ($IntervalMs / 1000))))
+  Write-Host ("  EVENTS LOST           : {0}" -f $lost) -ForegroundColor $(if ($lost) { 'Red' } else { 'Gray' })
+  Write-Host ("  peak RSS              : {0} MB" -f $rss)
+  if ($lost) {
+    Write-Host '  Lost events mean the byte totals are LOW. Raise buffers.' -ForegroundColor Red
+  }
+}
+
+$rows = $net | ForEach-Object { $_.rows } | Where-Object { $_ }
+if ($rows) {
+  Write-Host ''
+  Write-Host '=== attribution ===' -ForegroundColor Green
+  Write-Host ("  distinct flows        : {0}" -f ($rows | ForEach-Object { "$($_.pid)|$($_.ra)|$($_.rp)" } | Sort-Object -Unique).Count)
+  Write-Host ("  total in / out        : {0:N0} / {1:N0} bytes" -f (($rows | Measure-Object in -Sum).Sum), (($rows | Measure-Object out -Sum).Sum))
+  $rx = ($rows | Where-Object { $_.rx } | Measure-Object rx -Sum).Sum
+  Write-Host ("  retransmitted         : {0:N0} bytes" -f $(if ($rx) { $rx } else { 0 }))
+  Write-Host ''
+  Write-Host '  top processes:'
+  $rows | Group-Object pid | ForEach-Object {
+    [pscustomobject]@{
+      ThePid = $_.Name
+      Bytes  = (($_.Group | Measure-Object in -Sum).Sum + ($_.Group | Measure-Object out -Sum).Sum)
+    }
+  } | Sort-Object Bytes -Descending | Select-Object -First 8 | ForEach-Object {
+    $nm = try { (Get-Process -Id ([int]$_.ThePid) -ErrorAction Stop).ProcessName } catch { '(exited)' }
+    Write-Host ("    pid {0,-7} {1,-26} {2,16:N0} bytes" -f $_.ThePid, $nm, $_.Bytes)
+  }
+
+  Write-Host ''
+  Write-Host '  sample rows (addresses masked):'
+  $rows | Sort-Object { $_.in + $_.out } -Descending | Select-Object -First 5 | ForEach-Object {
+    $nm = try { (Get-Process -Id ([int]$_.pid) -ErrorAction Stop).ProcessName } catch { '(exited)' }
+    Write-Host ("    {0,-18} {1,-18}:{2,-6} -> {3,-18}:{4,-6} in={5,12:N0} out={6,10:N0} ie={7,6} oe={8,6}" -f `
+      $nm, (Hide-Addr $_.la), $_.lp, (Hide-Addr $_.ra), $_.rp, $_.in, $_.out, $_.ie, $_.oe)
+  }
+}
+
+Write-Host ''
+Write-Host '=== sanity checks ===' -ForegroundColor Green
+$portsSane = -not ($rows | Where-Object { $_.rp -eq 0 -or $_.rp -gt 65535 })
+Write-Host ("  remote ports in range : {0}" -f $(if ($portsSane) { 'yes' } else { 'NO - byteswap wrong' })) -ForegroundColor $(if ($portsSane) { 'Gray' } else { 'Red' })
+$https = ($rows | Where-Object { $_.rp -eq 443 }).Count
+Write-Host ("  rows on port 443      : {0}  (expected to dominate)" -f $https)
+$localSane = ($rows | Where-Object { $_.la -match '^(10|127|192\.168|172\.(1[6-9]|2\d|3[01]))\.' }).Count
+Write-Host ("  rows with private la  : {0} of {1}  (local should be the LAN side)" -f $localSane, $rows.Count)
+
+if (-not $KeepRaw) {
+  Remove-Item $OutFile -Force -ErrorAction SilentlyContinue
+  Write-Host ''
+  Write-Host 'Raw NDJSON deleted. Pass -KeepRaw to retain it.' -ForegroundColor DarkGray
+} else {
+  Write-Host ''
+  Write-Host "Raw NDJSON retained: $OutFile  (names real endpoints; do not commit)" -ForegroundColor Yellow
+}
+Write-Host ''
