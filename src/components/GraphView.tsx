@@ -145,9 +145,12 @@ export const GraphView: React.FC<GraphViewProps> = ({
     'prismwire_graph_channel',
     'all'
   );
+  // In / Out is the first-run default; usePersistentState then remembers
+  // whichever mode the user last selected, so someone who prefers the
+  // apps ribbon opens straight into it.
   const [displayMode, setDisplayMode] = usePersistentState<GraphDisplayMode>(
     'prismwire_graph_displayMode',
-    'stacked'
+    'dual'
   );
   const [appFilter, setAppFilter] = useState('');
   const [onlyRisky, setOnlyRisky] = usePersistentState<boolean>(
