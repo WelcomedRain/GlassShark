@@ -864,6 +864,20 @@ export const UsageView: React.FC<UsageViewProps> = ({
   }, [apps, dimension, desktopHistoryApi, historyData]);
 
   const useMeasuredTotals = Boolean(desktopHistoryApi && historyData);
+
+  /**
+   * Whether the per-app numbers ON THIS PAGE are measured.
+   *
+   * Not the same question as whether ETW is running. The Apps dimension reads
+   * persisted history, and historyStore apportions the adapter delta across
+   * apps by socket share with no knowledge of ETW at all. Every other
+   * dimension is built from the live snapshot, which does carry measured
+   * per-process bytes. So measurement reaches five of the six tabs and not the
+   * one most people look at.
+   */
+  const perAppIsMeasured =
+    byteAccounting?.source === 'measured' &&
+    !(dimension === 'apps' && Boolean(desktopHistoryApi && historyData && historyData.apps.length > 0));
   const grandIn = useMeasuredTotals
     ? historyData!.totals.in
     : rows.reduce((s, r) => s + r.inBytes, 0);
@@ -1787,7 +1801,7 @@ export const UsageView: React.FC<UsageViewProps> = ({
               <Info className="h-3.5 w-3.5 shrink-0 text-sky-500" />
               {desktopHistoryApi ? (
                 <>
-                  {byteAccounting?.source === 'measured' ? (
+                  {perAppIsMeasured ? (
                     <>
                       Machine totals are <strong>measured</strong> from Windows NIC counters.
                       Per-app figures are <strong>measured</strong> per-process byte counts, so
