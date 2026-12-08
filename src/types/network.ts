@@ -42,6 +42,13 @@ export interface RemoteHost {
   suspicious?: boolean;
   blocked?: boolean;
   lastActive: number;
+  /**
+   * How inBps/outBps were obtained. 'measured' means the ETW helper attributed
+   * these bytes to this process and flow. 'estimated' means they were
+   * apportioned from the adapter total by share of open sockets — the fallback
+   * when the helper cannot run, which is normal for a standard-account user.
+   */
+  bytesSource?: 'measured' | 'estimated';
 }
 
 export interface NetworkApp {
@@ -69,6 +76,8 @@ export interface NetworkApp {
   firstSeen: number;
   lastSeen: number;
   color: string;
+  /** See RemoteHost.bytesSource. Applies to this app's inBps/outBps. */
+  bytesSource?: 'measured' | 'estimated';
 }
 
 export interface TrafficEventMarker {
