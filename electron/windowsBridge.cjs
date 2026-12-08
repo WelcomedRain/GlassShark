@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const lanDiscovery = require('./lanDiscovery.cjs');
 const { geoIpResolver } = require('./geoIp.cjs');
+const etwHelper = require('./etwHelper.cjs');
 
 const VPN_ADAPTER_PATTERNS = [
   { re: /nordlynx|nordvpn/i, provider: 'NordVPN' },
@@ -568,6 +569,11 @@ async function pollNetworkSnapshot() {
   if (!IS_WINDOWS) {
     return { supported: false, platform: process.platform };
   }
+  // Started on the first poll rather than at app launch, so an app that never
+  // shows network data never spawns a child. Idempotent, and a standard-account
+  // user costs exactly one spawn: the helper exits not_elevated and is not
+  // retried.
+  etwHelper.start({ intervalMs: 1000 });
   const nowCheck = Date.now();
   if (cachedNetworkSnapshot && nowCheck - cachedNetworkSnapshotAt < 1000) {
     return cachedNetworkSnapshot;
@@ -751,7 +757,35 @@ async function pollNetworkSnapshotInternal() {
     dnsCache,
     neighbors,
     firewallRules,
+    // Measured per-process bytes from the ETW helper, or the reason there are
+    // none. ADDITIVE: nothing above this line changes behaviour, and no existing
+    // consumer reads it. Phase 3 is where windowsLiveAdapter stops apportioning
+    // adapter totals by socket share and starts looking these up, with the
+    // estimate path kept for `available: false`.
+    etw: etwSnapshot(),
   };
+}
+
+/**
+ * Never let a helper problem break the snapshot the rest of the app depends on.
+ * A thrown error here would take down firewall state, the process list and the
+ * connection table along with it, to report that one optional measurement is
+ * unavailable.
+ */
+function etwSnapshot() {
+  try {
+    return etwHelper.getSnapshot();
+  } catch (err) {
+    return {
+      available: false,
+      phase: 'error',
+      reason: 'bridge_error',
+      detail: err && err.message ? err.message : String(err),
+      rows: [],
+      rowsTruncated: false,
+      lost: 0,
+    };
+  }
 }
 
 let cachedHardwareSnapshot = null;
@@ -1078,6 +1112,7 @@ module.exports = {
   IS_WINDOWS,
   checkAdminPrivileges,
   pollNetworkSnapshot,
+  stopEtwHelper: etwHelper.stop,
   pollHardwareSnapshot,
   scanLanNeighbors,
   blockAppInFirewall,

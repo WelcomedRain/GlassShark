@@ -101,6 +101,78 @@ export interface WindowsNetworkSnapshot {
   dnsCache?: WindowsBridgeDnsEntry[];
   neighbors?: WindowsBridgeNeighbor[];
   firewallRules?: WindowsBridgeFirewallRule[];
+  etw?: WindowsEtwSnapshot;
+}
+
+/**
+ * One measured interval from the ETW helper, per process and per flow. Bytes
+ * here are payload only: the provider raises no event for a bare ACK and does
+ * not count protocol headers, so received totals reconcile closely against the
+ * adapter counters while sent totals are far below them.
+ */
+export interface WindowsEtwRow {
+  /** Owning process id, as reported by the kernel at the time of the event. */
+  pid: number;
+  /** IP protocol number: 6 TCP, 17 UDP. */
+  p: number;
+  /**
+   * Local address. `0.0.0.0` or `::` means the provider did not carry one — a
+   * received multicast datagram names the group, not the receiver.
+   */
+  la: string;
+  lp: number;
+  ra: string;
+  rp: number;
+  /** Payload bytes received and sent during the interval. */
+  in: number;
+  out: number;
+  /** Event counts, which is what protocol overhead must be derived from. */
+  ie: number;
+  oe: number;
+  /** Retransmitted bytes, present only when non-zero. Never folded into `out`. */
+  rx?: number;
+  rxe?: number;
+}
+
+export interface WindowsEtwSnapshot {
+  /** A recent bucket arrived. False is normal, not an error — see `reason`. */
+  available: boolean;
+  phase?: 'idle' | 'starting' | 'running' | 'retrying' | 'permanent-failure' | 'stopped' | 'error';
+  /**
+   * Why there is no measurement. `not_elevated` is the common one and means the
+   * app must keep showing the estimate path, never zeros.
+   */
+  reason?:
+    | 'not_elevated'
+    | 'unsupported_os'
+    | 'provider_unavailable'
+    | 'session_start_failed'
+    | 'helper_missing'
+    | 'spawn_failed'
+    | 'exited'
+    | 'stale'
+    | 'bridge_error'
+    | 'unknown'
+    | null;
+  detail?: string | null;
+  intervalMs?: number;
+  bucketTs?: number | null;
+  bucketAgeMs?: number | null;
+  bucketDurationMs?: number | null;
+  rows: WindowsEtwRow[];
+  /** Rows beyond the retention cap were dropped; totals are low. */
+  rowsTruncated: boolean;
+  /**
+   * ETW's own dropped-event counter. Non-zero means the byte totals are LOW and
+   * the UI must say so rather than present a shortfall as measured fact.
+   */
+  lost: number;
+  events?: number;
+  helperRssMb?: number;
+  bucketsSeen?: number;
+  restarts?: number;
+  unparseableLines?: number;
+  exePath?: string | null;
 }
 
 export interface WindowsHardwareSnapshot {

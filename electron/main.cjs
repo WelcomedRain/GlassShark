@@ -1516,6 +1516,14 @@ if (!gotLock) {
     if (updateCheckStartupTimer) clearTimeout(updateCheckStartupTimer);
     if (updateCheckIntervalTimer) clearInterval(updateCheckIntervalTimer);
     speedTest.cancelSpeedTest();
+    // An ETW session outlives the process that created it, so a helper killed
+    // on quit leaves one running for the next launch to clean up. Closing its
+    // stdin is its graceful stop.
+    try {
+      bridge.stopEtwHelper();
+    } catch {
+      // ignore
+    }
     if (historyStore) {
       try {
         historyStore.flush({ finalizeOpenBucket: true });
