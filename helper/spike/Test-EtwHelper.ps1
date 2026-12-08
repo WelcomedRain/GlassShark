@@ -59,8 +59,20 @@ function Complete-Log {
 function Hide-Addr([string]$a) {
   if ([string]::IsNullOrWhiteSpace($a)) { return '(none)' }
   if ($a -eq '0.0.0.0' -or $a -eq '::') { return 'this-host' }
-  if ($a -match ':') { return 'ipv6:masked' }
+  if ($a -match ':') {
+    # ff00::/8 is a group, not an endpoint. Calling it "masked" alongside real
+    # peers is how the mDNS case stayed hidden for a round.
+    if ($a -match '^f[fF]') { return 'ipv6:multicast' }
+    return 'ipv6:masked'
+  }
   $p = $a.Split('.')
+  # Sent multicast and broadcast have a group as the REMOTE address. Reporting
+  # 224.0.0.251 as 'public/x.x.x.x' is actively misleading.
+  if ($p.Count -eq 4 -and $p[0] -match '^\d+$') {
+    $o = [int]$p[0]
+    if ($o -ge 224 -and $o -le 239) { return "multicast/$($p[0]).x.x.x" }
+    if ($a -eq '255.255.255.255')   { return 'broadcast' }
+  }
   if ($p.Count -ne 4) { return 'masked' }
   if ($p[0] -eq '10' -or $p[0] -eq '127' -or
       ($p[0] -eq '192' -and $p[1] -eq '168') -or
