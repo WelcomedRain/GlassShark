@@ -18,11 +18,15 @@ import { usePersistentState } from '../hooks/usePersistentState';
 import type { HistoryQueryResult, HistoryStatsResult } from '../types/desktop';
 import { NetworkApp, RemoteHost } from '../types/network';
 import { downloadCsv, formatBytes } from '../utils/format';
+import type { ByteAccounting } from '../engine/windowsLiveAdapter';
+import { ByteAccountingPanel } from './ByteAccountingPanel';
 
 interface UsageViewProps {
   apps: NetworkApp[];
   isFocusMode?: boolean;
   onInspectApp: (appId: string) => void;
+  /** Null in the browser build, which has no bridge. */
+  byteAccounting?: ByteAccounting | null;
 }
 
 type UsageDimension = 'apps' | 'connections' | 'protocols' | 'hosts' | 'categories' | 'countries';
@@ -360,6 +364,7 @@ export const UsageView: React.FC<UsageViewProps> = ({
   apps,
   isFocusMode = false,
   onInspectApp,
+  byteAccounting = null,
 }) => {
   const [rawDimension, setDimension] = usePersistentState<UsageDimension>(
     'prismwire_usage_dimension',
@@ -1782,9 +1787,19 @@ export const UsageView: React.FC<UsageViewProps> = ({
               <Info className="h-3.5 w-3.5 shrink-0 text-sky-500" />
               {desktopHistoryApi ? (
                 <>
-                  Machine totals are <strong>measured</strong> from Windows NIC counters. Per-app
-                  and breakdown figures apportion measured traffic across open connections and are{' '}
-                  <strong>estimates</strong>.
+                  {byteAccounting?.source === 'measured' ? (
+                    <>
+                      Machine totals are <strong>measured</strong> from Windows NIC counters.
+                      Per-app figures are <strong>measured</strong> per-process byte counts, so
+                      they add up to less than the machine total — see the breakdown below.
+                    </>
+                  ) : (
+                    <>
+                      Machine totals are <strong>measured</strong> from Windows NIC counters.
+                      Per-app and breakdown figures apportion measured traffic across open
+                      connections and are <strong>estimates</strong>.
+                    </>
+                  )}
                   {dimension !== 'apps' && period !== 'today' && (
                     <span className="ml-1 text-slate-500 dark:text-slate-400">
                       (Multi-day history is persisted for Machine &amp; Applications; other tabs reflect the current session.)
@@ -1795,6 +1810,12 @@ export const UsageView: React.FC<UsageViewProps> = ({
                 <>Browser preview mode — showing current session sample data (no multi-day extrapolation).</>
               )}
             </span>
+          </div>
+        )}
+
+        {!isFocusMode && byteAccounting && (
+          <div className="px-4 pt-3">
+            <ByteAccountingPanel accounting={byteAccounting} />
           </div>
         )}
 

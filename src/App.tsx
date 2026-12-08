@@ -728,6 +728,7 @@ export default function App() {
       return (
         <GraphView
           apps={monitor.apps}
+          byteAccounting={monitor.byteAccounting}
           alerts={monitor.alerts}
           history={monitor.displayHistory}
           firewallMode={monitor.firewallMode}
@@ -823,6 +824,7 @@ export default function App() {
       return (
         <UsageView
           apps={monitor.apps}
+          byteAccounting={monitor.byteAccounting}
           isFocusMode
           onInspectApp={(id) => setInspectedAppId(id)}
         />
@@ -1840,6 +1842,7 @@ export default function App() {
       {activeTab === 'graph' && (
         <GraphView
           apps={monitor.apps}
+          byteAccounting={monitor.byteAccounting}
           alerts={monitor.alerts}
           history={monitor.displayHistory}
           firewallMode={monitor.firewallMode}
@@ -1916,6 +1919,7 @@ export default function App() {
       {activeTab === 'usage' && (
         <UsageView
           apps={monitor.apps}
+          byteAccounting={monitor.byteAccounting}
           onInspectApp={(id) => setInspectedAppId(id)}
         />
       )}

@@ -21,6 +21,7 @@ import {
   TrafficPoint,
 } from '../types/network';
 import type { EeroNodeInfo, EeroStatus, EeroSyncResult, WindowsVpnStatus } from '../types/desktop';
+import type { ByteAccounting } from './windowsLiveAdapter';
 import {
   buildWindowsRuleId,
   getDeviceMetaKey,
@@ -720,6 +721,13 @@ export function useNetworkMonitor() {
     interfaceIp: '',
   });
 
+  /**
+   * Where the adapter's bytes went, from the live merge. Null until the first
+   * Windows poll, and null forever in the browser build, which has no bridge —
+   * so a consumer must treat null as "no accounting to show", not as zeros.
+   */
+  const [byteAccounting, setByteAccounting] = useState<ByteAccounting | null>(null);
+
   const [firewallMode, setFirewallModeState] = useState<FirewallMode>(
     persisted.current?.firewallMode === 'block-all' ? 'block-all' : 'click-to-block'
   );
@@ -1123,6 +1131,24 @@ export function useNetworkMonitor() {
           deviceMetaRef.current
         );
         frameCounterRef.current += merged.frames.length;
+
+        // Replace only when something a reader would notice has changed, so a
+        // steady state does not re-render the breakdown every second.
+        setByteAccounting((prev) =>
+          prev &&
+          prev.source === merged.accounting.source &&
+          prev.measuredInBps === merged.accounting.measuredInBps &&
+          prev.measuredOutBps === merged.accounting.measuredOutBps &&
+          prev.protocolInBps === merged.accounting.protocolInBps &&
+          prev.protocolOutBps === merged.accounting.protocolOutBps &&
+          prev.totalInBps === merged.accounting.totalInBps &&
+          prev.totalOutBps === merged.accounting.totalOutBps &&
+          prev.lost === merged.accounting.lost &&
+          prev.rowsTruncated === merged.accounting.rowsTruncated &&
+          prev.reason === merged.accounting.reason
+            ? prev
+            : merged.accounting
+        );
 
         const perAppIn: Record<string, number> = {};
         const perAppOut: Record<string, number> = {};
@@ -2742,6 +2768,7 @@ export function useNetworkMonitor() {
     isWindowsDesktop,
     isAdmin,
     vpnStatus,
+    byteAccounting,
     desktopError,
     relaunchAsAdmin,
     clearDesktopError,

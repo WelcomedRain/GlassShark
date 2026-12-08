@@ -31,6 +31,7 @@ import {
   TrafficPoint,
 } from '../types/network';
 import { DesignLayoutId, ThemeTokens } from '../types/theme';
+import type { ByteAccounting } from '../engine/windowsLiveAdapter';
 import { formatBytes, formatSpeed, formatTime, SpeedUnit, useSpeedUnit } from '../utils/format';
 import { explainAlert, explainAppImpact, explainAppThreat } from '../utils/threatExplainer';
 import { AppImpactPanel } from './AppImpactPanel';
@@ -69,6 +70,11 @@ interface GraphViewProps {
   isFocusFullscreen?: boolean;
   onToggleFocusFullscreen?: () => void;
   onMinimizeFocus?: () => void;
+  /**
+   * Decides whether the per-app ribbons are measured or apportioned, which is
+   * what the banner above the ribbons has to say. Null in the browser build.
+   */
+  byteAccounting?: ByteAccounting | null;
 }
 
 export const GraphView: React.FC<GraphViewProps> = ({
@@ -103,6 +109,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
   isFocusFullscreen = false,
   onToggleFocusFullscreen,
   onMinimizeFocus,
+  byteAccounting = null,
 }) => {
   const [speedUnit, setSpeedUnit] = useSpeedUnit();
   const [kpiHeight, setKpiHeight] = usePersistentState<number>(
@@ -1457,16 +1464,28 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
   const activeMarkerKey = selectedChartMarker?.alertId ?? selectedChartMarker?.id ?? null;
 
+  // Two sentences while per-app figures are apportioned, because that needs
+  // explaining. Once they are measured there is no concept left to explain, so
+  // it shrinks to a label that qualifies the numbers' meaning and nothing more
+  // — the distinction Gene drew: a label about a NUMBER can be permanent and
+  // tiny, a label about a CONCEPT should not be.
+  const ribbonsAreMeasured = byteAccounting?.source === 'measured';
   const appsRibbonEstimateBanner =
     displayMode === 'stacked' ? (
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/70 px-4 py-1.5 text-[11px] text-slate-600 dark:border-slate-800/80 dark:bg-slate-900/40 dark:text-slate-400 shrink-0">
         <span className="inline-flex items-center gap-1.5">
           <Info className="h-3.5 w-3.5 shrink-0 text-sky-500" />
-          <span>
-            Machine totals are <strong>measured</strong> from Windows NIC counters. Per-app
-            ribbons apportion total NIC throughput by each app&apos;s share of open sockets and are{' '}
-            <strong>estimates</strong>, not measured per-process byte counts.
-          </span>
+          {ribbonsAreMeasured ? (
+            <span>
+              Per-app ribbons are <strong>measured</strong> per-process bytes.
+            </span>
+          ) : (
+            <span>
+              Machine totals are <strong>measured</strong> from Windows NIC counters. Per-app
+              ribbons apportion total NIC throughput by each app&apos;s share of open sockets and
+              are <strong>estimates</strong>, not measured per-process byte counts.
+            </span>
+          )}
         </span>
       </div>
     ) : null;
