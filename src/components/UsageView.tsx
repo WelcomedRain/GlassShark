@@ -19,7 +19,6 @@ import type { HistoryQueryResult, HistoryStatsResult } from '../types/desktop';
 import { NetworkApp, RemoteHost } from '../types/network';
 import { downloadCsv, formatBytes } from '../utils/format';
 import type { ByteAccounting } from '../engine/windowsLiveAdapter';
-import { ByteAccountingPanel } from './ByteAccountingPanel';
 
 interface UsageViewProps {
   apps: NetworkApp[];
@@ -1805,7 +1804,8 @@ export const UsageView: React.FC<UsageViewProps> = ({
                     <>
                       Machine totals are <strong>measured</strong> from Windows NIC counters.
                       Per-app figures are <strong>measured</strong> per-process byte counts, so
-                      they add up to less than the machine total — see the breakdown below.
+                      they add up to less than the machine total — packet headers and
+                      acknowledgements belong to no single app.
                     </>
                   ) : (
                     <>
@@ -1824,12 +1824,6 @@ export const UsageView: React.FC<UsageViewProps> = ({
                 <>Browser preview mode — showing current session sample data (no multi-day extrapolation).</>
               )}
             </span>
-          </div>
-        )}
-
-        {!isFocusMode && byteAccounting && (
-          <div className="px-4 pt-3">
-            <ByteAccountingPanel accounting={byteAccounting} />
           </div>
         )}
 
