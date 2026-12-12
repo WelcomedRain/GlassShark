@@ -1149,7 +1149,17 @@ export const GraphView: React.FC<GraphViewProps> = ({
             return (
               <div
                 key={`${item.appId}-${item.hostId}`}
-                className={`flex items-center justify-between gap-3 ${
+                // The whole endpoint row opens the app that owns it, matching the
+                // app rows above. The hostname stays a real button so keyboard
+                // users keep a focusable target; this only widens the mouse one.
+                onClick={(e) => {
+                  if ((e.target as HTMLElement).closest('button, a, input, select, [role="button"]')) {
+                    return;
+                  }
+                  onInspectApp(item.appId);
+                }}
+                title={`Inspect ${item.appName}`}
+                className={`flex cursor-pointer items-center justify-between gap-3 ${
                   isInstrument ? 'px-0' : 'px-4'
                 } py-2.5 text-xs transition-colors ${tokens.rowHover} ${
                   item.suspicious && !effectiveBlocked ? 'bg-red-500/[0.04]' : ''
