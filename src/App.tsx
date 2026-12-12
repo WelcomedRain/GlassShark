@@ -185,6 +185,41 @@ export default function App() {
   const [focusedAppId, setFocusedAppId] = useState<string | null>(null);
   const [inspectedAppId, setInspectedAppId] = useState<string | null>(null);
 
+  /**
+   * Inspecting an app narrows the whole app to that one process: the drawer
+   * opens, the graph isolates its line, and Remote Hosts filters to its
+   * endpoints. Gene's call -- when you click an app you are only looking for
+   * information on that app.
+   *
+   * The narrowing is withdrawn when the drawer closes, so a filtered graph is
+   * never left behind to be misread as the machine's whole traffic. A focus the
+   * user set deliberately -- the crosshair, or the drawer's own control -- is
+   * restored rather than discarded.
+   */
+  const focusBeforeInspectRef = useRef<string | null>(null);
+  const inspectSetFocusRef = useRef(false);
+
+  const openAppInspector = (id: string) => {
+    focusBeforeInspectRef.current = focusedAppId;
+    inspectSetFocusRef.current = true;
+    setFocusedAppId(id);
+    setInspectedAppId(id);
+  };
+
+  const closeAppInspector = () => {
+    setInspectedAppId(null);
+    if (inspectSetFocusRef.current) {
+      inspectSetFocusRef.current = false;
+      setFocusedAppId(focusBeforeInspectRef.current);
+    }
+  };
+
+  /** Focus the user asked for outright; it outlives the drawer. */
+  const focusAppDeliberately = (id: string | null) => {
+    inspectSetFocusRef.current = false;
+    setFocusedAppId(id);
+  };
+
   const isNativeElectron =
     typeof window !== 'undefined' && Boolean(window.glasssharkDesktop?.isDesktop);
 
@@ -552,7 +587,7 @@ export default function App() {
         setIsMinimized(false);
         setViewDensity('expanded');
         if (targetAppId) {
-          setInspectedAppId(targetAppId);
+          openAppInspector(targetAppId);
         } else {
           setActiveTab('alerts');
         }
@@ -602,7 +637,7 @@ export default function App() {
         } else if (designModalOpen) {
           setDesignModalOpen(false);
         } else if (inspectedAppId) {
-          setInspectedAppId(null);
+          closeAppInspector();
         } else if (monitor.threatPopups.length > 0) {
           monitor.dismissThreatPopup(monitor.threatPopups[0].id);
         } else if (viewDensity === 'compact') {
@@ -715,7 +750,7 @@ export default function App() {
           onDismiss={monitor.dismissThreatPopup}
           onInspectApp={(id) => {
             setViewDensity('expanded');
-            setInspectedAppId(id);
+            openAppInspector(id);
           }}
         />
       </>
@@ -745,7 +780,7 @@ export default function App() {
           activeThreatCount={monitor.activeThreatCount}
           unreadAlertsCount={monitor.unreadAlertsCount}
           focusedAppId={focusedAppId}
-          onSetFocusedAppId={setFocusedAppId}
+          onSetFocusedAppId={focusAppDeliberately}
           onTogglePause={() => {
             if (monitor.isSnoozed) {
               monitor.resumeFromSnooze();
@@ -757,7 +792,7 @@ export default function App() {
           onTrustApp={monitor.trustApp}
           onToggleHostBlock={monitor.toggleHostBlock}
           onBlockAllSuspicious={monitor.blockAllSuspicious}
-          onInspectApp={(id) => setInspectedAppId(id)}
+          onInspectApp={openAppInspector}
           onAcknowledgeAlert={monitor.acknowledgeAlert}
           onAddIpRule={handleAddIpRuleFromAction}
         />
@@ -775,7 +810,7 @@ export default function App() {
           onToggleAppBlock={monitor.toggleAppBlock}
           onToggleHostBlock={monitor.toggleHostBlock}
           onAddIpRule={handleAddIpRuleFromAction}
-          onInspectApp={(id) => setInspectedAppId(id)}
+          onInspectApp={openAppInspector}
         />
       );
     }
@@ -826,7 +861,7 @@ export default function App() {
           apps={monitor.apps}
           byteAccounting={monitor.byteAccounting}
           isFocusMode
-          onInspectApp={(id) => setInspectedAppId(id)}
+          onInspectApp={openAppInspector}
         />
       );
     }
@@ -837,7 +872,7 @@ export default function App() {
         currentOutBps={monitor.currentOutBps}
         tokens={tokens}
         isFocusMode
-        onInspectApp={(id) => setInspectedAppId(id)}
+        onInspectApp={openAppInspector}
       />
     );
   };
@@ -948,13 +983,13 @@ export default function App() {
           app={inspectedApp}
           alerts={monitor.alerts}
           isFocusedOnGraph={focusedAppId !== null && focusedAppId === inspectedApp?.id}
-          onClose={() => setInspectedAppId(null)}
+          onClose={closeAppInspector}
           onToggleBlock={monitor.toggleAppBlock}
           onTrustApp={monitor.trustApp}
           onUntrustApp={monitor.untrustApp}
           onToggleHostBlock={monitor.toggleHostBlock}
           onFocusOnGraph={(id) => {
-            setFocusedAppId(id);
+            focusAppDeliberately(id);
             setInspectedAppId(null);
           }}
           onAddIpRule={(ip, appName) =>
@@ -973,7 +1008,7 @@ export default function App() {
             monitor.confirmThreatBlock(popupId, alertId);
           }}
           onDismiss={monitor.dismissThreatPopup}
-          onInspectApp={(id) => setInspectedAppId(id)}
+          onInspectApp={openAppInspector}
         />
       </>
     );
@@ -1163,13 +1198,13 @@ export default function App() {
           app={inspectedApp}
           alerts={monitor.alerts}
           isFocusedOnGraph={focusedAppId !== null && focusedAppId === inspectedApp?.id}
-          onClose={() => setInspectedAppId(null)}
+          onClose={closeAppInspector}
           onToggleBlock={monitor.toggleAppBlock}
           onTrustApp={monitor.trustApp}
           onUntrustApp={monitor.untrustApp}
           onToggleHostBlock={monitor.toggleHostBlock}
           onFocusOnGraph={(id) => {
-            setFocusedAppId(id);
+            focusAppDeliberately(id);
           }}
           onAddIpRule={(ip, appName) =>
             handleAddIpRuleFromAction(ip, `Blocked remote IP for ${appName}`)
@@ -1187,7 +1222,7 @@ export default function App() {
             monitor.confirmThreatBlock(popupId, alertId);
           }}
           onDismiss={monitor.dismissThreatPopup}
-          onInspectApp={(id) => setInspectedAppId(id)}
+          onInspectApp={openAppInspector}
         />
       </>
     );
@@ -1858,7 +1893,7 @@ export default function App() {
           activeConnections={monitor.activeConnections}
           activeThreatCount={monitor.activeThreatCount}
           focusedAppId={focusedAppId}
-          onSetFocusedAppId={setFocusedAppId}
+          onSetFocusedAppId={focusAppDeliberately}
           onTogglePause={() => {
             if (monitor.isSnoozed) {
               monitor.resumeFromSnooze();
@@ -1870,7 +1905,7 @@ export default function App() {
           onTrustApp={monitor.trustApp}
           onToggleHostBlock={monitor.toggleHostBlock}
           onBlockAllSuspicious={monitor.blockAllSuspicious}
-          onInspectApp={(id) => setInspectedAppId(id)}
+          onInspectApp={openAppInspector}
           onAcknowledgeAlert={monitor.acknowledgeAlert}
           onAddIpRule={handleAddIpRuleFromAction}
         />
@@ -1886,7 +1921,7 @@ export default function App() {
           onToggleAppBlock={monitor.toggleAppBlock}
           onToggleHostBlock={monitor.toggleHostBlock}
           onAddIpRule={handleAddIpRuleFromAction}
-          onInspectApp={(id) => setInspectedAppId(id)}
+          onInspectApp={openAppInspector}
         />
       )}
 
@@ -1907,7 +1942,7 @@ export default function App() {
           onBlockAllSuspicious={monitor.blockAllSuspicious}
           onAddCustomRule={monitor.addCustomRule}
           onRemoveCustomRule={monitor.removeCustomRule}
-          onInspectApp={(id) => setInspectedAppId(id)}
+          onInspectApp={openAppInspector}
           isWindowsDesktop={monitor.isWindowsDesktop}
           isAdmin={monitor.isAdmin}
           desktopError={monitor.desktopError}
@@ -1920,7 +1955,7 @@ export default function App() {
         <UsageView
           apps={monitor.apps}
           byteAccounting={monitor.byteAccounting}
-          onInspectApp={(id) => setInspectedAppId(id)}
+          onInspectApp={openAppInspector}
         />
       )}
 
@@ -1974,7 +2009,7 @@ export default function App() {
           onToggleAppBlock={monitor.toggleAppBlock}
           onAddIpRule={handleAddIpRuleFromAction}
           onAddDomainRule={handleAddDomainRuleFromAction}
-          onInspectApp={(id) => setInspectedAppId(id)}
+          onInspectApp={openAppInspector}
         />
       )}
 
@@ -1984,7 +2019,7 @@ export default function App() {
           currentInBps={monitor.currentInBps}
           currentOutBps={monitor.currentOutBps}
           tokens={tokens}
-          onInspectApp={(id) => setInspectedAppId(id)}
+          onInspectApp={openAppInspector}
         />
       )}
 
@@ -1999,7 +2034,7 @@ export default function App() {
           onDismiss={monitor.dismissAlert}
           onBlockApp={(appId) => monitor.setAppFirewallState(appId, 'blocked')}
           onAddIpRule={handleAddIpRuleFromAction}
-          onInspectApp={(id) => setInspectedAppId(id)}
+          onInspectApp={openAppInspector}
           aiConfig={aiConfig}
           onOpenAiSettings={() => setAiSettingsModalOpen(true)}
         />
@@ -2345,13 +2380,13 @@ export default function App() {
         app={inspectedApp}
         alerts={monitor.alerts}
         isFocusedOnGraph={focusedAppId !== null && focusedAppId === inspectedApp?.id}
-        onClose={() => setInspectedAppId(null)}
+        onClose={closeAppInspector}
         onToggleBlock={monitor.toggleAppBlock}
         onTrustApp={monitor.trustApp}
         onUntrustApp={monitor.untrustApp}
         onToggleHostBlock={monitor.toggleHostBlock}
         onFocusOnGraph={(id) => {
-          setFocusedAppId(id);
+          focusAppDeliberately(id);
           if (id) setActiveTab('graph');
         }}
         onAddIpRule={(ip, appName) =>
@@ -2514,7 +2549,7 @@ export default function App() {
           monitor.confirmThreatBlock(popupId, alertId);
         }}
         onDismiss={monitor.dismissThreatPopup}
-        onInspectApp={(id) => setInspectedAppId(id)}
+        onInspectApp={openAppInspector}
         onOpenAiSettings={() => setAiSettingsModalOpen(true)}
         onOpenAlerts={() => setActiveTab('alerts')}
       />

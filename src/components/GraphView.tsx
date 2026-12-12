@@ -933,7 +933,19 @@ export const GraphView: React.FC<GraphViewProps> = ({
                   return (
                     <React.Fragment key={app.id}>
                       <tr
-                        className={`transition-colors ${tokens.rowHover} ${
+                        // The whole row opens the app, not just its name: a row
+                        // that highlights on hover but does nothing when clicked
+                        // reads as broken. The app name stays a real button, so
+                        // this adds nothing a keyboard user loses -- it only
+                        // widens the mouse target.
+                        onClick={(e) => {
+                          if ((e.target as HTMLElement).closest('button, a, input, select, [role="button"]')) {
+                            return;
+                          }
+                          onInspectApp(app.id);
+                        }}
+                        title={`Inspect ${app.name}`}
+                        className={`cursor-pointer transition-colors ${tokens.rowHover} ${
                           app.riskLevel === 'suspicious' && !isBlocked ? 'bg-red-500/[0.04]' : ''
                         }`}
                       >
