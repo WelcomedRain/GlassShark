@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Runs the built ETW helper for a few seconds and checks its output.
 
@@ -87,6 +87,11 @@ Write-Host "  exe      : $Exe"
 Write-Host "  interval : $IntervalMs ms"
 Write-Host ''
 
+# NIC counters, sampled as close to the window as possible. The helper can
+# only report what ETW attributed; only the adapter knows what actually
+# crossed the wire. Reconciliation needs both ends of the same window.
+$nicBefore = @(Get-NetAdapterStatistics -ErrorAction SilentlyContinue)
+
 # Redirect stdout to the log and let it run. The helper stops when its stdin
 # closes or on Ctrl+C; here we just kill it after the window, which also
 # exercises the orphaned-session cleanup on the next run.
@@ -104,6 +109,8 @@ for ($i = $Seconds; $i -gt 0; $i--) {
 Write-Host "`r  window complete        "
 
 if (-not $p.HasExited) { $p.Kill(); $p.WaitForExit(5000) }
+
+$nicAfter = @(Get-NetAdapterStatistics -ErrorAction SilentlyContinue)
 
 Write-Host ''
 if (-not (Test-Path $OutFile) -or (Get-Item $OutFile).Length -eq 0) {
@@ -188,6 +195,49 @@ if ($rows) {
     $nm = try { (Get-Process -Id ([int]$_.pid) -ErrorAction Stop).ProcessName } catch { '(exited)' }
     Write-Host ("    {0,-18} {1,-18}:{2,-6} -> {3,-18}:{4,-6} in={5,12:N0} out={6,10:N0} ie={7,6} oe={8,6}" -f `
       $nm, (Hide-Addr $_.la), $_.lp, (Hide-Addr $_.ra), $_.rp, $_.in, $_.out, $_.ie, $_.oe)
+  }
+}
+
+Write-Host ''
+Write-Host '=== reconciliation against NIC counters ===' -ForegroundColor Green
+if (-not $nicBefore -or -not $nicAfter) {
+  Write-Host '  Get-NetAdapterStatistics unavailable; skipped.' -ForegroundColor Yellow
+} else {
+  $nicRx = 0L; $nicTx = 0L
+  foreach ($a in $nicAfter) {
+    $b = $nicBefore | Where-Object { $_.Name -eq $a.Name } | Select-Object -First 1
+    if (-not $b) { continue }
+    $dRx = [int64]$a.ReceivedBytes - [int64]$b.ReceivedBytes
+    $dTx = [int64]$a.SentBytes - [int64]$b.SentBytes
+    if ($dRx -gt 0 -or $dTx -gt 0) {
+      Write-Host ("  adapter {0,-28} rx {1,14:N0}  tx {2,12:N0}" -f $a.Name, $dRx, $dTx)
+      $nicRx += $dRx; $nicTx += $dTx
+    }
+  }
+
+  $etwIn  = [int64]$(if ($rows) { (($rows | Measure-Object in  -Sum).Sum) } else { 0 })
+  $etwOut = [int64]$(if ($rows) { (($rows | Measure-Object out -Sum).Sum) } else { 0 })
+  $etwRtx = [int64]$(if ($rows) { $r = ($rows | Where-Object { $_.rx } | Measure-Object rx -Sum).Sum; if ($r) { $r } else { 0 } } else { 0 })
+
+  Write-Host ''
+  Write-Host ("  NIC total          rx {0,14:N0}  tx {1,12:N0}" -f $nicRx, $nicTx)
+  Write-Host ("  ETW total          rx {0,14:N0}  tx {1,12:N0}" -f $etwIn, ($etwOut + $etwRtx))
+  if ($nicRx -gt 0) { Write-Host ("  attributed  rx     {0:P1}" -f ($etwIn / $nicRx)) -ForegroundColor Cyan }
+  if ($nicTx -gt 0) { Write-Host ("  attributed  tx     {0:P1}" -f (($etwOut + $etwRtx) / $nicTx)) -ForegroundColor Cyan }
+
+  # Which direction dominated decides whether the tx figure means anything.
+  # In a download-heavy window nearly every sent byte is a bare ACK, so a low
+  # attributed tx says nothing about whether ETW can attribute real uploads.
+  if ($nicTx -gt 0 -and $nicRx -gt 0) {
+    $share = $nicTx / ($nicTx + $nicRx)
+    Write-Host ''
+    Write-Host ("  window was {0:P0} upload by bytes" -f $share)
+    if ($share -lt 0.6) {
+      Write-Host '  NOT upload-dominant: the attributed tx figure is mostly acknowledgement' -ForegroundColor Yellow
+      Write-Host '  traffic and does NOT answer whether real uploads attribute.' -ForegroundColor Yellow
+    } else {
+      Write-Host '  Upload-dominant: attributed tx is a meaningful figure for this question.' -ForegroundColor Green
+    }
   }
 }
 
