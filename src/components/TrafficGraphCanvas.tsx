@@ -483,9 +483,11 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
         if (p.timestamp < windowStartTs) continue;
         if (channel === 'all' || channel === 'inbound') {
           if (p.inBps > maxVal) maxVal = p.inBps;
+          if (focusedAppId && p.totalInBps > maxVal) maxVal = p.totalInBps;
         }
         if (channel === 'all' || channel === 'outbound') {
           if (p.outBps > maxVal) maxVal = p.outBps;
+          if (focusedAppId && p.totalOutBps > maxVal) maxVal = p.totalOutBps;
         }
       }
     }
@@ -639,6 +641,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
       ) => {
         if (values.length < 2) return;
         ctx.save();
+        if (dashed) ctx.globalAlpha = 0.5;
         if (!dashed) {
           ctx.beginPath();
           ctx.moveTo(xAt(0), padTop + plotH);
@@ -679,13 +682,24 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
       };
 
       if (focusedAppId) {
-        drawSeries(
-          displayPoints.map((p) => (channel === 'outbound' ? p.totalOutBps : p.totalInBps)),
-          gc.ghost,
-          'transparent',
-          'transparent',
-          true
-        );
+        if (channel === 'all' || channel === 'inbound') {
+          drawSeries(
+            displayPoints.map((p) => p.totalInBps),
+            gc.inbound,
+            'transparent',
+            'transparent',
+            true
+          );
+        }
+        if (channel === 'all' || channel === 'outbound') {
+          drawSeries(
+            displayPoints.map((p) => p.totalOutBps),
+            gc.outbound,
+            'transparent',
+            'transparent',
+            true
+          );
+        }
       }
 
       if (channel === 'all' || channel === 'inbound') {
@@ -1067,6 +1081,23 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
                     style={{ backgroundColor: tokens.graphColors.outbound }}
                   />
                   Outbound
+                </span>
+              )}
+              {focusedAppId && (
+                <span className="inline-flex items-center gap-1.5">
+                  <svg width="14" height="2" aria-hidden="true" className="shrink-0">
+                    <line
+                      x1="0"
+                      y1="1"
+                      x2="14"
+                      y2="1"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeDasharray="4 3"
+                      opacity="0.6"
+                    />
+                  </svg>
+                  All Interfaces
                 </span>
               )}
             </>

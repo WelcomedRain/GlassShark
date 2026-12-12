@@ -33,8 +33,7 @@ import {
 import { DesignLayoutId, ThemeTokens } from '../types/theme';
 import type { ByteAccounting } from '../engine/windowsLiveAdapter';
 import { formatBytes, formatSpeed, formatTime, SpeedUnit, useSpeedUnit } from '../utils/format';
-import { explainAlert, explainAppImpact, explainAppThreat } from '../utils/threatExplainer';
-import { AppImpactPanel } from './AppImpactPanel';
+import { explainAlert, explainAppThreat } from '../utils/threatExplainer';
 import { ThreatExplanationPanel } from './ThreatExplanationPanel';
 import { GraphDisplayMode, TrafficGraphCanvas } from './TrafficGraphCanvas';
 
@@ -423,7 +422,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
         )}
 
         {focusedApp && (
-          <div className="inline-flex items-center gap-1.5 text-xs text-sky-600 dark:text-sky-400">
+          <div className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/50 bg-sky-500/10 px-2.5 py-1 text-xs text-sky-600 shadow-xs dark:text-sky-400">
             <Crosshair className="h-3.5 w-3.5" />
             <span className="font-medium">Filtered: {focusedApp.name}</span>
             <button
@@ -1004,22 +1003,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
                                     {isExplaining ? 'Hide risk' : 'Why flagged?'}
                                   </button>
                                 </>
-                              ) : (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setExplainedAppId(isExplaining ? null : app.id)
-                                    }
-                                    className="inline-flex items-center gap-1 font-medium text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 whitespace-nowrap"
-                                    title="See what stops working if you block this app"
-                                  >
-                                    <HelpCircle className="h-3 w-3" />
-                                    {isExplaining ? 'Hide impact' : 'Impact'}
-                                  </button>
-                                </>
-                              )}
+                              ) : null}
                             </div>
                           </div>
                         </td>
@@ -1037,15 +1021,16 @@ export const GraphView: React.FC<GraphViewProps> = ({
                             <button
                               type="button"
                               onClick={() => onSetFocusedAppId(isFocused ? null : app.id)}
-                              className={`rounded p-1.5 transition-colors ${
+                              className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
                                 isFocused
-                                  ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
-                                  : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-slate-200'
+                                  ? 'border-sky-500 bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                                  : `${tokens.border} text-slate-600 hover:border-sky-500/50 hover:text-sky-600 dark:text-slate-300 dark:hover:border-sky-500/50 dark:hover:text-sky-400`
                               }`}
                               title={isFocused ? 'Show all traffic on graph' : 'Isolate app on graph'}
                               aria-label={`Isolate ${app.name} on graph`}
                             >
                               <Crosshair className="h-3.5 w-3.5" />
+                              {isFocused ? 'Isolated' : 'Isolate'}
                             </button>
 
                             <button
@@ -1080,14 +1065,10 @@ export const GraphView: React.FC<GraphViewProps> = ({
                           </div>
                         </td>
                       </tr>
-                      {isExplaining && (
+                      {isExplaining && isFlagged && (
                         <tr className={tokens.surfaceSubtle}>
                           <td colSpan={5} className="p-3.5">
-                            {isFlagged ? (
-                              <ThreatExplanationPanel explanation={explainAppThreat(app)} compact />
-                            ) : (
-                              <AppImpactPanel impact={explainAppImpact(app)} compact />
-                            )}
+                            <ThreatExplanationPanel explanation={explainAppThreat(app)} compact />
                           </td>
                         </tr>
                       )}

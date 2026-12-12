@@ -955,7 +955,6 @@ export default function App() {
           onToggleHostBlock={monitor.toggleHostBlock}
           onFocusOnGraph={(id) => {
             setFocusedAppId(id);
-            setInspectedAppId(null);
           }}
           onAddIpRule={(ip, appName) =>
             handleAddIpRuleFromAction(ip, `Blocked remote IP for ${appName}`)
@@ -2352,7 +2351,6 @@ export default function App() {
         onToggleHostBlock={monitor.toggleHostBlock}
         onFocusOnGraph={(id) => {
           setFocusedAppId(id);
-          if (id) setActiveTab('graph');
         }}
         onAddIpRule={(ip, appName) =>
           handleAddIpRuleFromAction(ip, `Blocked remote IP for ${appName}`)
