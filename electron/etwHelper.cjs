@@ -74,6 +74,21 @@ const state = {
   events: 0,
   rssMb: 0,
 
+  /**
+   * Bytes per pid accumulated across EVERY bucket since the last drain.
+   *
+   * state.rows holds only the newest bucket, which is right for a live view
+   * and wrong for accounting: a reader polling slower than the helper loses
+   * the buckets in between, and one polling faster counts the same bucket
+   * twice. History has to total the wire, so it drains this instead.
+   *
+   * Accumulated from the uncapped rows -- MAX_ROWS truncates what is shown,
+   * and must not quietly truncate what is counted.
+   */
+  acc: new Map(),
+  accIn: 0,
+  accOut: 0,
+
   /** Cumulative since this process started the helper. */
   bucketsSeen: 0,
   restarts: 0,
@@ -181,6 +196,27 @@ function handleLine(line) {
   switch (msg && msg.t) {
     case 'net': {
       const rows = Array.isArray(msg.rows) ? msg.rows : [];
+
+      // Accumulate before capping, so the display limit cannot bias the books.
+      for (const r of rows) {
+        if (!r || typeof r.pid !== 'number') continue;
+        const bIn = Number(r.in) || 0;
+        // Retransmits cross the wire too, so they belong in the sent total
+        // when reconciling against the NIC. The helper reports them apart
+        // from out precisely so this addition is deliberate and visible.
+        const bOut = (Number(r.out) || 0) + (Number(r.rx) || 0);
+        if (!bIn && !bOut) continue;
+        const cur = state.acc.get(r.pid);
+        if (cur) {
+          cur.in += bIn;
+          cur.out += bOut;
+        } else {
+          state.acc.set(r.pid, { in: bIn, out: bOut });
+        }
+        state.accIn += bIn;
+        state.accOut += bOut;
+      }
+
       state.rowsTruncated = rows.length > MAX_ROWS;
       state.rows = state.rowsTruncated ? rows.slice(0, MAX_ROWS) : rows;
       state.bucketTs = Number(msg.ts) || Date.now();
@@ -352,6 +388,26 @@ function stop() {
  * event counter: non-zero means the byte totals are LOW, and the caller must say
  * so rather than present a shortfall as measured fact.
  */
+/**
+ * Hand over every byte accumulated since the last call, and reset.
+ *
+ * Deliberately destructive: two readers would each get part of the traffic,
+ * so there is exactly one caller, the history recorder. Bytes are NOT
+ * discarded when the helper stops or restarts -- they crossed the wire, and
+ * the next drain should still see them.
+ */
+function drainAccounting() {
+  const byPid = [];
+  for (const [pid, v] of state.acc) {
+    byPid.push({ pid, in: v.in, out: v.out });
+  }
+  const drained = { byPid, in: state.accIn, out: state.accOut };
+  state.acc = new Map();
+  state.accIn = 0;
+  state.accOut = 0;
+  return drained;
+}
+
 function getSnapshot() {
   const now = Date.now();
   const ageMs = state.bucketTs ? now - state.bucketTs : null;
@@ -386,6 +442,7 @@ module.exports = {
   start,
   stop,
   getSnapshot,
+  drainAccounting,
   // Exported for tests and diagnostics only. `_feed` drives the stdout parser
   // directly so chunk-boundary splitting can be tested without a child process,
   // which is where a line-buffered reader actually goes wrong.
@@ -399,6 +456,9 @@ module.exports = {
     state.child = null;
     state.rows = [];
     state.rowsTruncated = false;
+    state.acc = new Map();
+    state.accIn = 0;
+    state.accOut = 0;
     state.bucketTs = 0;
     state.bucketDurationMs = 0;
     state.lost = 0;
