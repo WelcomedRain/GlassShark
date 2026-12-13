@@ -146,16 +146,16 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
   /**
    * What the selected series is, in one clause.
    *
-   * CPU and memory are genuinely sampled on Windows. GPU load and disk
-   * throughput are NOT: the desktop poll carries the GPU figure forward
-   * unchanged and writes zero for disk, so those two series are a flat line
-   * once the seeded startup buffer has scrolled off. Saying so is the only
-   * honest caption available until the counters are actually read.
+   * CPU, memory and disk are sampled from Windows counters. GPU load is not:
+   * the per-engine counters run to over a thousand instances keyed by process,
+   * and reading them cost 4.8 seconds against a 2500 ms poll when measured on
+   * 2026-12-13, so this build does not claim a figure it cannot take cheaply.
+   * The chart draws nothing for it rather than a flat line at zero.
    */
   const chartBasisLabel =
     focus === 'cpu'
       ? isWindowsDesktop
-        ? 'Processor load reported by Windows'
+        ? 'Busy time across all cores, from the Windows processor counters'
         : 'Simulated processor load'
       : focus === 'ram'
         ? isWindowsDesktop
@@ -163,10 +163,10 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
           : 'Simulated memory use'
         : focus === 'gpu'
           ? isWindowsDesktop
-            ? 'Not sampled in this build — the line is flat by construction, not idle'
+            ? 'Not sampled — too costly to read on every poll, so nothing is drawn'
             : 'Simulated GPU load'
           : isWindowsDesktop
-            ? 'Not sampled in this build — the line is flat by construction, not idle'
+            ? 'Bytes read and written per second, across all physical disks'
             : 'Simulated disk throughput';
 
   // Draw crisp retina resource timeline chart
@@ -203,7 +203,7 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
       const maxVal = isDisk
         ? Math.max(
             60,
-            ...pts.map((p) => Math.max(p.diskReadMBs, p.diskWriteMBs) * 1.2)
+            ...pts.map((p) => Math.max(p.diskReadMBs ?? 0, p.diskWriteMBs ?? 0) * 1.2)
           )
         : 100;
 
@@ -234,19 +234,41 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
         );
       }
 
-      const drawSeries = (vals: number[], stroke: string, fillAlpha: string) => {
+      const drawSeries = (
+        series: (number | null)[],
+        stroke: string,
+        fillAlpha: string
+      ) => {
+        // A series Windows does not sample arrives as nulls. Draw nothing at all
+        // rather than substituting zero, which would render as a confident flat
+        // line along the axis. The chart caption says which series this is.
+        //
+        // Disk is a special case: only the FIRST sample after launch is null,
+        // because a delta needs two readings. Plot the run after the last null
+        // so one missing point does not blank the chart for 150 seconds.
+        let firstReal = 0;
+        for (let i = series.length - 1; i >= 0; i--) {
+          if (series[i] === null) {
+            firstReal = i + 1;
+            break;
+          }
+        }
+        const vals = series.slice(firstReal) as number[];
+        if (vals.length < 2) return;
+        // Keep the sliced run on its real place along the time axis.
+        const xLocal = (i: number) => xAt(i + firstReal);
         ctx.beginPath();
-        ctx.moveTo(xAt(0), padTop + plotH);
-        ctx.lineTo(xAt(0), yAt(vals[0]));
+        ctx.moveTo(xLocal(0), padTop + plotH);
+        ctx.lineTo(xLocal(0), yAt(vals[0]));
         for (let i = 1; i < vals.length; i++) {
-          const px = xAt(i - 1);
+          const px = xLocal(i - 1);
           const py = yAt(vals[i - 1]);
-          const cx = xAt(i);
+          const cx = xLocal(i);
           const cy = yAt(vals[i]);
           const mx = (px + cx) / 2;
           ctx.bezierCurveTo(mx, py, mx, cy, cx, cy);
         }
-        ctx.lineTo(xAt(vals.length - 1), padTop + plotH);
+        ctx.lineTo(xLocal(vals.length - 1), padTop + plotH);
         ctx.closePath();
 
         const grad = ctx.createLinearGradient(0, padTop, 0, padTop + plotH);
@@ -256,11 +278,11 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
         ctx.fill();
 
         ctx.beginPath();
-        ctx.moveTo(xAt(0), yAt(vals[0]));
+        ctx.moveTo(xLocal(0), yAt(vals[0]));
         for (let i = 1; i < vals.length; i++) {
-          const px = xAt(i - 1);
+          const px = xLocal(i - 1);
           const py = yAt(vals[i - 1]);
-          const cx = xAt(i);
+          const cx = xLocal(i);
           const cy = yAt(vals[i]);
           const mx = (px + cx) / 2;
           ctx.bezierCurveTo(mx, py, mx, cy, cx, cy);
@@ -431,14 +453,13 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                 {hardware.gpuName}
               </span>
             </div>
+            {/* The radial gauge here read GPU utilisation against VRAM total.
+                Neither is available: utilisation is not sampled, and
+                Win32_VideoController.AdapterRAM is a 32-bit field that reported
+                4.29 GB for a 24 GB card, so no total is published. VRAM in use
+                IS measured, and now sits in the detail column as a plain
+                figure, which is what a number without a denominator is. */}
             <div className="mt-2 flex items-center gap-3.5">
-              <RadialArcGauge
-                pct={Math.max(8, hardware.gpuPct)}
-                color="#8B5CF6"
-                valueLabel={`${hardware.vramTotalGB.toFixed(0)} GB`}
-                subLabel="VRAM"
-                size={128}
-              />
               <div className="flex-1 min-w-0 space-y-2 text-[11px]">
                 <div>
                   <div className="flex items-center justify-between gap-1">
@@ -457,10 +478,20 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                     {hardware.nicName}
                   </span>
                 </div>
+                {hardware.vramUsedGB !== null && (
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-slate-500 dark:text-slate-400">VRAM in use</span>
+                    <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      {hardware.vramUsedGB.toFixed(1)} GB
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between gap-1">
                   <span className="text-slate-500 dark:text-slate-400">Packets/s</span>
                   <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                    {hardware.packetsInPerSec + hardware.packetsOutPerSec}
+                    {hardware.packetsInPerSec === null || hardware.packetsOutPerSec === null
+                      ? '--'
+                      : hardware.packetsInPerSec + hardware.packetsOutPerSec}
                   </span>
                 </div>
               </div>
@@ -652,7 +683,13 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
               <Cpu className="h-3.5 w-3.5 text-sky-500" />
               Processor (CPU)
             </span>
-            <span className="font-mono tabular-nums">{hardware.cpuTempC}°C</span>
+            {/* A temperature used to sit here. Windows does not supply one:
+                MSAcpi_ThermalZoneTemperature reads UNAVAILABLE on consumer
+                hardware, so the 54 degC shown was a literal, identical on every
+                machine. Core count is real and worth the space. */}
+            <span className="font-mono tabular-nums">
+              {hardware.cores.length > 0 ? `${hardware.cores.length} cores` : ''}
+            </span>
           </div>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="font-mono text-2xl font-semibold tabular-nums">
@@ -690,7 +727,18 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
             </span>
           </div>
           <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-            Cached {hardware.ramCachedGB.toFixed(1)} GB · Swap {hardware.ramSwapGB.toFixed(1)} GB
+            {hardware.ramCachedGB === null && hardware.ramSwapGB === null
+              ? 'Collecting'
+              : [
+                  hardware.ramCachedGB !== null
+                    ? `Cached ${hardware.ramCachedGB.toFixed(1)} GB`
+                    : null,
+                  hardware.ramSwapGB !== null
+                    ? `Swap ${hardware.ramSwapGB.toFixed(1)} GB`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
           </div>
         </button>
 
@@ -706,18 +754,23 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
               <MonitorCog className="h-3.5 w-3.5 text-emerald-500" />
               Graphics (GPU)
             </span>
-            <span className="font-mono tabular-nums">{hardware.gpuTempC}°C</span>
+            {/* Temperature and board power need a vendor SDK, and utilisation is
+                not sampled, so the headline is the one GPU figure Windows does
+                publish: dedicated memory in use, from the GPU adapter memory
+                counters. What stood here was 46 degC, 34 W and a frozen
+                percentage, the same on every machine. */}
+            <span className="font-mono tabular-nums">VRAM</span>
           </div>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="font-mono text-2xl font-semibold tabular-nums">
-              {hardware.gpuPct}%
+              {hardware.vramUsedGB === null ? '--' : `${hardware.vramUsedGB.toFixed(1)} GB`}
             </span>
             <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
-              {hardware.gpuPowerW} W
+              in use
             </span>
           </div>
           <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
-            VRAM {hardware.vramUsedGB.toFixed(1)}/{hardware.vramTotalGB} GB · {hardware.gpuName}
+            {hardware.gpuName || 'Collecting'}
           </div>
         </button>
 
@@ -737,12 +790,16 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
           </div>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="font-mono text-2xl font-semibold tabular-nums">
-              {(hardware.diskReadMBs + hardware.diskWriteMBs).toFixed(1)}
+              {hardware.diskReadMBs === null || hardware.diskWriteMBs === null
+                ? '--'
+                : (hardware.diskReadMBs + hardware.diskWriteMBs).toFixed(1)}
             </span>
             <span className="font-mono text-xs text-slate-500 dark:text-slate-400">MB/s</span>
           </div>
           <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-            R {hardware.diskReadMBs.toFixed(1)} · W {hardware.diskWriteMBs.toFixed(1)} MB/s
+            {hardware.diskReadMBs === null || hardware.diskWriteMBs === null
+              ? 'Collecting'
+              : `R ${hardware.diskReadMBs.toFixed(1)} · W ${hardware.diskWriteMBs.toFixed(1)} MB/s`}
           </div>
         </button>
       </div>
@@ -848,20 +905,28 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
               <div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">Packets/sec</div>
                 <div className="mt-0.5 font-mono font-medium tabular-nums">
-                  {hardware.packetsInPerSec.toLocaleString()} in ·{' '}
-                  {hardware.packetsOutPerSec.toLocaleString()} out
+                  {hardware.packetsInPerSec === null || hardware.packetsOutPerSec === null
+                    ? 'Collecting'
+                    : `${hardware.packetsInPerSec.toLocaleString()} in · ${hardware.packetsOutPerSec.toLocaleString()} out`}
                 </div>
               </div>
               <div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">Dropped Frames</div>
+                {/* Adapter discards since the interface came up -- a lifetime
+                    count, not a rate, so it is labelled as one. It used to be a
+                    literal zero that no poll ever wrote to. */}
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Discarded (since link up)
+                </div>
                 <div
                   className={`mt-0.5 font-mono font-medium tabular-nums ${
-                    hardware.packetDrops > 0
+                    (hardware.packetDrops ?? 0) > 0
                       ? 'text-amber-600 dark:text-amber-400'
                       : 'text-emerald-600 dark:text-emerald-400'
                   }`}
                 >
-                  {hardware.packetDrops} drops
+                  {hardware.packetDrops === null
+                    ? 'Collecting'
+                    : `${hardware.packetDrops.toLocaleString()} packets`}
                 </div>
               </div>
               <div>

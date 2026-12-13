@@ -199,6 +199,8 @@ $adapters = @(Get-NetAdapterStatistics | ForEach-Object {
     txBytes = [double]$_.SentBytes
     rxUnicast = [double]$_.ReceivedUnicastPackets
     txUnicast = [double]$_.SentUnicastPackets
+    rxDiscarded = [double]$_.ReceivedDiscardedPackets
+    txDiscarded = [double]$_.OutboundDiscardedPackets
   }
 })
 
@@ -307,8 +309,32 @@ $result | ConvertTo-Json -Depth 5 -Compress
 const HARDWARE_SNAPSHOT_PS = `
 $ErrorActionPreference = 'SilentlyContinue'
 
-$cpuObj = Get-CimInstance Win32_Processor | Select-Object -First 1
+# Processor load, the user/kernel split, per-core utilisation and the effective
+# clock all come out of one perf class. Win32_Processor.LoadPercentage used to
+# supply the load on its own: measured 2026-12-13 it cost 1124 ms of a 2500 ms
+# poll against 384 ms for this class, and carried no split and no per-core
+# figures, so the page synthesized both.
+$procInfo = @(Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation)
+$cpuTotal = $procInfo | Where-Object { $_.Name -eq '_Total' } | Select-Object -First 1
+$coreObjs = @($procInfo |
+  Where-Object { $_.Name -ne '_Total' -and $_.Name -notlike '*,_Total' } |
+  Sort-Object { [int](($_.Name -split ',')[-1]) })
+
 $osObj = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1
+
+# Cumulative byte counters, deltaed against the previous poll in the bridge the
+# same way adapter bytes already are. The formatted PerfDisk class reads zero on
+# a one-shot query and Get-Counter costs about a second per counter, so neither
+# is usable inside a 2500 ms poll.
+$diskPerf = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter "Name='_Total'"
+
+# Standby + modified is what Task Manager calls "Cached".
+$memPerf = Get-CimInstance Win32_PerfRawData_PerfOS_Memory
+
+# Real VRAM in use. Win32_VideoController.AdapterRAM is NOT a substitute: it is a
+# 32-bit field and reported 4.29 GB for a 24 GB RTX 4090 on 2026-12-13, so no
+# VRAM total is published at all rather than a wrong one.
+$gpuMem = @(Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUAdapterMemory)
 $gpuObj = Get-CimInstance Win32_VideoController | Where-Object { $_.Name -and $_.Name -notmatch 'Virtual|Remote|Basic Display|Parsec|Meta' } | Sort-Object AdapterRAM -Descending | Select-Object -First 1
 if ($null -eq $gpuObj) { $gpuObj = Get-CimInstance Win32_VideoController | Sort-Object AdapterRAM -Descending | Select-Object -First 1 }
 $diskObjs = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Sort-Object DeviceID | ForEach-Object {
@@ -351,18 +377,71 @@ if ($nicObj -and $nicObj.LinkSpeed) {
   elseif ($nicObj.LinkSpeed -match '([0-9\\.]+)\\s*Mbps') { $linkMbps = [int]([double]$Matches[1]) }
 }
 
+# Formatted percentage counters are each rounded independently, and idle time can
+# come back a shade over 100, so every one of these is clamped. Without it a quiet
+# machine yields negative per-core bars -- measured at -8% on 2026-12-13.
+function Clamp-Pct([object]$v) {
+  if ($null -eq $v) { return 0 }
+  return [int][math]::Round([math]::Min(100, [math]::Max(0, [double]$v)))
+}
+
+$cpuPctVal = if ($cpuTotal) { Clamp-Pct (100 - [double]$cpuTotal.PercentIdleTime) } else { 0 }
+$cpuUserVal = if ($cpuTotal) { Clamp-Pct $cpuTotal.PercentUserTime } else { 0 }
+$cpuSysVal = if ($cpuTotal) { Clamp-Pct $cpuTotal.PercentPrivilegedTime } else { 0 }
+
+# Base frequency times the performance ratio is the effective clock, so boost
+# shows up instead of the nameplate number.
+$cpuClockVal = 0
+if ($cpuTotal -and $cpuTotal.ProcessorFrequency) {
+  $perfRatio = if ($cpuTotal.PercentProcessorPerformance) { [double]$cpuTotal.PercentProcessorPerformance } else { 100 }
+  $cpuClockVal = [math]::Round(((([double]$cpuTotal.ProcessorFrequency) * $perfRatio / 100) / 1000), 2)
+}
+
+$corePcts = @($coreObjs | ForEach-Object { Clamp-Pct (100 - [double]$_.PercentIdleTime) })
+
+$cachedGB = $null
+if ($memPerf) {
+  $standby = [double]$memPerf.StandbyCacheCoreBytes + [double]$memPerf.StandbyCacheNormalPriorityBytes + [double]$memPerf.StandbyCacheReserveBytes
+  $cachedGB = [math]::Round((($standby + [double]$memPerf.ModifiedPageListBytes) / 1GB), 1)
+}
+
+$swapGB = $null
+if ($osObj.SizeStoredInPagingFiles) {
+  $swapUsedKB = [double]$osObj.SizeStoredInPagingFiles - [double]$osObj.FreeSpaceInPagingFiles
+  $swapGB = [math]::Round(([math]::Max(0, $swapUsedKB) / 1MB), 2)
+}
+
+# The adapter actually holding dedicated memory is the discrete GPU; integrated
+# and virtual adapters report zero.
+$vramUsedVal = $null
+if ($gpuMem.Count -gt 0) {
+  $maxDedicated = ($gpuMem | Measure-Object -Property DedicatedUsage -Maximum).Maximum
+  if ($null -ne $maxDedicated -and $maxDedicated -gt 0) {
+    $vramUsedVal = [math]::Round(([double]$maxDedicated / 1GB), 1)
+  }
+}
+
 $result = [PSCustomObject]@{
   timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-  cpuPct = if ($null -ne $cpuObj.LoadPercentage) { [int]$cpuObj.LoadPercentage } else { 0 }
-  cpuClockGhz = if ($cpuObj.CurrentClockSpeed) { [math]::Round(([double]$cpuObj.CurrentClockSpeed / 1000), 2) } else { 3.2 }
-  cpuCores = if ($cpuObj.NumberOfLogicalProcessors) { [int]$cpuObj.NumberOfLogicalProcessors } else { 8 }
+  cpuPct = $cpuPctVal
+  cpuUserPct = $cpuUserVal
+  cpuSysPct = $cpuSysVal
+  cpuClockGhz = $cpuClockVal
+  cpuCores = if ($coreObjs.Count -gt 0) { $coreObjs.Count } else { 0 }
+  cores = $corePcts
   ramUsedGB = $usedRamGB
   ramTotalGB = $totalRamGB
+  ramCachedGB = $cachedGB
+  ramSwapGB = $swapGB
   gpuName = if ($gpuObj.Name) { $gpuObj.Name } else { 'Windows Display Adapter' }
-  vramTotalGB = if ($gpuObj.AdapterRAM -and $gpuObj.AdapterRAM -gt 0) { [math]::Round(([double]$gpuObj.AdapterRAM / 1GB), 1) } else { 4.0 }
+  vramUsedGB = $vramUsedVal
   diskUsedGB = $diskUsedGB
   diskTotalGB = $diskTotalGB
   disks = $diskObjs
+  diskReadBytesTotal = if ($diskPerf) { [double]$diskPerf.DiskReadBytesPersec } else { $null }
+  diskWriteBytesTotal = if ($diskPerf) { [double]$diskPerf.DiskWriteBytesPersec } else { $null }
+  diskPerfTimestamp = if ($diskPerf) { [double]$diskPerf.Timestamp_PerfTime } else { $null }
+  diskPerfFrequency = if ($diskPerf) { [double]$diskPerf.Frequency_PerfTime } else { $null }
   nicName = if ($nicObj.InterfaceDescription) { $nicObj.InterfaceDescription } else { 'Windows Network Adapter' }
   nicLinkMbps = $linkMbps
   uptimeSeconds = $uptimeSec
@@ -470,6 +549,7 @@ const ELEVATE_SELF_B64 = encodePsCommand(ELEVATE_SELF_PS);
 
 let prevAdapterSample = null; // { timestamp, rxBytes, txBytes, rxPackets, txPackets }
 let prevProcCpuSample = new Map(); // pid -> { timestamp, cpuSec }
+let prevDiskSample = null; // { perfTs, readTotal, writeTotal } -- cumulative disk bytes
 let historyStoreRef = null;
 const signatureCache = new Map(); // exePath -> { signed: boolean, publisher: string, checkedAt: number }
 
@@ -615,11 +695,15 @@ async function pollNetworkSnapshotInternal() {
   let txBytes = 0;
   let rxPackets = 0;
   let txPackets = 0;
+  // Discards are cumulative since the adapter came up, so this is a lifetime
+  // count, not a rate. The page labels it accordingly.
+  let packetDrops = 0;
   for (const a of adapters) {
     rxBytes += Number(a.rxBytes) || 0;
     txBytes += Number(a.txBytes) || 0;
     rxPackets += Number(a.rxUnicast) || 0;
     txPackets += Number(a.txUnicast) || 0;
+    packetDrops += (Number(a.rxDiscarded) || 0) + (Number(a.txDiscarded) || 0);
   }
 
   let totalInBps = 0;
@@ -765,6 +849,7 @@ async function pollNetworkSnapshotInternal() {
     totalOutBps,
     packetsInPerSec,
     packetsOutPerSec,
+    packetDrops,
     connections: enrichedConnections,
     processes: enrichedProcesses,
     dnsCache,
@@ -872,16 +957,61 @@ async function pollHardwareSnapshotInternal() {
     }
   }
 
+  /**
+   * Disk throughput, deltaed from the cumulative counters.
+   *
+   * The script reports totals, not rates, and the perf timestamp travels with
+   * them so the elapsed time is the one the counters were actually sampled
+   * over rather than wall-clock between polls. The first poll has nothing to
+   * subtract from and reports null, which the page shows as "collecting".
+   */
+  let diskReadMBs = null;
+  let diskWriteMBs = null;
+  const readTotal = Number(raw.diskReadBytesTotal);
+  const writeTotal = Number(raw.diskWriteBytesTotal);
+  const perfTs = Number(raw.diskPerfTimestamp);
+  const perfFreq = Number(raw.diskPerfFrequency);
+  if (
+    Number.isFinite(readTotal) &&
+    Number.isFinite(writeTotal) &&
+    Number.isFinite(perfTs) &&
+    Number.isFinite(perfFreq) &&
+    perfFreq > 0
+  ) {
+    const prev = prevDiskSample;
+    if (prev && perfTs > prev.perfTs && readTotal >= prev.readTotal && writeTotal >= prev.writeTotal) {
+      const dtSec = (perfTs - prev.perfTs) / perfFreq;
+      if (dtSec > 0.05) {
+        diskReadMBs = Math.round(((readTotal - prev.readTotal) / dtSec / 1048576) * 10) / 10;
+        diskWriteMBs = Math.round(((writeTotal - prev.writeTotal) / dtSec / 1048576) * 10) / 10;
+      }
+    }
+    prevDiskSample = { perfTs, readTotal, writeTotal };
+  }
+
+  const coreList = asArray(raw.cores)
+    .map((c) => Math.min(100, Math.max(0, Number(c) || 0)))
+    .slice(0, 128);
+
+  const numOrNull = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
   return {
     supported: true,
     timestamp: now,
     cpuPct: Math.min(100, Math.max(0, Number(raw.cpuPct) || 0)),
-    cpuClockGhz: Number(raw.cpuClockGhz) || 3.2,
+    cpuUserPct: Math.min(100, Math.max(0, Number(raw.cpuUserPct) || 0)),
+    cpuSysPct: Math.min(100, Math.max(0, Number(raw.cpuSysPct) || 0)),
+    cpuClockGhz: Number(raw.cpuClockGhz) || 0,
     cpuCores: logicalCores,
+    cores: coreList,
     ramUsedGB: Number(raw.ramUsedGB) || 0,
     ramTotalGB: Number(raw.ramTotalGB) || 16,
+    ramCachedGB: numOrNull(raw.ramCachedGB),
+    ramSwapGB: numOrNull(raw.ramSwapGB),
     gpuName: String(raw.gpuName || 'Windows Display Adapter'),
-    vramTotalGB: Number(raw.vramTotalGB) || 4,
+    vramUsedGB: numOrNull(raw.vramUsedGB),
+    diskReadMBs,
+    diskWriteMBs,
     diskUsedGB: Number(raw.diskUsedGB) || 0,
     diskTotalGB: Number(raw.diskTotalGB) || 512,
     disks: asArray(raw.disks)

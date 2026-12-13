@@ -96,6 +96,8 @@ export interface WindowsNetworkSnapshot {
   totalOutBps?: number;
   packetsInPerSec?: number;
   packetsOutPerSec?: number;
+  /** Cumulative discarded packets across adapters since they came up, not a rate. */
+  packetDrops?: number;
   connections?: WindowsBridgeConnection[];
   processes?: WindowsBridgeProcess[];
   dnsCache?: WindowsBridgeDnsEntry[];
@@ -179,12 +181,29 @@ export interface WindowsHardwareSnapshot {
   supported: boolean;
   timestamp?: number;
   cpuPct?: number;
+  /** Measured user/kernel split, not a fixed ratio of cpuPct. */
+  cpuUserPct?: number;
+  cpuSysPct?: number;
+  /** Base frequency times the performance ratio, so boost is included. */
   cpuClockGhz?: number;
   cpuCores?: number;
+  /** Per-core busy percentage, in core-index order. */
+  cores?: number[];
   ramUsedGB?: number;
   ramTotalGB?: number;
+  /**
+   * The following are null when Windows does not expose them without a vendor
+   * SDK, rather than being filled with a plausible-looking number. CPU and GPU
+   * temperature and GPU power have no null-free source at all: ACPI thermal
+   * zones read UNAVAILABLE on consumer hardware, so they are not published.
+   */
+  ramCachedGB?: number | null;
+  ramSwapGB?: number | null;
   gpuName?: string;
-  vramTotalGB?: number;
+  vramUsedGB?: number | null;
+  /** Null on the first poll, which has no previous sample to delta against. */
+  diskReadMBs?: number | null;
+  diskWriteMBs?: number | null;
   diskUsedGB?: number;
   diskTotalGB?: number;
   disks?: {

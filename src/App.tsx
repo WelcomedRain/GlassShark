@@ -194,7 +194,8 @@ export default function App() {
     monitor.apps,
     monitor.currentInBps,
     monitor.currentOutBps,
-    monitor.isSnoozed
+    monitor.isSnoozed,
+    monitor.packetCounters
   );
   const tokens = getThemeTokens(designTheme);
 

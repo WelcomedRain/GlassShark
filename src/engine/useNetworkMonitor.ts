@@ -728,6 +728,21 @@ export function useNetworkMonitor() {
    */
   const [byteAccounting, setByteAccounting] = useState<ByteAccounting | null>(null);
 
+  /**
+   * Adapter packet counters, measured in the bridge and passed straight through.
+   *
+   * The Hardware page used to derive these from bytes with assumed packet sizes
+   * (inBps / 920) and to invent drops at random, while the bridge was already
+   * deltaing the real unicast and discard counters for the byte-accounting
+   * path. Nothing needed measuring that was not measured already -- it only
+   * needed carrying to the page that displays it.
+   */
+  const [packetCounters, setPacketCounters] = useState<{
+    packetsInPerSec: number;
+    packetsOutPerSec: number;
+    packetDrops: number;
+  } | null>(null);
+
   const [firewallMode, setFirewallModeState] = useState<FirewallMode>(
     persisted.current?.firewallMode === 'block-all' ? 'block-all' : 'click-to-block'
   );
@@ -1149,6 +1164,20 @@ export function useNetworkMonitor() {
             ? prev
             : merged.accounting
         );
+
+        setPacketCounters((prev) => {
+          const next = {
+            packetsInPerSec: Math.max(0, Number(snapshot.packetsInPerSec) || 0),
+            packetsOutPerSec: Math.max(0, Number(snapshot.packetsOutPerSec) || 0),
+            packetDrops: Math.max(0, Number(snapshot.packetDrops) || 0),
+          };
+          return prev &&
+            prev.packetsInPerSec === next.packetsInPerSec &&
+            prev.packetsOutPerSec === next.packetsOutPerSec &&
+            prev.packetDrops === next.packetDrops
+            ? prev
+            : next;
+        });
 
         const perAppIn: Record<string, number> = {};
         const perAppOut: Record<string, number> = {};
@@ -2778,6 +2807,7 @@ export function useNetworkMonitor() {
     isAdmin,
     vpnStatus,
     byteAccounting,
+    packetCounters,
     desktopError,
     relaunchAsAdmin,
     clearDesktopError,

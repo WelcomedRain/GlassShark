@@ -5,9 +5,10 @@ export interface HardwarePoint {
   timestamp: number;
   cpuPct: number;
   ramPct: number;
-  gpuPct: number;
-  diskReadMBs: number;
-  diskWriteMBs: number;
+  /** `null` where the series is not sampled, so the chart draws nothing. */
+  gpuPct: number | null;
+  diskReadMBs: number | null;
+  diskWriteMBs: number | null;
 }
 
 export interface ProcessResource {
@@ -28,35 +29,52 @@ export interface HardwareSnapshot {
   cpuUserPct: number;
   cpuSysPct: number;
   cpuClockGhz: number;
-  cpuTempC: number;
   cores: number[];
   ramUsedGB: number;
   ramTotalGB: number;
-  ramCachedGB: number;
-  ramSwapGB: number;
   gpuName: string;
-  gpuPct: number;
-  vramUsedGB: number;
-  vramTotalGB: number;
-  gpuTempC: number;
-  gpuPowerW: number;
-  diskReadMBs: number;
-  diskWriteMBs: number;
   diskUsedGB: number;
   diskTotalGB: number;
   disks?: { drive: string; usedGB: number; totalGB: number }[];
-  diskActivePct: number;
   nicName: string;
   nicLinkMbps: number;
-  packetsInPerSec: number;
-  packetsOutPerSec: number;
-  packetDrops: number;
+  /**
+   * `null` means "Windows did not give us this", and the page omits the reading
+   * rather than printing a stand-in. Every one of these used to hold a literal
+   * that the Windows poll never overwrote, so each showed the same figure on
+   * every machine for the life of the process: CPU 54 degC, GPU 46 degC / 34 W,
+   * VRAM 3.1 GB, Cached 6.4 GB, Swap 0.4 GB, 0 drops.
+   *
+   * Temperatures and GPU power are absent on purpose: ACPI thermal zones read
+   * UNAVAILABLE on consumer hardware and the rest needs a vendor SDK, so there
+   * is nothing to measure without shipping one.
+   */
+  ramCachedGB: number | null;
+  ramSwapGB: number | null;
+  gpuPct: number | null;
+  vramUsedGB: number | null;
+  diskReadMBs: number | null;
+  diskWriteMBs: number | null;
+  packetsInPerSec: number | null;
+  packetsOutPerSec: number | null;
+  packetDrops: number | null;
   uptimeSeconds: number;
   history: HardwarePoint[];
   processes: ProcessResource[];
 }
 
+const IS_WINDOWS_DESKTOP =
+  typeof window !== 'undefined' && Boolean(window.glasssharkDesktop?.isWindows);
+
+/**
+ * Sixty sine-wave points, for the browser preview only.
+ *
+ * This used to seed the desktop app too, so a Windows user's first view of the
+ * Hardware page was a minute of invented history that real samples then pushed
+ * out one at a time. On the desktop the chart now starts empty and fills.
+ */
 function buildInitialHardwareHistory(): HardwarePoint[] {
+  if (IS_WINDOWS_DESKTOP) return [];
   const now = Date.now();
   const points: HardwarePoint[] = [];
   for (let i = 60; i >= 1; i--) {
@@ -78,15 +96,28 @@ function buildInitialHardwareHistory(): HardwarePoint[] {
   return points;
 }
 
+export interface MeasuredPacketCounters {
+  packetsInPerSec: number;
+  packetsOutPerSec: number;
+  packetDrops: number;
+}
+
 export function useHardwareMonitor(
   apps: NetworkApp[],
   currentInBps: number,
   currentOutBps: number,
-  isPaused: boolean
+  isPaused: boolean,
+  /**
+   * Adapter packet counters measured by the network poll. Passed in rather than
+   * queried again here: Get-NetAdapterStatistics costs about 470 ms and the
+   * network snapshot already deltas exactly these counters every 1200 ms.
+   */
+  packetCounters?: MeasuredPacketCounters | null
 ): HardwareSnapshot {
   const tickRef = useRef(0);
   const appsRef = useRef(apps);
   const trafficRef = useRef({ inBps: currentInBps, outBps: currentOutBps });
+  const packetCountersRef = useRef(packetCounters ?? null);
 
   useEffect(() => {
     appsRef.current = apps;
@@ -96,31 +127,63 @@ export function useHardwareMonitor(
     trafficRef.current = { inBps: currentInBps, outBps: currentOutBps };
   }, [currentInBps, currentOutBps]);
 
+  useEffect(() => {
+    packetCountersRef.current = packetCounters ?? null;
+  }, [packetCounters]);
+
   const [snapshot, setSnapshot] = useState<HardwareSnapshot>(() => {
     const hist = buildInitialHardwareHistory();
-    const last = hist[hist.length - 1];
+    const last = hist.length > 0 ? hist[hist.length - 1] : null;
+
+    // On the desktop every figure here is a placeholder that the first poll
+    // replaces, so none of them may be a plausible-looking number: anything the
+    // poll does not supply has to arrive as null and stay null.
+    if (IS_WINDOWS_DESKTOP) {
+      return {
+        cpuPct: 0,
+        cpuUserPct: 0,
+        cpuSysPct: 0,
+        cpuClockGhz: 0,
+        cores: [],
+        ramUsedGB: 0,
+        ramTotalGB: 0,
+        gpuName: '',
+        gpuPct: null,
+        vramUsedGB: null,
+        ramCachedGB: null,
+        ramSwapGB: null,
+        diskReadMBs: null,
+        diskWriteMBs: null,
+        diskUsedGB: 0,
+        diskTotalGB: 0,
+        nicName: '',
+        nicLinkMbps: 0,
+        packetsInPerSec: null,
+        packetsOutPerSec: null,
+        packetDrops: null,
+        uptimeSeconds: 0,
+        history: hist,
+        processes: [],
+      };
+    }
+
     return {
-      cpuPct: last.cpuPct,
-      cpuUserPct: Math.round(last.cpuPct * 0.76),
-      cpuSysPct: Math.round(last.cpuPct * 0.24),
+      cpuPct: last!.cpuPct,
+      cpuUserPct: Math.round(last!.cpuPct * 0.76),
+      cpuSysPct: Math.round(last!.cpuPct * 0.24),
       cpuClockGhz: 4.18,
-      cpuTempC: 54,
       cores: [32, 24, 41, 18, 29, 21, 36, 15],
       ramUsedGB: 18.2,
       ramTotalGB: 32.0,
       ramCachedGB: 6.4,
       ramSwapGB: 0.4,
       gpuName: 'NVIDIA RTX 4070 Super',
-      gpuPct: last.gpuPct,
+      gpuPct: last!.gpuPct,
       vramUsedGB: 3.1,
-      vramTotalGB: 12.0,
-      gpuTempC: 46,
-      gpuPowerW: 34,
-      diskReadMBs: last.diskReadMBs,
-      diskWriteMBs: last.diskWriteMBs,
+      diskReadMBs: last!.diskReadMBs,
+      diskWriteMBs: last!.diskWriteMBs,
       diskUsedGB: 642,
       diskTotalGB: 1000,
-      diskActivePct: 12,
       nicName: 'Intel I226-V 2.5GbE',
       nicLinkMbps: 2500,
       packetsInPerSec: 1180,
@@ -132,8 +195,7 @@ export function useHardwareMonitor(
     };
   });
 
-  const isWindowsDesktop =
-    typeof window !== 'undefined' && Boolean(window.glasssharkDesktop?.isWindows);
+  const isWindowsDesktop = IS_WINDOWS_DESKTOP;
 
   useEffect(() => {
     if (!isWindowsDesktop || isPaused) return;
@@ -179,35 +241,55 @@ export function useHardwareMonitor(
           };
         });
 
+        const num = (v: number | null | undefined): number | null =>
+          typeof v === 'number' && Number.isFinite(v) ? v : null;
+
+        const diskReadMBs = num(hw.diskReadMBs);
+        const diskWriteMBs = num(hw.diskWriteMBs);
+
         setSnapshot((prev) => {
           const nextPoint: HardwarePoint = {
             timestamp: now,
             cpuPct,
             ramPct,
-            gpuPct: prev.gpuPct,
-            diskReadMBs: 0,
-            diskWriteMBs: 0,
+            // Not sampled. Previously `prev.gpuPct`, which carried the seeded
+            // startup value forward for the life of the process and drew a flat
+            // line that read as an idle GPU.
+            gpuPct: null,
+            diskReadMBs,
+            diskWriteMBs,
           };
           return {
             ...prev,
             cpuPct,
-            cpuUserPct: Math.round(cpuPct * 0.78),
-            cpuSysPct: Math.max(0, cpuPct - Math.round(cpuPct * 0.78)),
+            // Measured by the processor perf counters, not a fixed 78/22 split.
+            cpuUserPct: Math.min(100, Math.max(0, Math.round(hw.cpuUserPct ?? 0))),
+            cpuSysPct: Math.min(100, Math.max(0, Math.round(hw.cpuSysPct ?? 0))),
             cpuClockGhz: hw.cpuClockGhz || prev.cpuClockGhz,
-            cores: Array.from({ length: coreCount }, (_, i) =>
-              Math.min(100, Math.max(1, Math.round(cpuPct + Math.sin(now / 1500 + i) * 6)))
-            ),
+            // Real per-core figures. Previously cpuPct + sin(now / 1500 + i) * 6,
+            // which animated convincingly and meant nothing.
+            cores:
+              Array.isArray(hw.cores) && hw.cores.length > 0
+                ? hw.cores.map((c) => Math.min(100, Math.max(0, Math.round(c))))
+                : Array.from({ length: coreCount }, () => cpuPct),
             ramUsedGB,
             ramTotalGB,
+            ramCachedGB: num(hw.ramCachedGB),
+            ramSwapGB: num(hw.ramSwapGB),
             gpuName: hw.gpuName || prev.gpuName,
-            vramTotalGB: hw.vramTotalGB || prev.vramTotalGB,
+            gpuPct: null,
+            vramUsedGB: num(hw.vramUsedGB),
+            diskReadMBs,
+            diskWriteMBs,
             diskUsedGB: hw.diskUsedGB || prev.diskUsedGB,
             diskTotalGB: hw.diskTotalGB || prev.diskTotalGB,
             disks: Array.isArray(hw.disks) && hw.disks.length > 0 ? hw.disks : prev.disks,
             nicName: hw.nicName || prev.nicName,
             nicLinkMbps: hw.nicLinkMbps || prev.nicLinkMbps,
-            packetsInPerSec: Math.round(inBps / 920),
-            packetsOutPerSec: Math.round(outBps / 780),
+            // Measured adapter counters, carried in from the network poll.
+            packetsInPerSec: packetCountersRef.current?.packetsInPerSec ?? null,
+            packetsOutPerSec: packetCountersRef.current?.packetsOutPerSec ?? null,
+            packetDrops: packetCountersRef.current?.packetDrops ?? null,
             uptimeSeconds: hw.uptimeSeconds || prev.uptimeSeconds,
             history: [...prev.history, nextPoint].slice(-60),
             processes,
@@ -368,20 +450,18 @@ export function useHardwareMonitor(
           cpuUserPct,
           cpuSysPct,
           cpuClockGhz: Number((3.65 + (cpuPct / 100) * 1.45).toFixed(2)),
-          cpuTempC: Math.round(44 + cpuPct * 0.34),
           cores,
           ramUsedGB,
           ramCachedGB: Number((6.2 + Math.cos(t * 0.05) * 0.3).toFixed(1)),
           gpuPct,
           vramUsedGB: Number((3.0 + (gpuPct / 100) * 1.6).toFixed(1)),
-          gpuTempC: Math.round(41 + gpuPct * 0.28),
-          gpuPowerW: Math.round(24 + gpuPct * 1.35),
           diskReadMBs,
           diskWriteMBs,
-          diskActivePct: Math.min(100, Math.round((diskReadMBs + diskWriteMBs) * 0.45)),
           packetsInPerSec: Math.round(inBps / 920),
           packetsOutPerSec: Math.round(outBps / 780),
-          packetDrops: prev.packetDrops + (Math.random() < 0.04 && activeThreats.length > 0 ? 1 : 0),
+          packetDrops:
+            (prev.packetDrops ?? 0) +
+            (Math.random() < 0.04 && activeThreats.length > 0 ? 1 : 0),
           uptimeSeconds: prev.uptimeSeconds + 1,
           history: nextHistory,
           processes: processRows,
