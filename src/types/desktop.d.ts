@@ -240,12 +240,30 @@ export interface HistoryAppRow {
 export interface HistoryQueryResult {
   buckets: HistoryBucket[];
   apps: HistoryAppRow[];
+  /** The wire: what the adapters counted, headers and bare ACKs included. */
   totals: { in: number; out: number };
+  /**
+   * The sum of the app rows -- what an owner could be named for. Always <=
+   * `totals`; the gap is protocol traffic belonging to no application.
+   *
+   * This is the denominator for every proportion on the Usage page, so that
+   * the shares add to 100% (Gene's decision, 2026-12-12).
+   */
+  attributed: { in: number; out: number };
   coverage: {
     observedSec: number;
     spanSec: number;
     firstSampleAt: number | null;
   };
+  /** How many of the attributed bytes were socket-share guesses, not measured. */
+  apportionedBytes: number;
+  /**
+   * 0..1, the measured fraction of the attributed total. A range is rarely
+   * all one or all the other -- ETW needs elevation and can stop and start --
+   * so prefer this over `estimated` when the wording should reflect degree.
+   */
+  measuredShare: number;
+  /** True if ANY byte in range was apportioned. Coarse by design; see measuredShare. */
   estimated: boolean;
 }
 

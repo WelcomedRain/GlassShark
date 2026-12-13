@@ -671,6 +671,18 @@ async function pollNetworkSnapshotInternal() {
     });
   }
 
+  // Drain the helper's accumulated bytes EVERY poll, whether or not they get
+  // used. Leaving them to pile up would mean the first poll after ETW
+  // recovers credits an app with minutes of traffic in one second.
+  //
+  // They are only credited when ETW is actually delivering. Otherwise the
+  // drained bytes cover part of the interval while the NIC delta covers all
+  // of it, and crediting both would count the same traffic twice -- so the
+  // drain is dropped and the delta apportioned instead.
+  const etwLive = etwSnapshot();
+  const etwDrained = etwDrain();
+  const measured = etwLive.available ? etwDrained : null;
+
   // Record measured NIC counter deltas into persistent main-process history store
   if (historyStoreRef && typeof historyStoreRef.recordSample === 'function') {
     try {
@@ -679,6 +691,7 @@ async function pollNetworkSnapshotInternal() {
         adapters,
         connections,
         processes: enrichedProcesses,
+        measured,
       });
     } catch {
       // Never allow history persistence to interrupt live telemetry
@@ -762,7 +775,7 @@ async function pollNetworkSnapshotInternal() {
     // consumer reads it. Phase 3 is where windowsLiveAdapter stops apportioning
     // adapter totals by socket share and starts looking these up, with the
     // estimate path kept for `available: false`.
-    etw: etwSnapshot(),
+    etw: etwLive,
   };
 }
 
@@ -772,6 +785,14 @@ async function pollNetworkSnapshotInternal() {
  * connection table along with it, to report that one optional measurement is
  * unavailable.
  */
+function etwDrain() {
+  try {
+    return etwHelper.drainAccounting();
+  } catch {
+    return { byPid: [], in: 0, out: 0 };
+  }
+}
+
 function etwSnapshot() {
   try {
     return etwHelper.getSnapshot();
