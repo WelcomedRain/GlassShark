@@ -30,6 +30,13 @@ internal static class Program
     private static long _eventsThisBucket;
     private static long _eventsTotal;
 
+    /// <summary>
+    /// Loopback events deliberately dropped. Reported rather than discarded
+    /// silently: without it a filter bug looks identical to a quiet machine,
+    /// and "we saw nothing locally" cannot be told from "we threw it away".
+    /// </summary>
+    private static long _loopbackEventsTotal;
+
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
     private static Stream _stdout = null!;
 
@@ -49,9 +56,12 @@ internal static class Program
                 case "--session-name" when i + 1 < args.Length:
                     _sessionName = args[++i];
                     break;
+                case "--self-test":
+                    return SelfTest();
                 case "--help" or "-h":
                     Console.Error.WriteLine("glassshark-etw [--interval-ms N] [--session-name NAME]");
                     Console.Error.WriteLine("NDJSON on stdout. Requires Administrator.");
+                    Console.Error.WriteLine("--self-test checks address classification; needs no privileges.");
                     return 0;
                 default:
                     return Fatal("unknown", $"unrecognised argument: {args[i]}");
@@ -108,6 +118,72 @@ internal static class Program
         {
             Shutdown();
         }
+        return 0;
+    }
+
+    /// <summary>
+    /// Checks address classification without needing an ETW session, so CI can
+    /// run it on every build. The loopback predicate reads a little-endian
+    /// dotted quad and two 64-bit halves of a v6 address by hand; the cases
+    /// below are the ones that catch a wrong-endian or half-checked rewrite.
+    /// </summary>
+    private static int SelfTest()
+    {
+        int failed = 0;
+
+        void Check(string label, bool actual, bool expected)
+        {
+            if (actual == expected) return;
+            Console.Error.WriteLine($"FAIL {label}: expected {expected}, got {actual}");
+            failed++;
+        }
+
+        static Addr V4(string dotted) =>
+            new(BinaryPrimitives.ReadUInt32LittleEndian(
+                System.Net.IPAddress.Parse(dotted).GetAddressBytes()));
+
+        static Addr V6(string text)
+        {
+            Span<byte> b = stackalloc byte[16];
+            if (!System.Net.IPAddress.Parse(text).TryWriteBytes(b, out _))
+                throw new ArgumentException(text);
+            return new Addr(b);
+        }
+
+        // The whole 127.0.0.0/8 block is loopback.
+        foreach (var a in new[] { "127.0.0.1", "127.0.0.2", "127.1.2.3", "127.255.255.254" })
+            Check($"v4 {a}", V4(a).IsLoopback, true);
+
+        // 1.0.0.127 and 192.168.0.127 end in 127. Reading the quad big-endian
+        // flags both as loopback and silently deletes ordinary traffic.
+        foreach (var a in new[] { "192.168.1.50", "10.0.0.1", "8.8.8.8", "0.0.0.0",
+                                  "255.255.255.255", "126.255.255.255", "128.0.0.1",
+                                  "1.0.0.127", "192.168.0.127" })
+            Check($"v4 {a}", V4(a).IsLoopback, false);
+
+        Check("v6 ::1", V6("::1").IsLoopback, true);
+        Check("v6 ::ffff:127.0.0.1", V6("::ffff:127.0.0.1").IsLoopback, true);
+        Check("v6 ::ffff:127.0.0.5", V6("::ffff:127.0.0.5").IsLoopback, true);
+
+        // fe80::1 and 2600::1 carry the SAME low 64 bits as ::1. Checking only
+        // that half treats a link-local peer and a public v6 host as loopback.
+        foreach (var a in new[] { "::", "::2", "fe80::1", "2600::1", "ff02::fb",
+                                  "::ffff:192.168.1.1" })
+            Check($"v6 {a}", V6(a).IsLoopback, false);
+
+        // Guard the neighbouring predicate too: a rewrite that widened the
+        // loopback test could easily catch multicast by accident.
+        Check("v4 224.0.0.251 multicast", V4("224.0.0.251").IsMulticastOrBroadcast, true);
+        Check("v4 224.0.0.251 loopback", V4("224.0.0.251").IsLoopback, false);
+        Check("v6 ff02::fb multicast", V6("ff02::fb").IsMulticastOrBroadcast, true);
+        Check("v4 192.168.1.50 multicast", V4("192.168.1.50").IsMulticastOrBroadcast, false);
+
+        if (failed > 0)
+        {
+            Console.Error.WriteLine($"self-test FAILED: {failed} case(s)");
+            return 1;
+        }
+        Console.Error.WriteLine("self-test OK");
         return 0;
     }
 
@@ -361,6 +437,34 @@ internal static class Program
         // local PORT is real — it is the port the socket is bound to.
         if (swap && local.IsMulticastOrBroadcast) local = Addr.Unspecified(v6);
 
+        // Loopback is local IPC, not internet traffic, and the app treats every
+        // byte that reaches it as the latter — Usage totals, per-host and
+        // per-country breakdowns, and "what happens if you block this" are all
+        // internet-facing. The socket path already drops loopback
+        // (windowsBridge.cjs filters it out of Get-NetTCPConnection), so
+        // counting it here would make the two paths disagree about the same
+        // machine.
+        //
+        // Dropping it is also the arithmetically correct choice. The provider
+        // reports each loopback transfer twice, so the bytes were already being
+        // double-counted; and where a process routes through a local proxy, the
+        // app->proxy leg and the proxy->internet leg are the SAME bytes, which
+        // counted together would push a machine total above what the NIC saw.
+        //
+        // Measured 2026-12-13 on an idle machine: 497,169 bytes of real
+        // loopback in 30 seconds against 420,742 bytes of actual wire traffic.
+        // CoordinatorService alone contributed 398,225 of it and talked to
+        // nothing on the internet, which made it the top network consumer in
+        // the Apps ribbon.
+        //
+        // Dropped here rather than in Electron so the bytes never enter a
+        // bucket, never cross stdout, and cannot be double-counted downstream.
+        if (local.IsLoopback || remote.IsLoopback)
+        {
+            Interlocked.Increment(ref _loopbackEventsTotal);
+            return;
+        }
+
         var key = new FlowKey(pid, proto, local, ReadPort(data, lPortOff), remote, ReadPort(data, rPortOff));
 
         lock (_swap)
@@ -430,6 +534,7 @@ internal static class Program
           .Append(",\"evts\":").Append(evts)
           .Append(",\"rows\":").Append(snapshot.Count)
           .Append(",\"lost\":").Append(QueryEventsLost())
+          .Append(",\"lbDropped\":").Append(Interlocked.Read(ref _loopbackEventsTotal))
           .Append(",\"rssMb\":").Append(Environment.WorkingSet / (1024 * 1024))
           .Append("}\n");
 

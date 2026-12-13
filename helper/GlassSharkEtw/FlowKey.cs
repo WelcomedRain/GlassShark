@@ -49,6 +49,36 @@ internal readonly struct Addr : IEquatable<Addr>
         }
     }
 
+    /// <summary>
+    /// Loopback: traffic that never reaches an adapter. The provider reports it
+    /// twice — once as the sender's send and once as the receiver's receive —
+    /// so counting it inflates a machine total beyond what the NIC ever saw.
+    /// Measured 2026-12-13: a 67,108,864-byte push over 127.0.0.1 came back as
+    /// 134,217,728 bytes in two rows, exactly 2x.
+    ///
+    /// The whole 127.0.0.0/8 block, not just 127.0.0.1 — a dev stack bound to
+    /// 127.0.0.2 would otherwise slip through. The dotted quad is stored
+    /// little-endian, so the first octet is the LOW byte: reading it the other
+    /// way round would wrongly flag 1.0.0.127 and 192.168.0.127, both of which
+    /// are ordinary addresses. Covered by --self-test.
+    /// </summary>
+    internal bool IsLoopback
+    {
+        get
+        {
+            if (!_v6) return ((uint)_hi & 0xFF) == 127;        // 127.0.0.0/8
+
+            // fe80::1 and 2600::1 carry the SAME low word as ::1, so the high
+            // word must be checked too. Covered by --self-test.
+            if (_hi != 0) return false;
+            if (_lo == 0x0100000000000000UL) return true;      // ::1
+
+            // ::ffff:127.0.0.0/104 — loopback wearing a v4-mapped address.
+            return (_lo & 0xFFFFFFFFUL) == 0xFFFF0000UL
+                && ((_lo >> 32) & 0xFF) == 127;
+        }
+    }
+
     private static readonly Addr UnspecifiedV6 = new(new byte[16]);
 
     /// <summary>

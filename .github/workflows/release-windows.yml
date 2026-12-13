@@ -107,6 +107,18 @@ jobs:
             exit 1
           }
 
+          # Address classification, checked on the actual NativeAOT binary that
+          # will ship. The loopback predicate reads a little-endian dotted quad
+          # and two halves of a v6 address by hand: a wrong-endian rewrite would
+          # silently delete traffic to any address ending in 127, and dropping
+          # the v6 high-word check would treat every fe80:: peer as loopback.
+          # Needs no privileges, so it runs here rather than only on a dev box.
+          & $exe --self-test
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "ETW helper self-test failed - refusing to package it."
+            exit 1
+          }
+
       - name: Build Electron web bundle and Windows packages
         if: steps.meta.outputs.should_build == 'true'
         run: |

@@ -245,6 +245,10 @@ if ($stat.Count) {
   Write-Host ("  events per second     : {0:N0}" -f ($evs / [Math]::Max(1, $stat.Count * ($IntervalMs / 1000))))
   Write-Host ("  EVENTS LOST           : {0}" -f $lost) -ForegroundColor $(if ($lost) { 'Red' } else { 'Gray' })
   Write-Host ("  peak RSS              : {0} MB" -f $rss)
+  $lbDrop = ($stat | Measure-Object -Property lbDropped -Maximum).Maximum
+  if ($null -ne $lbDrop) {
+    Write-Host ("  loopback events dropped: {0:N0}" -f $lbDrop)
+  }
   # A flat series is startup allocation; a climbing one is a leak, and the
   # peak alone cannot tell them apart.
   Write-Host ("  RSS per interval      : {0}" -f (($stat | ForEach-Object { $_.rssMb }) -join ' '))
@@ -335,16 +339,27 @@ if ($GenerateLoopback) {
     $ctlBytes = [int64]$(if ($ctlRows.Count) { (($ctlRows | Measure-Object in -Sum).Sum + ($ctlRows | Measure-Object out -Sum).Sum) } else { 0 })
     Write-Host ("  control pushed        : {0:N0} bytes over 127.0.0.1 (pid {1})" -f $loopControl.BytesSent, $loopControl.ThePid)
     Write-Host ("  control seen by ETW   : {0:N0} bytes in {1} loopback rows" -f $ctlBytes, $ctlRows.Count)
+
+    # The helper filters loopback at the flow key (measured 2026-12-13: the
+    # provider reports each transfer twice, and real local IPC outweighed this
+    # machine's entire wire traffic). So the expected result now is zero rows
+    # with a non-zero dropped count. Those two together are what distinguishes
+    # a working filter from a helper that simply saw nothing.
+    $dropped = ($stat | Measure-Object -Property lbDropped -Maximum).Maximum
     if ($loopControl.BytesSent -le 0) {
       Write-Host '  Control moved nothing. Inconclusive.' -ForegroundColor Red
-    } elseif ($ctlBytes -eq 0) {
-      # Both sides of a loopback transfer live in one process here, so the
-      # provider would report the send and the receive: seeing neither is a
-      # clear negative.
-      Write-Host '  VERDICT: the provider does NOT report loopback. No filter needed.' -ForegroundColor Green
+    } elseif ($ctlBytes -gt 0) {
+      Write-Host ("  VERDICT: loopback is LEAKING into the rows ({0:N0} bytes). The filter is not" -f $ctlBytes) -ForegroundColor Red
+      Write-Host '  catching it.' -ForegroundColor Red
+    } elseif ($null -eq $dropped) {
+      Write-Host '  No lbDropped field: this helper predates the loopback filter. Rebuild it.' -ForegroundColor Yellow
+    } elseif ($dropped -gt 0) {
+      Write-Host ("  VERDICT: filter working - {0:N0} loopback events dropped, 0 bytes leaked." -f $dropped) -ForegroundColor Green
     } else {
-      Write-Host ("  VERDICT: the provider DOES report loopback ({0:P0} of what was pushed, counting" -f ($ctlBytes / [double]$loopControl.BytesSent)) -ForegroundColor Red
-      Write-Host '  both the send and the receive). A filter IS needed before this ships.' -ForegroundColor Red
+      # Pushed bytes, no rows, nothing dropped: the events never arrived at all,
+      # so this run proves nothing about the filter either way.
+      Write-Host '  VERDICT UNPROVEN: bytes were pushed but no loopback event was seen OR' -ForegroundColor Yellow
+      Write-Host '  dropped. The provider may not have delivered them within the window.' -ForegroundColor Yellow
     }
   }
 } else {
