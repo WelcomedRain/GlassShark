@@ -863,26 +863,37 @@ export const UsageView: React.FC<UsageViewProps> = ({
   }, [apps, dimension, desktopHistoryApi, historyData]);
 
   const useMeasuredTotals = Boolean(desktopHistoryApi && historyData);
+  const appsFromHistory = Boolean(
+    dimension === 'apps' && desktopHistoryApi && historyData && historyData.apps.length > 0
+  );
 
   /**
    * Whether the per-app numbers ON THIS PAGE are measured.
    *
-   * Not the same question as whether ETW is running. The Apps dimension reads
-   * persisted history, and historyStore apportions the adapter delta across
-   * apps by socket share with no knowledge of ETW at all. Every other
-   * dimension is built from the live snapshot, which does carry measured
-   * per-process bytes. So measurement reaches five of the six tabs and not the
-   * one most people look at.
+   * Two different sources answer this. The Apps dimension reads persisted
+   * history, which since the ETW wiring records measured per-process bytes
+   * but still falls back to socket-share apportionment whenever the helper is
+   * not delivering -- so a range can hold both, and only an entirely measured
+   * one may be called measured. Every other dimension is built from the live
+   * snapshot, where the live accounting source is the answer.
    */
-  const perAppIsMeasured =
-    byteAccounting?.source === 'measured' &&
-    !(dimension === 'apps' && Boolean(desktopHistoryApi && historyData && historyData.apps.length > 0));
-  const grandIn = useMeasuredTotals
-    ? historyData!.totals.in
-    : rows.reduce((s, r) => s + r.inBytes, 0);
-  const grandOut = useMeasuredTotals
-    ? historyData!.totals.out
-    : rows.reduce((s, r) => s + r.outBytes, 0);
+  const perAppIsMeasured = appsFromHistory
+    ? historyData!.apportionedBytes === 0
+    : byteAccounting?.source === 'measured';
+
+  /**
+   * Totals are the sum of the rows actually shown, never the adapter's.
+   *
+   * Gene's decision, 2026-12-12: this page is proportional attribution, so
+   * every share has to add to 100%. The adapter total counts packet headers
+   * and bare acknowledgements, which belong to no app and appear in no row;
+   * using it as the denominator left the slices quietly summing to less than
+   * the whole. It also never matched the five dimensions built from the live
+   * snapshot rather than from history, which is why a period change could
+   * move the headline while the chart stayed still.
+   */
+  const grandIn = rows.reduce((s, r) => s + r.inBytes, 0);
+  const grandOut = rows.reduce((s, r) => s + r.outBytes, 0);
   const grandTotal = Math.max(1, grandIn + grandOut);
   const totalSockets = rows.reduce((s, r) => s + r.connectionsCount, 0);
 
@@ -1037,7 +1048,13 @@ export const UsageView: React.FC<UsageViewProps> = ({
           r.outBytes,
           r.totalBytes,
           ((r.totalBytes / grandTotal) * 100).toFixed(2),
-          historyData?.estimated ? 'estimated (apportioned)' : 'session',
+          !desktopHistoryApi || !historyData
+            ? 'session'
+            : historyData.apportionedBytes === 0
+              ? 'measured'
+              : historyData.measuredShare > 0
+                ? `mixed (${Math.round(historyData.measuredShare * 100)}% measured)`
+                : 'estimated (apportioned)',
           obsNote,
         ]),
       ]
@@ -1793,6 +1810,19 @@ export const UsageView: React.FC<UsageViewProps> = ({
           )}
         </div>
 
+        {/* Which tabs the period selector actually reaches. A statement about
+            where the rows come from, not about how they were counted, so it
+            stands on its own rather than riding on the measurement notice. */}
+        {!isFocusMode && desktopHistoryApi && dimension !== 'apps' && period !== 'today' && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-200/80 bg-slate-50/70 px-4 py-2 text-[11px] text-slate-600 dark:border-slate-800/80 dark:bg-slate-900/40 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1.5">
+              <Info className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+              Multi-day history is persisted for Machine &amp; Applications; other tabs
+              reflect the current session.
+            </span>
+          </div>
+        )}
+
         {/* Honesty disclaimer bound to estimated flag */}
         {!isFocusMode && (historyData?.estimated || !desktopHistoryApi) && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/70 px-4 py-2 text-[11px] text-slate-600 dark:border-slate-800/80 dark:bg-slate-900/40 dark:text-slate-400">
@@ -1813,11 +1843,6 @@ export const UsageView: React.FC<UsageViewProps> = ({
                       Per-app and breakdown figures apportion measured traffic across open
                       connections and are <strong>estimates</strong>.
                     </>
-                  )}
-                  {dimension !== 'apps' && period !== 'today' && (
-                    <span className="ml-1 text-slate-500 dark:text-slate-400">
-                      (Multi-day history is persisted for Machine &amp; Applications; other tabs reflect the current session.)
-                    </span>
                   )}
                 </>
               ) : (
