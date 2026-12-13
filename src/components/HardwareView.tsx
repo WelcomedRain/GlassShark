@@ -122,6 +122,53 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
     });
   }, [currentInBps, currentOutBps]);
 
+  const isWindowsDesktop =
+    typeof window !== 'undefined' && Boolean(window.glasssharkDesktop?.isWindows);
+
+  /**
+   * The window the chart actually covers, read off the data instead of asserted.
+   *
+   * All four headings used to say "(60s)". Sixty samples is right, but the
+   * desktop polls every 2500 ms and the browser preview every 1000 ms, so the
+   * real window is 150 seconds on Windows and 60 in the preview -- and shorter
+   * than either for the first minutes after launch, while the buffer fills.
+   * Deriving it means the label cannot drift away from the poll rate again.
+   */
+  const chartSpanLabel = useMemo(() => {
+    const pts = hardware.history;
+    if (pts.length < 2) return 'collecting samples';
+    const sec = Math.round((pts[pts.length - 1].timestamp - pts[0].timestamp) / 1000);
+    if (sec < 120) return `last ${sec} seconds`;
+    const min = sec / 60;
+    return `last ${min < 10 ? min.toFixed(1).replace(/\.0$/, '') : Math.round(min)} minutes`;
+  }, [hardware.history]);
+
+  /**
+   * What the selected series is, in one clause.
+   *
+   * CPU and memory are genuinely sampled on Windows. GPU load and disk
+   * throughput are NOT: the desktop poll carries the GPU figure forward
+   * unchanged and writes zero for disk, so those two series are a flat line
+   * once the seeded startup buffer has scrolled off. Saying so is the only
+   * honest caption available until the counters are actually read.
+   */
+  const chartBasisLabel =
+    focus === 'cpu'
+      ? isWindowsDesktop
+        ? 'Processor load reported by Windows'
+        : 'Simulated processor load'
+      : focus === 'ram'
+        ? isWindowsDesktop
+          ? 'Memory in use as a share of installed memory'
+          : 'Simulated memory use'
+        : focus === 'gpu'
+          ? isWindowsDesktop
+            ? 'Not sampled in this build — the line is flat by construction, not idle'
+            : 'Simulated GPU load'
+          : isWindowsDesktop
+            ? 'Not sampled in this build — the line is flat by construction, not idle'
+            : 'Simulated disk throughput';
+
   // Draw crisp retina resource timeline chart
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -707,13 +754,16 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
             <div>
               <h2 className="text-sm font-semibold">
                 {focus === 'cpu'
-                  ? 'CPU Utilization (60s)'
+                  ? 'CPU Utilization'
                   : focus === 'ram'
-                    ? 'Memory Allocation (60s)'
+                    ? 'Memory Allocation'
                     : focus === 'gpu'
-                      ? 'GPU Compute Load (60s)'
-                      : 'Disk Read / Write Throughput (60s)'}
+                      ? 'GPU Compute Load'
+                      : 'Disk Read / Write Throughput'}
               </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {chartBasisLabel} · {chartSpanLabel}
+              </p>
             </div>
             <div className={`inline-flex items-center rounded-md p-0.5 ${tokens.segmentedBg}`}>
               {(
