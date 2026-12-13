@@ -12,6 +12,18 @@ files:
   - build/icon.ico
   - package.json
 asar: true
+# The ETW helper, a self-contained NativeAOT exe built from helper/GlassSharkEtw.
+# Lands at resources/glassshark-etw.exe, which is the first path etwHelper's
+# candidatePaths() looks in.
+#
+# NOT fatal when absent: electron-builder logs "file source doesn't exist" and
+# carries on (measured against v26), so `npm run dist:win` still works without
+# the .NET SDK and the app falls back to its estimate path. The release
+# workflow asserts the file exists instead, because a release losing per-app
+# measurement to a warning nobody read is the failure that matters.
+extraResources:
+  - from: helper/GlassSharkEtw/bin/Release/net9.0-windows/win-x64/publish/glassshark-etw.exe
+    to: glassshark-etw.exe
 asarUnpack:
   - build/**/*
 win:
