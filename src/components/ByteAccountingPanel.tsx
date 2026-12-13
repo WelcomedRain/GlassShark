@@ -7,12 +7,24 @@ import { formatSpeed } from '../utils/format';
  * Where the adapter's bytes went: measured, derived, leftover.
  *
  * Shown as a breakdown rather than a single "N% attributed" figure, because
- * reconciliation is asymmetric. A bare ACK raises no ETW event, so received
- * traffic reconciles at roughly 97% while sent traffic is under 1% — one
- * percentage would be honest and useless.
+ * reconciliation depends entirely on which direction carried the payload. A
+ * bare ACK raises no ETW send event, so the counter-direction is diluted by
+ * acknowledgements and packet headers while the payload direction attributes
+ * almost fully.
  *
- * Download and upload are therefore never combined into one number anywhere in
- * this panel.
+ * Measured, same helper, three windows:
+ *   download-dominant        rx 96.3%   tx  0.4%
+ *   upload-dominant (99% up) rx 89.7%   tx 96.7%
+ *   mixed and low-volume     rx 75.8%   tx 65.0%
+ *
+ * The rule is symmetric: whichever direction carries payload attributes at
+ * ~96-97%, and neither figure says anything about the other. An earlier
+ * version of this comment read "sent traffic is under 1%", which was the
+ * download-dominant row mistaken for a property of sending.
+ *
+ * So one percentage would not merely be useless, it would be read as a
+ * verdict on ETW. Download and upload are never combined into one number
+ * anywhere in this panel.
  *
  * WORDING: the three row labels below are placeholders of mine, pending Gene's
  * copy. "Residual" is HIS word and is final. The other two are not.
