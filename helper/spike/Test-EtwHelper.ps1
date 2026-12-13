@@ -14,6 +14,12 @@
 
 .EXAMPLE
   .\Test-EtwHelper.ps1 -Seconds 15
+
+.EXAMPLE
+  # Settle whether the Kernel-Network provider reports loopback at all. Pushes a
+  # known number of bytes over 127.0.0.1 inside the window and reports how many
+  # of them ETW attributed, so a zero is a finding rather than a quiet machine.
+  .\Test-EtwHelper.ps1 -Seconds 30 -GenerateLoopback
 #>
 
 [CmdletBinding()]
@@ -23,7 +29,13 @@ param(
   [string]$Exe = (Join-Path $PSScriptRoot '..\GlassSharkEtw\bin\Release\net9.0-windows\win-x64\publish\glassshark-etw.exe'),
   [string]$OutFile = (Join-Path (Join-Path $PSScriptRoot 'out') 'helper-run.ndjson'),
   [string]$LogFile = (Join-Path (Join-Path $PSScriptRoot 'out') 'last-helper-test.txt'),
-  [switch]$KeepRaw
+  [switch]$KeepRaw,
+  # Push a known number of bytes over 127.0.0.1 inside the window. Without this
+  # a quiet machine reports no loopback and the run cannot tell "the provider
+  # does not emit loopback" apart from "nothing was talking locally" — which is
+  # the difference the loopback section exists to establish.
+  [switch]$GenerateLoopback,
+  [int]$LoopbackMb = 64
 )
 
 $ErrorActionPreference = 'Stop'
@@ -81,6 +93,17 @@ function Hide-Addr([string]$a) {
   } else { 'public/x.x.x.x' }
 }
 
+function Test-IsLoopbackAddr([string]$a) {
+  if ([string]::IsNullOrWhiteSpace($a)) { return $false }
+  # The whole 127.0.0.0/8 block is loopback, not just 127.0.0.1 — a dev stack
+  # that binds 127.0.0.2 would slip past an equality test.
+  if ($a -match '^127\.') { return $true }
+  if ($a -eq '::1') { return $true }
+  # ::ffff:127.0.0.1 is loopback wearing a v4-mapped v6 address.
+  if ($a -match '^::ffff:127\.') { return $true }
+  return $false
+}
+
 Write-Host ''
 Write-Host "Running helper for $Seconds s. GENERATE SOME TRAFFIC." -ForegroundColor Cyan
 Write-Host "  exe      : $Exe"
@@ -101,12 +124,73 @@ $p = Start-Process -FilePath $Exe `
                    -RedirectStandardError (Join-Path (Split-Path $OutFile -Parent) 'helper-run.stderr.txt') `
                    -NoNewWindow -PassThru
 
+# Positive control. Runs in its own powershell.exe, so the bytes land against a
+# pid this script knows and can name in the report. Started AFTER the helper so
+# every byte it moves is inside the capture window.
+$loopJob = $null
+if ($GenerateLoopback) {
+  Write-Host ("  loopback control: pushing {0} MB over 127.0.0.1" -f $LoopbackMb) -ForegroundColor Cyan
+  $loopJob = Start-Job -ScriptBlock {
+    param($megabytes, $budgetSec)
+    $sent = 0L
+    $listener = $null; $client = $null; $server = $null
+    try {
+      $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+      $listener.Start()
+      $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+      $accept = $listener.BeginAcceptTcpClient($null, $null)
+
+      $client = [System.Net.Sockets.TcpClient]::new()
+      $client.Connect([System.Net.IPAddress]::Loopback, $port)
+      $server = $listener.EndAcceptTcpClient($accept)
+
+      $buf = [byte[]]::new(65536)
+      $sink = [byte[]]::new(65536)
+      $target = [int64]$megabytes * 1MB
+      $cs = $client.GetStream()
+      $ss = $server.GetStream()
+      $deadline = (Get-Date).AddSeconds($budgetSec)
+
+      while ($sent -lt $target -and (Get-Date) -lt $deadline) {
+        $cs.Write($buf, 0, $buf.Length)
+        $sent += $buf.Length
+        # Drain so the window never fills and stalls the writer.
+        while ($ss.DataAvailable) { [void]$ss.Read($sink, 0, $sink.Length) }
+      }
+      $cs.Flush()
+      Start-Sleep -Milliseconds 300
+      while ($ss.DataAvailable) { [void]$ss.Read($sink, 0, $sink.Length) }
+    } catch {
+      # Report the failure rather than silently producing zero, which would
+      # otherwise read as "the provider does not emit loopback".
+      [pscustomobject]@{ ThePid = $PID; BytesSent = $sent; Failed = $_.Exception.Message }
+      return
+    } finally {
+      if ($server)   { $server.Close() }
+      if ($client)   { $client.Close() }
+      if ($listener) { $listener.Stop() }
+    }
+    [pscustomobject]@{ ThePid = $PID; BytesSent = $sent; Failed = $null }
+  } -ArgumentList $LoopbackMb, ([Math]::Max(1, $Seconds - 2))
+}
+
 for ($i = $Seconds; $i -gt 0; $i--) {
   if ($p.HasExited) { break }
   Write-Host -NoNewline "`r  $i s remaining   "
   Start-Sleep -Seconds 1
 }
 Write-Host "`r  window complete        "
+
+$loopControl = $null
+if ($loopJob) {
+  try {
+    $null = Wait-Job $loopJob -Timeout 15
+    $loopControl = @(Receive-Job $loopJob -ErrorAction SilentlyContinue)[-1]
+  } catch {
+    Write-Host "  loopback control failed: $($_.Exception.Message)" -ForegroundColor Yellow
+  }
+  Remove-Job $loopJob -Force -ErrorAction SilentlyContinue
+}
 
 if (-not $p.HasExited) { $p.Kill(); $p.WaitForExit(5000) }
 
@@ -198,6 +282,77 @@ if ($rows) {
   }
 }
 
+# Loopback is local IPC, not internet traffic. The socket-based path already
+# drops it (windowsBridge.cjs filters 127.0.0.1/::1 out of Get-NetTCPConnection),
+# but the ETW path does no address filtering at all, so anything the provider
+# emits for loopback is currently counted into an app's displayed usage. NIC
+# counters never see loopback, so it also silently inflates the attributed-vs-NIC
+# figures below. This section measures how much there actually is.
+$loopRows = @($rows | Where-Object { (Test-IsLoopbackAddr $_.ra) -or (Test-IsLoopbackAddr $_.la) })
+$loopIn   = [int64]$(if ($loopRows.Count) { (($loopRows | Measure-Object in  -Sum).Sum) } else { 0 })
+$loopOut  = [int64]$(if ($loopRows.Count) { (($loopRows | Measure-Object out -Sum).Sum) } else { 0 })
+$loopBytes = $loopIn + $loopOut
+$attrIn    = [int64]$(if ($rows) { (($rows | Measure-Object in  -Sum).Sum) } else { 0 })
+$attrOut   = [int64]$(if ($rows) { (($rows | Measure-Object out -Sum).Sum) } else { 0 })
+$allBytesPre = $attrIn + $attrOut
+
+Write-Host ''
+Write-Host '=== loopback (local IPC) ===' -ForegroundColor Green
+Write-Host ("  loopback rows         : {0} of {1}" -f $loopRows.Count, $(if ($rows) { $rows.Count } else { 0 }))
+Write-Host ("  loopback in / out     : {0:N0} / {1:N0} bytes" -f $loopIn, $loopOut)
+Write-Host ("  share of attributed   : {0:P2}" -f $(if ($allBytesPre) { $loopBytes / $allBytesPre } else { 0 }))
+
+if ($loopRows.Count) {
+  Write-Host ''
+  Write-Host '  processes with loopback bytes (these are over-reported today):'
+  $loopRows | Group-Object pid | ForEach-Object {
+    [pscustomobject]@{
+      ThePid = $_.Name
+      Bytes  = (($_.Group | Measure-Object in -Sum).Sum + ($_.Group | Measure-Object out -Sum).Sum)
+    }
+  } | Sort-Object Bytes -Descending | Select-Object -First 8 | ForEach-Object {
+    $nm = try { (Get-Process -Id ([int]$_.ThePid) -ErrorAction Stop).ProcessName } catch { '(exited)' }
+    Write-Host ("    pid {0,-7} {1,-26} {2,16:N0} bytes" -f $_.ThePid, $nm, $_.Bytes)
+  }
+  # A row with one side loopback and the other not would mean the key is being
+  # built wrong, not that local IPC happened.
+  $halfLoop = @($loopRows | Where-Object { (Test-IsLoopbackAddr $_.ra) -ne (Test-IsLoopbackAddr $_.la) })
+  if ($halfLoop.Count) {
+    Write-Host ("    {0} rows have loopback on ONE side only - suspect, not plain IPC" -f $halfLoop.Count) -ForegroundColor Yellow
+  }
+}
+
+# The positive control is what makes a zero meaningful.
+if ($GenerateLoopback) {
+  Write-Host ''
+  if (-not $loopControl) {
+    Write-Host '  CONTROL DID NOT REPORT. Treat the zero above as unproven.' -ForegroundColor Red
+  } elseif ($loopControl.Failed) {
+    Write-Host ("  CONTROL FAILED: {0}" -f $loopControl.Failed) -ForegroundColor Red
+    Write-Host '  Treat the figures above as unproven.' -ForegroundColor Red
+  } else {
+    $ctlRows = @($loopRows | Where-Object { [int]$_.pid -eq [int]$loopControl.ThePid })
+    $ctlBytes = [int64]$(if ($ctlRows.Count) { (($ctlRows | Measure-Object in -Sum).Sum + ($ctlRows | Measure-Object out -Sum).Sum) } else { 0 })
+    Write-Host ("  control pushed        : {0:N0} bytes over 127.0.0.1 (pid {1})" -f $loopControl.BytesSent, $loopControl.ThePid)
+    Write-Host ("  control seen by ETW   : {0:N0} bytes in {1} loopback rows" -f $ctlBytes, $ctlRows.Count)
+    if ($loopControl.BytesSent -le 0) {
+      Write-Host '  Control moved nothing. Inconclusive.' -ForegroundColor Red
+    } elseif ($ctlBytes -eq 0) {
+      # Both sides of a loopback transfer live in one process here, so the
+      # provider would report the send and the receive: seeing neither is a
+      # clear negative.
+      Write-Host '  VERDICT: the provider does NOT report loopback. No filter needed.' -ForegroundColor Green
+    } else {
+      Write-Host ("  VERDICT: the provider DOES report loopback ({0:P0} of what was pushed, counting" -f ($ctlBytes / [double]$loopControl.BytesSent)) -ForegroundColor Red
+      Write-Host '  both the send and the receive). A filter IS needed before this ships.' -ForegroundColor Red
+    }
+  }
+} else {
+  Write-Host ''
+  Write-Host '  No control was run, so a zero above only means this machine was quiet' -ForegroundColor Yellow
+  Write-Host '  locally. Re-run with -GenerateLoopback to settle it.' -ForegroundColor Yellow
+}
+
 Write-Host ''
 Write-Host '=== reconciliation against NIC counters ===' -ForegroundColor Green
 if (-not $nicBefore -or -not $nicAfter) {
@@ -215,13 +370,20 @@ if (-not $nicBefore -or -not $nicAfter) {
     }
   }
 
-  $etwIn  = [int64]$(if ($rows) { (($rows | Measure-Object in  -Sum).Sum) } else { 0 })
-  $etwOut = [int64]$(if ($rows) { (($rows | Measure-Object out -Sum).Sum) } else { 0 })
-  $etwRtx = [int64]$(if ($rows) { $r = ($rows | Where-Object { $_.rx } | Measure-Object rx -Sum).Sum; if ($r) { $r } else { 0 } } else { 0 })
+  # Wire bytes only. NIC counters never see loopback, so leaving local IPC in
+  # the numerator would credit ETW for bytes that never reached the adapter and
+  # could even push attribution above 100%.
+  $wireRows = @($rows | Where-Object { -not ((Test-IsLoopbackAddr $_.ra) -or (Test-IsLoopbackAddr $_.la)) })
+  $etwIn  = [int64]$(if ($wireRows.Count) { (($wireRows | Measure-Object in  -Sum).Sum) } else { 0 })
+  $etwOut = [int64]$(if ($wireRows.Count) { (($wireRows | Measure-Object out -Sum).Sum) } else { 0 })
+  $etwRtx = [int64]$(if ($wireRows.Count) { $r = ($wireRows | Where-Object { $_.rx } | Measure-Object rx -Sum).Sum; if ($r) { $r } else { 0 } } else { 0 })
 
   Write-Host ''
   Write-Host ("  NIC total          rx {0,14:N0}  tx {1,12:N0}" -f $nicRx, $nicTx)
   Write-Host ("  ETW total          rx {0,14:N0}  tx {1,12:N0}" -f $etwIn, ($etwOut + $etwRtx))
+  if ($loopBytes -gt 0) {
+    Write-Host ("  (loopback excluded : {0:N0} bytes - see the loopback section)" -f $loopBytes) -ForegroundColor DarkGray
+  }
   if ($nicRx -gt 0) { Write-Host ("  attributed  rx     {0:P1}" -f ($etwIn / $nicRx)) -ForegroundColor Cyan }
   if ($nicTx -gt 0) { Write-Host ("  attributed  tx     {0:P1}" -f (($etwOut + $etwRtx) / $nicTx)) -ForegroundColor Cyan }
 
