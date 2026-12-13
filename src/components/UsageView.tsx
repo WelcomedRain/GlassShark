@@ -674,9 +674,13 @@ export const UsageView: React.FC<UsageViewProps> = ({
       apps.forEach((app) => {
         app.hosts.forEach((h) => {
           const prev = map.get(h.ip);
-          const total = Math.round(h.totalBytes);
-          const inB = Math.round(total * 0.72);
-          const outB = total - inB;
+          // Real per-direction bytes. This used to split totalBytes 72/28 with
+          // a hardcoded constant, which made both the Inbound and Outbound
+          // columns on this tab invented numbers. Total is derived from the
+          // parts so a row can never disagree with its own columns.
+          const inB = Math.round(h.inBytes);
+          const outB = Math.round(h.outBytes);
+          const total = inB + outB;
           const hEnc = classifyHostEncryption(h);
           if (prev) {
             prev.inBytes += inB;
@@ -801,9 +805,10 @@ export const UsageView: React.FC<UsageViewProps> = ({
     let cIdx = 0;
     apps.forEach((app) => {
       app.hosts.forEach((h) => {
-        const total = Math.round(h.totalBytes);
-        const inB = Math.round(total * 0.72);
-        const outB = total - inB;
+        // Real per-direction bytes; see the Hosts dimension above.
+        const inB = Math.round(h.inBytes);
+        const outB = Math.round(h.outBytes);
+        const total = inB + outB;
         const hEnc = classifyHostEncryption(h);
         const key = h.countryCode || h.country;
         const existing = countryMap.get(key);

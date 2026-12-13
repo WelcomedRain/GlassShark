@@ -39,6 +39,18 @@ export interface RemoteHost {
   inBps: number;
   outBps: number;
   totalBytes: number;
+  /**
+   * Cumulative bytes per direction, summing to totalBytes.
+   *
+   * Required, not optional. The Hosts and Countries breakdowns used to split
+   * totalBytes with a hardcoded 72/28 constant because no per-direction
+   * figure reached them, inventing both numbers in their Inbound and
+   * Outbound columns. Making these optional would just reinstate that
+   * fallback; making them required means every construction site has to say
+   * what it actually knows.
+   */
+  inBytes: number;
+  outBytes: number;
   suspicious?: boolean;
   blocked?: boolean;
   lastActive: number;

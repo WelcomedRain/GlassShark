@@ -688,6 +688,14 @@ export function mergeWindowsNetworkSnapshot(
         const hostDtSec = prevHost?.lastActive
           ? Math.min(10, Math.max(0.25, (now - prevHost.lastActive) / 1000))
           : 1.2;
+
+        const hostInBytes =
+          (prevHost?.inBytes || 0) +
+          (prevHost?.blocked ? 0 : Math.round(hIn * hostDtSec));
+        const hostOutBytes =
+          (prevHost?.outBytes || 0) +
+          (prevHost?.blocked ? 0 : Math.round(hOut * hostDtSec));
+
         hostMap.set(hostKey, {
           id: prevHost?.id || `wh-${hashString(`${key}-${hostKey}`).toString(36)}`,
           ip: c.remoteAddress,
@@ -703,9 +711,13 @@ export function mergeWindowsNetworkSnapshot(
           protocol,
           inBps: prevHost?.blocked ? 0 : hIn,
           outBps: prevHost?.blocked ? 0 : hOut,
-          totalBytes:
-            (prevHost?.totalBytes || 0) +
-            (prevHost?.blocked ? 0 : Math.round((hIn + hOut) * hostDtSec)),
+          // Each direction accumulated on its own, then totalBytes derived
+          // from the two. Rounding the sum separately from the parts would
+          // let totalBytes drift a byte away from inBytes + outBytes, and
+          // the Usage page now states shares of exactly these numbers.
+          inBytes: hostInBytes,
+          outBytes: hostOutBytes,
+          totalBytes: hostInBytes + hostOutBytes,
           suspicious: isSuspiciousPort,
           blocked: prevHost?.blocked || false,
           lastActive: now,

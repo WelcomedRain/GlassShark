@@ -1547,6 +1547,8 @@ export function useNetworkMonitor() {
               ...host,
               inBps: hIn,
               outBps: hOut,
+              inBytes: host.inBytes + hIn,
+              outBytes: host.outBytes + hOut,
               totalBytes: host.totalBytes + hIn + hOut,
               lastActive: now,
             };
@@ -2152,6 +2154,9 @@ export function useNetworkMonitor() {
         actionTaken = 'alerted-allowed';
       }
 
+      const threatInBytes = Math.round(
+        scenario.outBps * 3 * (scenario.inBps / Math.max(1, scenario.inBps + scenario.outBps))
+      );
       const threatHost: RemoteHost = {
         id: `h-${uniqueId}`,
         ip: scenario.remoteIp,
@@ -2163,6 +2168,10 @@ export function useNetworkMonitor() {
         protocol: scenario.protocol,
         inBps: initialState === 'allowed' ? scenario.inBps : 0,
         outBps: initialState === 'allowed' ? scenario.outBps : 0,
+        // Split by this scenario's own rates, so the two columns stay
+        // consistent with the traffic it claims to be making.
+        inBytes: initialState === 'allowed' ? threatInBytes : 0,
+        outBytes: initialState === 'allowed' ? scenario.outBps * 3 - threatInBytes : 0,
         totalBytes: initialState === 'allowed' ? scenario.outBps * 3 : 0,
         suspicious: scenario.tier === 'high-confidence',
         lastActive: now,
