@@ -1822,14 +1822,20 @@ export const UsageView: React.FC<UsageViewProps> = ({
           <div className="flex flex-wrap items-center gap-2 border-b border-slate-200/80 bg-slate-50/70 px-4 py-2 text-[11px] text-slate-600 dark:border-slate-800/80 dark:bg-slate-900/40 dark:text-slate-400">
             <span className="inline-flex items-center gap-1.5">
               <Info className="h-3.5 w-3.5 shrink-0 text-sky-500" />
-              Multi-day history is persisted for Machine &amp; Applications; other tabs
-              reflect the current session.
+              Only the Applications tab keeps multi-day history. This tab shows the
+              current session, whichever period is selected.
             </span>
           </div>
         )}
 
-        {/* Honesty disclaimer bound to estimated flag */}
-        {!isFocusMode && (historyData?.estimated || !desktopHistoryApi) && (
+        {/* How the figures on this page were arrived at.
+            Previously gated on `historyData.estimated`, which made the measured
+            branch below unreachable on the tab it describes: `estimated` is
+            `apportionedBytes > 0` (historyStore.cjs) and `perAppIsMeasured` on
+            the Applications tab is `apportionedBytes === 0`, so the two can
+            never both hold. The branch now governs on its own, and the basis is
+            stated whether or not it is the disappointing one. */}
+        {!isFocusMode && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/70 px-4 py-2 text-[11px] text-slate-600 dark:border-slate-800/80 dark:bg-slate-900/40 dark:text-slate-400">
             <span className="inline-flex items-center gap-1.5">
               <Info className="h-3.5 w-3.5 shrink-0 text-sky-500" />
@@ -1837,21 +1843,21 @@ export const UsageView: React.FC<UsageViewProps> = ({
                 <>
                   {perAppIsMeasured ? (
                     <>
-                      Machine totals are <strong>measured</strong> from Windows NIC counters.
-                      Per-app figures are <strong>measured</strong> per-process byte counts, so
-                      they add up to less than the machine total — packet headers and
-                      acknowledgements belong to no single app.
+                      Figures are <strong>measured</strong> per-process bytes. The total is the
+                      sum of the rows on this page, so every share adds to 100% — it is
+                      deliberately less than the adapter counted, because packet headers and
+                      bare acknowledgements are real bytes that belong to no application.
                     </>
                   ) : (
                     <>
-                      Machine totals are <strong>measured</strong> from Windows NIC counters.
-                      Per-app and breakdown figures apportion measured traffic across open
-                      connections and are <strong>estimates</strong>.
+                      Figures are <strong>estimates</strong>: the adapter&apos;s measured total
+                      divided among processes by their share of open connections, not
+                      per-process byte counts. The total is the sum of the rows on this page.
                     </>
                   )}
                 </>
               ) : (
-                <>Browser preview mode — showing current session sample data (no multi-day extrapolation).</>
+                <>Browser preview — sample data for the current session, not measurements from this machine.</>
               )}
             </span>
           </div>
