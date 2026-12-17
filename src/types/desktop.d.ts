@@ -510,9 +510,22 @@ export interface AiEvaluationResult {
 
 export interface DesktopIntegrationStatus {
   hasDesktopShortcut: boolean;
+  /** HKCU Run entry. Cannot start GlassShark elevated — see `elevatedStartup`. */
   startWithWindows: boolean;
   desktopShortcutPath: string;
   isPackaged: boolean;
+  /** Whether GlassShark is running with Administrator rights right now. */
+  isAdmin: boolean;
+  /** False off Windows, where there is no Task Scheduler to use. */
+  elevatedStartupSupported: boolean;
+  /** A logon Scheduled Task with RunLevel HighestAvailable is registered. */
+  elevatedStartup: boolean;
+  elevatedStartupTaskName: string;
+  /** What the registered task actually launches, so a stale path is visible. */
+  elevatedStartupTaskCommand: string | null;
+  /** False when the task points somewhere other than this executable. */
+  elevatedStartupPathMatches: boolean;
+  executablePath: string;
 }
 
 export interface GlassSharkDesktopApi {
@@ -618,6 +631,18 @@ export interface GlassSharkDesktopApi {
   setStartWithWindows: (enabled: boolean) => Promise<{
     ok: boolean;
     startWithWindows: boolean;
+    error?: string;
+  }>;
+  /**
+   * Register or remove the logon Scheduled Task that starts GlassShark with
+   * Administrator rights. Needs GlassShark to be elevated already; returns
+   * `ok: false` with a reason rather than throwing when it is not.
+   */
+  setElevatedStartup: (enabled: boolean) => Promise<{
+    ok: boolean;
+    enabled: boolean;
+    elevated?: boolean;
+    pathMatches?: boolean;
     error?: string;
   }>;
 }

@@ -136,4 +136,6 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
   createDesktopShortcut: () => ipcRenderer.invoke('glassshark:create-desktop-shortcut'),
   setStartWithWindows: (enabled) =>
     ipcRenderer.invoke('glassshark:set-start-with-windows', { enabled: Boolean(enabled) }),
+  setElevatedStartup: (enabled) =>
+    ipcRenderer.invoke('glassshark:set-elevated-startup', { enabled: Boolean(enabled) }),
 });

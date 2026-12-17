@@ -11,6 +11,7 @@ const { createEeroClient } = require('./eeroClient.cjs');
 const { createAiAnalyst } = require('./aiAnalyst.cjs');
 const { createHistoryStore } = require('./historyStore.cjs');
 const { createSeenAppsStore } = require('./seenAppsStore.cjs');
+const startupTask = require('./startupTask.cjs');
 const { geoIpResolver } = require('./geoIp.cjs');
 
 if (process.platform === 'win32') {
@@ -1360,11 +1361,36 @@ function registerIpcHandlers() {
     } catch {
       startWithWindows = false;
     }
+    let elevatedStartup = {
+      supported: process.platform === 'win32',
+      enabled: false,
+      elevated: false,
+      taskCommand: null,
+      pathMatches: false,
+    };
+    try {
+      elevatedStartup = await startupTask.getStatus(process.execPath);
+    } catch {
+      // Leave the default: a status read that fails must not break the panel.
+    }
+    let isAdmin = false;
+    try {
+      isAdmin = Boolean(await bridge.checkAdminPrivileges());
+    } catch {
+      isAdmin = false;
+    }
     return {
       hasDesktopShortcut,
       startWithWindows,
       desktopShortcutPath: shortcutPath,
       isPackaged: Boolean(app.isPackaged),
+      isAdmin,
+      elevatedStartupSupported: Boolean(elevatedStartup.supported),
+      elevatedStartup: Boolean(elevatedStartup.enabled),
+      elevatedStartupTaskName: startupTask.TASK_NAME,
+      elevatedStartupTaskCommand: elevatedStartup.taskCommand || null,
+      elevatedStartupPathMatches: Boolean(elevatedStartup.pathMatches),
+      executablePath: process.execPath,
     };
   });
 
@@ -1408,6 +1434,18 @@ function registerIpcHandlers() {
         openAtLogin: enabled,
         path: process.execPath,
       });
+      // Both mechanisms start GlassShark at sign-in, so never leave both on.
+      if (enabled) {
+        try {
+          const task = await startupTask.getStatus(process.execPath);
+          if (task.enabled) {
+            await startupTask.setEnabled(false, process.execPath, app.getPath('userData'));
+          }
+        } catch {
+          // Removing the task needs Administrator; the status read will show
+          // it is still there and the panel reports the real state.
+        }
+      }
       const actual = Boolean(app.getLoginItemSettings().openAtLogin);
       return { ok: true, startWithWindows: actual };
     } catch (err) {
@@ -1415,6 +1453,51 @@ function registerIpcHandlers() {
         ok: false,
         startWithWindows: false,
         error: err instanceof Error ? err.message : 'Failed to update Windows startup setting.',
+      };
+    }
+  });
+
+  ipcMain.handle('glassshark:set-elevated-startup', async (event, payload) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    const enabled = Boolean(payload && payload.enabled);
+    if (process.platform !== 'win32') {
+      return { ok: false, enabled: false, error: 'Windows startup tasks require Windows.' };
+    }
+    // Registering or removing the task needs Administrator. Say so plainly
+    // instead of letting schtasks fail with "Access is denied".
+    let isAdmin = false;
+    try {
+      isAdmin = Boolean(await bridge.checkAdminPrivileges());
+    } catch {
+      isAdmin = false;
+    }
+    if (!isAdmin) {
+      const current = await startupTask.getStatus(process.execPath);
+      return {
+        ok: false,
+        enabled: current.enabled,
+        error:
+          'Changing the elevated startup task needs Administrator. Relaunch GlassShark as Administrator and try again.',
+      };
+    }
+    try {
+      const res = await startupTask.setEnabled(enabled, process.execPath, app.getPath('userData'));
+      // The Run-key entry and the task both start GlassShark at sign-in.
+      // Leaving both on would launch it twice, so turning the task on clears
+      // the Run entry.
+      if (res.ok && enabled) {
+        try {
+          app.setLoginItemSettings({ openAtLogin: false, path: process.execPath });
+        } catch {
+          // Not fatal; the task is the one that matters.
+        }
+      }
+      return res;
+    } catch (err) {
+      return {
+        ok: false,
+        enabled: false,
+        error: err instanceof Error ? err.message : 'Failed to update the elevated startup task.',
       };
     }
   });
@@ -1520,6 +1603,13 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
+    // A second launch is how the user asks for the window back, so this has to
+    // work even if the window object is gone. showMainWindowFromTray returns
+    // silently when it is, which would leave the click doing nothing at all.
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createMainWindow();
+      return;
+    }
     showMainWindowFromTray('show');
   });
 

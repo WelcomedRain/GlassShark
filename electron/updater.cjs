@@ -81,14 +81,25 @@ const APPLY_ZIP_UPDATE_CMD_LINES = [
   ') else (',
   '  explorer.exe "%APP_EXE%"',
   ')',
-  'ping -n 4 127.0.0.1 >nul',
+  // Poll for the relaunched app the same way :wait_loop polls for it to exit.
+  // A single check a few seconds in is not long enough: the app has just had
+  // ~150 MB copied over it, so a cold start can easily miss a 3s deadline, and
+  // the fallback then launches a SECOND copy. Worse, explorer.exe starts it at
+  // medium integrity, which cannot hand off to an elevated instance through
+  // Chromium's single-instance window message, so both survive.
+  'set RELAUNCH_WAIT=0',
+  ':relaunch_wait',
+  'ping -n 2 127.0.0.1 >nul',
+  'set /a RELAUNCH_WAIT+=1',
   'tasklist /FI "IMAGENAME eq GlassShark.exe" 2>nul | find /I "GlassShark.exe" >nul',
-  'if errorlevel 1 (',
-  '  call :log "Not detected after wscript relaunch; launching via explorer.exe..."',
-  '  explorer.exe "%APP_EXE%"',
-  ') else (',
-  '  call :log "Relaunch confirmed."',
-  ')',
+  'if not errorlevel 1 goto relaunch_ok',
+  'if %RELAUNCH_WAIT% LSS 15 goto relaunch_wait',
+  'call :log "Not detected after %RELAUNCH_WAIT% checks; launching via explorer.exe..."',
+  'explorer.exe "%APP_EXE%"',
+  'goto relaunch_done',
+  ':relaunch_ok',
+  'call :log "Relaunch confirmed after %RELAUNCH_WAIT% check(s)."',
+  ':relaunch_done',
   'if defined CLEANUP_TASK (',
   '  "%SystemRoot%\\System32\\schtasks.exe" /Delete /TN "%CLEANUP_TASK%" /F >nul 2>&1',
   ')',

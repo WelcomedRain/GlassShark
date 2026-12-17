@@ -7,6 +7,14 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.40] - 2026-12-17
+
+- **Start with Windows as Administrator.** Measured per-app byte accounting needs Administrator, and Windows will not grant that to an ordinary startup entry without prompting at every sign-in. **Desktop Shortcut & Startup** now offers a second option that registers a Task Scheduler entry instead, starting GlassShark elevated with no prompt. It is only changeable while GlassShark is already elevated, it shows you when the registered task points at a different copy of GlassShark than the one you are running, and it says plainly that anything able to overwrite the program file would inherit those privileges. Turning either startup option on clears the other, so GlassShark never launches twice at sign-in.
+- **Fixed the updater occasionally leaving two copies of GlassShark running.** After installing an update the helper waited about three seconds, checked once whether GlassShark had restarted, and launched a second copy if it had not yet appeared — which it often had not, having just had the whole application copied over it. It now waits for the restart the same patient way it already waits for the app to close.
+- **Fixed the Pause button not pausing the graph.** Pause froze the data but never reached the chart, which kept advancing its own time window over it, so the graph still appeared to scroll — while hovering the mouse over it did pause, which was backwards. Pause now stops the scroll and Resume restarts it.
+- **Fixed a squeezed summary in the process inspector.** On medium and low confidence findings, the longer recommendation text crushed the explanation beside it into a column a few characters wide. The recommendation now wraps below the summary.
+- Clicking the taskbar or desktop shortcut while GlassShark is already running now restores the window even if it had been fully closed, rather than doing nothing.
+
 ## [1.0.39] - 2026-12-17
 
 ### Per-app traffic is now measured, not estimated

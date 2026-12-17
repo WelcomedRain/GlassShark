@@ -110,6 +110,8 @@ And GlassShark isn't only for threat response. Blocking something safe is just a
 
 > [!TIP]
 > **Run as Administrator for measured per-app traffic.** GlassShark runs fine as a standard user, but measuring the exact bytes each application sends and receives requires an Event Tracing for Windows session, which Windows grants only to Administrators. Unelevated, GlassShark estimates per-app traffic from open socket share and labels it as an estimate on screen. Blocking applications in Windows Defender Firewall also requires Administrator.
+>
+> To have it start that way at sign-in, use **Start with Windows as Administrator** in Settings → Desktop Shortcut & Startup. It registers a Task Scheduler entry, which is the only way Windows will start an elevated app at logon without prompting you each time.
 
 > [!NOTE]
 > **Windows SmartScreen Warning on Install (Expected for Open-Source Apps)**
