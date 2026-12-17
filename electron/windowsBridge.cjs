@@ -9,6 +9,7 @@ const lanDiscovery = require('./lanDiscovery.cjs');
 const { geoIpResolver } = require('./geoIp.cjs');
 const etwHelper = require('./etwHelper.cjs');
 const nvidiaSensors = require('./nvidiaSensors.cjs');
+const lhmSensors = require('./lhmSensors.cjs');
 
 const VPN_ADAPTER_PATTERNS = [
   { re: /nordlynx|nordvpn/i, provider: 'NordVPN' },
@@ -541,6 +542,21 @@ if ($exe -and (Test-Path -LiteralPath $exe)) {
 
 const NETWORK_SNAPSHOT_B64 = encodePsCommand(NETWORK_SNAPSHOT_PS);
 const HARDWARE_SNAPSHOT_B64 = encodePsCommand(HARDWARE_SNAPSHOT_PS);
+
+/**
+ * The model of the drive behind the system volume, so the
+ * LibreHardwareMonitor reader can pick its temperature out of the several a
+ * machine reports. Measured at 1.5 s, which is why it runs once per process
+ * and off the poll path rather than joining the hardware script.
+ */
+const SYSTEM_DRIVE_PS = `
+$letter = ($env:SystemDrive).TrimEnd(':')
+$disk = Get-Partition -DriveLetter $letter -ErrorAction SilentlyContinue |
+  Get-Disk -ErrorAction SilentlyContinue |
+  Select-Object -First 1
+if ($disk) { $disk.FriendlyName } else { '' }
+`;
+const SYSTEM_DRIVE_B64 = encodePsCommand(SYSTEM_DRIVE_PS);
 const LAN_NEIGHBOR_SCAN_B64 = encodePsCommand(LAN_NEIGHBOR_SCAN_PS);
 const ELEVATE_SELF_B64 = encodePsCommand(ELEVATE_SELF_PS);
 
@@ -898,6 +914,30 @@ function etwSnapshot() {
 let cachedHardwareSnapshot = null;
 let cachedHardwareSnapshotAt = 0;
 let inFlightHardwarePoll = null;
+let systemDriveLookupStarted = false;
+
+/**
+ * Find the drive behind the system volume, once, and hand it to the
+ * LibreHardwareMonitor reader. Deliberately fire-and-forget: the readings it
+ * unlocks are optional, so a failure here must not fail or delay a poll.
+ */
+function ensureSystemDriveModel() {
+  if (systemDriveLookupStarted) return;
+  systemDriveLookupStarted = true;
+  execFileSafe(
+    POWERSHELL_EXE,
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', SYSTEM_DRIVE_B64],
+    { timeout: 10000 }
+  )
+    .then(({ stdout }) => {
+      const model = String(stdout || '').trim();
+      if (model) lhmSensors.setSystemDriveModel(model);
+    })
+    .catch(() => {
+      // No model means the drive temperature stays null, which is the same
+      // thing the page shows when LibreHardwareMonitor is not running.
+    });
+}
 
 async function pollHardwareSnapshot() {
   if (!IS_WINDOWS) {
@@ -908,6 +948,10 @@ async function pollHardwareSnapshot() {
   // a machine with no NVIDIA driver pays exactly one failed spawn before
   // settling into unavailable for good.
   nvidiaSensors.start({ intervalMs: 2000 });
+  // Optional, and on its own timer: a machine without LibreHardwareMonitor
+  // pays one refused loopback connection every 30 seconds and nothing else.
+  ensureSystemDriveModel();
+  lhmSensors.start({});
   const nowCheck = Date.now();
   if (cachedHardwareSnapshot && nowCheck - cachedHardwareSnapshotAt < 1800) {
     return cachedHardwareSnapshot;
@@ -1023,6 +1067,14 @@ async function pollHardwareSnapshotInternal() {
   const gpu = gpuSensors.available ? gpuSensors.primary : null;
   const mibToGb = (mib) => (mib === null || mib === undefined ? null : Math.round((mib / 1024) * 10) / 10);
 
+  /**
+   * Board and CPU sensors, if the user runs LibreHardwareMonitor. All null
+   * otherwise, and that is the ordinary case -- these readings are a bonus for
+   * someone who already runs it, never a requirement. See lhmSensors.cjs for
+   * why Windows itself cannot supply any of them.
+   */
+  const lhm = lhmSensors.getSnapshot();
+
   return {
     supported: true,
     timestamp: now,
@@ -1048,6 +1100,14 @@ async function pollHardwareSnapshotInternal() {
     gpuFanPct: gpu ? gpu.fanPct : null,
     vramUsedGB: gpu ? mibToGb(gpu.vramUsedMB) : numOrNull(raw.vramUsedGB),
     vramTotalGB: gpu ? mibToGb(gpu.vramTotalMB) : null,
+    boardSensorSource: lhm.available ? 'librehardwaremonitor' : null,
+    cpuTempC: lhm.cpuPackageTempC,
+    cpuPackageW: lhm.cpuPackageW,
+    gpuHotSpotTempC: lhm.gpuHotSpotTempC,
+    vrmTempC: lhm.vrmTempC,
+    pchTempC: lhm.pchTempC,
+    systemDriveTempC: lhm.systemDriveTempC,
+    systemDriveName: lhm.systemDriveName,
     diskReadMBs,
     diskWriteMBs,
     diskUsedGB: Number(raw.diskUsedGB) || 0,
@@ -1303,6 +1363,7 @@ module.exports = {
   pollNetworkSnapshot,
   stopEtwHelper: etwHelper.stop,
   stopGpuSensors: nvidiaSensors.stop,
+  stopBoardSensors: lhmSensors.stop,
   pollHardwareSnapshot,
   scanLanNeighbors,
   blockAppInFirewall,

@@ -222,6 +222,20 @@ export interface WindowsHardwareSnapshot {
    * publishes no total rather than a wrong one.
    */
   vramTotalGB?: number | null;
+  /**
+   * Board and CPU sensors, read from LibreHardwareMonitor over loopback when
+   * the user happens to run it. Windows exposes none of these without a kernel
+   * driver, which this app does not ship, so they are null on most machines and
+   * the page simply omits them. `boardSensorSource` is the flag the UI reads.
+   */
+  boardSensorSource?: 'librehardwaremonitor' | null;
+  cpuTempC?: number | null;
+  cpuPackageW?: number | null;
+  gpuHotSpotTempC?: number | null;
+  vrmTempC?: number | null;
+  pchTempC?: number | null;
+  systemDriveTempC?: number | null;
+  systemDriveName?: string | null;
   /** Null on the first poll, which has no previous sample to delta against. */
   diskReadMBs?: number | null;
   diskWriteMBs?: number | null;

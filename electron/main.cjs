@@ -1531,6 +1531,12 @@ if (!gotLock) {
     } catch {
       // ignore
     }
+    // Only a timer to clear, but leaving it armed keeps the process alive.
+    try {
+      bridge.stopBoardSensors();
+    } catch {
+      // ignore
+    }
     if (historyStore) {
       try {
         historyStore.flush({ finalizeOpenBucket: true });

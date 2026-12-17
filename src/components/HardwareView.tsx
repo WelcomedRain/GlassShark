@@ -7,6 +7,7 @@ import {
   MonitorCog,
   Network,
   ShieldAlert,
+  Thermometer,
 } from 'lucide-react';
 import { HardwareSnapshot } from '../engine/useHardwareMonitor';
 import { usePersistentState } from '../hooks/usePersistentState';
@@ -155,6 +156,12 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
    * nothing honest to put in it, and an empty tab invites a bug report.
    */
   const hasGpuSensors = hardware.gpuSensorSource !== null;
+
+  /**
+   * Whether anything is supplying board and CPU temperatures. Null on any
+   * machine not running LibreHardwareMonitor, which is most of them.
+   */
+  const hasBoardSensors = hardware.boardSensorSource !== null;
 
   /**
    * The GPU tab can disappear under a saved preference that selected it, on a
@@ -724,12 +731,19 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
               <Cpu className="h-3.5 w-3.5 text-sky-500" />
               Processor (CPU)
             </span>
-            {/* A temperature used to sit here. Windows does not supply one:
-                MSAcpi_ThermalZoneTemperature reads UNAVAILABLE on consumer
-                hardware, so the 54 degC shown was a literal, identical on every
-                machine. Core count is real and worth the space. */}
+            {/* The temperature is back, but measured this time. It was removed
+                when it turned out to be a 54 degC literal identical on every
+                machine -- MSAcpi_ThermalZoneTemperature reads UNAVAILABLE on
+                consumer hardware. It returns only when LibreHardwareMonitor is
+                running to supply it, and the core count holds the space
+                otherwise. */}
             <span className="font-mono tabular-nums">
-              {hardware.cores.length > 0 ? `${hardware.cores.length} cores` : ''}
+              {[
+                hasBoardSensors && hardware.cpuTempC !== null ? `${Math.round(hardware.cpuTempC)}°C` : null,
+                hardware.cores.length > 0 ? `${hardware.cores.length} cores` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </span>
           </div>
           <div className="mt-2 flex items-baseline justify-between">
@@ -742,6 +756,7 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
           </div>
           <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
             User {hardware.cpuUserPct}% · Kernel {hardware.cpuSysPct}%
+            {hasBoardSensors && hardware.cpuPackageW !== null ? ` · ${Math.round(hardware.cpuPackageW)} W` : ''}
           </div>
         </button>
 
@@ -839,6 +854,12 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
             {hardware.gpuName || 'Collecting'}
             {hasGpuSensors && hardware.gpuClockMhz !== null
               ? ` · ${hardware.gpuClockMhz} MHz`
+              : ''}
+            {/* The hot spot is the hottest point on the die, several degrees
+                above the core temperature nvidia-smi reports, and it is the
+                one that throttles. Only LibreHardwareMonitor publishes it. */}
+            {hasBoardSensors && hardware.gpuHotSpotTempC !== null
+              ? ` · hot spot ${Math.round(hardware.gpuHotSpotTempC)}°C`
               : ''}
           </div>
           </>
@@ -1011,6 +1032,56 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Board sensors, and only when there is a source for them. Windows
+              exposes none of these without a kernel driver, which this app does
+              not ship, so the whole block is absent on most machines rather
+              than showing dashes. The caption covers the CPU and GPU readings
+              on the cards above too -- they come from the same place, and they
+              appear and disappear together. */}
+          {hasBoardSensors && (
+            <div>
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold">Board Sensors</h3>
+                <Thermometer className="h-3.5 w-3.5 text-rose-500" />
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                CPU, board, GPU hot spot and drive temperatures come from
+                LibreHardwareMonitor, running separately on this machine
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 text-xs">
+                {hardware.vrmTempC !== null && (
+                  <div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">VRM</div>
+                    <div className="mt-0.5 font-mono font-medium tabular-nums">
+                      {hardware.vrmTempC}&deg;C
+                    </div>
+                  </div>
+                )}
+                {hardware.pchTempC !== null && (
+                  <div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Chipset (PCH)</div>
+                    <div className="mt-0.5 font-mono font-medium tabular-nums">
+                      {hardware.pchTempC}&deg;C
+                    </div>
+                  </div>
+                )}
+                {hardware.systemDriveTempC !== null && (
+                  <div className="col-span-2">
+                    <div
+                      className="truncate text-[11px] text-slate-500 dark:text-slate-400"
+                      title={hardware.systemDriveName || undefined}
+                    >
+                      System drive{hardware.systemDriveName ? ` · ${hardware.systemDriveName}` : ''}
+                    </div>
+                    <div className="mt-0.5 font-mono font-medium tabular-nums">
+                      {hardware.systemDriveTempC}&deg;C
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </section>
       </div>
 

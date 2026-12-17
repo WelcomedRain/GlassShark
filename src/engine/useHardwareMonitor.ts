@@ -65,6 +65,21 @@ export interface HardwareSnapshot {
   gpuFanPct: number | null;
   vramUsedGB: number | null;
   vramTotalGB: number | null;
+  /**
+   * Board and CPU sensors. Windows publishes none of these without a kernel
+   * driver, so they come from LibreHardwareMonitor if the user runs it and are
+   * null otherwise -- which is the ordinary case. `boardSensorSource` is the
+   * flag the page reads before showing any of them; GlassShark never requires
+   * a second app to be running.
+   */
+  boardSensorSource: 'librehardwaremonitor' | null;
+  cpuTempC: number | null;
+  cpuPackageW: number | null;
+  gpuHotSpotTempC: number | null;
+  vrmTempC: number | null;
+  pchTempC: number | null;
+  systemDriveTempC: number | null;
+  systemDriveName: string | null;
   diskReadMBs: number | null;
   diskWriteMBs: number | null;
   packetsInPerSec: number | null;
@@ -169,6 +184,14 @@ export function useHardwareMonitor(
         gpuFanPct: null,
         vramUsedGB: null,
         vramTotalGB: null,
+        boardSensorSource: null,
+        cpuTempC: null,
+        cpuPackageW: null,
+        gpuHotSpotTempC: null,
+        vrmTempC: null,
+        pchTempC: null,
+        systemDriveTempC: null,
+        systemDriveName: null,
         ramCachedGB: null,
         ramSwapGB: null,
         diskReadMBs: null,
@@ -206,6 +229,14 @@ export function useHardwareMonitor(
       gpuFanPct: 38,
       vramUsedGB: 3.1,
       vramTotalGB: 12,
+      boardSensorSource: 'librehardwaremonitor',
+      cpuTempC: 46,
+      cpuPackageW: 62,
+      gpuHotSpotTempC: 58,
+      vrmTempC: 41,
+      pchTempC: 55,
+      systemDriveTempC: 38,
+      systemDriveName: 'Samsung SSD 990 PRO 2TB',
       diskReadMBs: last!.diskReadMBs,
       diskWriteMBs: last!.diskWriteMBs,
       diskUsedGB: 642,
@@ -314,6 +345,14 @@ export function useHardwareMonitor(
             gpuFanPct: num(hw.gpuFanPct),
             vramUsedGB: num(hw.vramUsedGB),
             vramTotalGB: num(hw.vramTotalGB),
+            boardSensorSource: hw.boardSensorSource ?? null,
+            cpuTempC: num(hw.cpuTempC),
+            cpuPackageW: num(hw.cpuPackageW),
+            gpuHotSpotTempC: num(hw.gpuHotSpotTempC),
+            vrmTempC: num(hw.vrmTempC),
+            pchTempC: num(hw.pchTempC),
+            systemDriveTempC: num(hw.systemDriveTempC),
+            systemDriveName: hw.systemDriveName ?? null,
             diskReadMBs,
             diskWriteMBs,
             diskUsedGB: hw.diskUsedGB || prev.diskUsedGB,
@@ -496,6 +535,11 @@ export function useHardwareMonitor(
           gpuPowerW: Math.round(38 + (gpuPct / 100) * 180),
           gpuClockMhz: Math.round(1200 + (gpuPct / 100) * 1500),
           gpuFanPct: Math.round(30 + (gpuPct / 100) * 45),
+          // Board sensors track their loads for the same reason.
+          cpuTempC: Math.round(38 + (cpuPct / 100) * 34),
+          cpuPackageW: Math.round(22 + (cpuPct / 100) * 130),
+          gpuHotSpotTempC: Math.round(52 + (gpuPct / 100) * 28),
+          vrmTempC: Math.round(36 + (cpuPct / 100) * 18),
           vramUsedGB: Number((3.0 + (gpuPct / 100) * 1.6).toFixed(1)),
           diskReadMBs,
           diskWriteMBs,
