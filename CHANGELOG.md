@@ -7,6 +7,32 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.39] - 2026-12-17
+
+### Per-app traffic is now measured, not estimated
+
+- **Measured per-process byte accounting.** GlassShark no longer divides machine totals among applications by their open socket count. A bundled helper (`glassshark-etw.exe`, built from `helper/GlassSharkEtw` in this repository) subscribes to Windows' own `Microsoft-Windows-Kernel-Network` provider and reports the bytes each process actually sent and received. **This requires running GlassShark as Administrator**; as a standard user the app says so plainly and falls back to the previous estimate rather than showing figures it cannot stand behind. No kernel driver is installed either way, and the helper writes no capture file.
+- Added a **byte accounting breakdown** showing how the machine total divides into measured per-app bytes and the residual that could not be attributed, so the gap is visible instead of hidden.
+- **Fixed loopback being counted twice.** The Windows provider reports local `127.0.0.1` traffic to both ends of the conversation, which inflated any app talking to a service on the same machine. Loopback is now excluded from wire-byte totals, which is also what the adapter counters do.
+- Bytes belonging to a process that had already exited are collected under **Process Exited (unattributed)** rather than being silently dropped or charged to a surviving app.
+- 24-hour history now stores measured per-app bytes. Rows written by earlier versions are still read correctly and remain marked as estimates.
+- On the **Usage** page, the Inbound and Outbound columns now reflect what was measured, every percentage is a share of what the page is actually showing, and the measurement notice is reachable and accurate.
+
+### Hardware page: only what can actually be measured
+
+- **Removed eight readings that were not real.** Several figures on the Hardware page were constants or derived from values Windows does not expose. They are gone rather than plausible-looking.
+- **GPU load, temperature, power draw, clocks and VRAM** are read from `nvidia-smi` wherever an NVIDIA driver is present, including the correct VRAM total. On other hardware the GPU tab and gauge are hidden rather than shown empty.
+- **CPU, chipset, VRM and system-drive temperatures, and CPU package power** appear when [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) is running with its web server enabled, read over loopback and attributed on the page. Without it those rows are absent: Windows exposes no CPU temperature an unprivileged program can read.
+- The Hardware chart now states the period it covers instead of asserting a fixed 60 seconds.
+
+### Graph and app rows
+
+- Clicking anywhere on an application or endpoint row opens that app, instead of only a small target within it.
+- Opening the app inspector no longer narrows the view behind it.
+- Ribbon colour and slot now follow the application itself rather than its current rank, so an app keeps its colour as positions change.
+- The Graph page defaults to **In / Out** on first run, where totals are directly measured.
+- Replaced four competing click affordances on each app row with one, and stopped the ghost legend line from claiming a figure it was not showing.
+
 ## [1.0.38] - 2026-12-06
 
 - Fixed **Compact** view floating inside a full-size white window: Electron now shrinks the native window to a dedicated, remembered compact bar size (`880×108`, `minHeight: 96`) and renders the traffic bar edge-to-edge with a slim draggable title strip clear of the Windows window controls.

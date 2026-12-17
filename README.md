@@ -36,6 +36,7 @@ And GlassShark isn't only for threat response. Blocking something safe is just a
 
 ### Live Traffic Graph & Per-App Bandwidth
 * Smooth, continuous real-time inbound/outbound throughput ribbons (`5m`, `15m`, `1h`, `24h`) backed by tiered 24-hour real history retention and per-application stacked breakdown.
+* **Per-app bytes are measured, not estimated.** Run as Administrator and a bundled helper subscribes to Windows' own `Microsoft-Windows-Kernel-Network` provider, reporting the bytes each process actually sent and received. As a standard user GlassShark says so on screen and falls back to apportioning machine totals by open socket share. No kernel driver is installed either way.
 * One-click **`Mbps` | `MB/s`** unit toggle (defaulting to `Mbps` to match Windows Task Manager and ISP speeds) with responsive power-curve Y-axis scaling and a draggable **Inbound Throughput** row height in Focus and Dashboard modes.
 * Inline security alert markers plotted directly on the traffic timeline so you can correlate traffic spikes with suspicious events.
 * Filter active processes, inspect remote hosts/ports/cities, and block or trust any executable in one click.
@@ -76,7 +77,9 @@ And GlassShark isn't only for threat response. Blocking something safe is just a
 
 ### Hardware Resources & Radial Gauge HUD
 ![GlassShark Hardware Resources Monitor](docs/screenshots/hardware.png)
-* Live CPU utilization and per-core breakdown, memory pressure, discrete GPU/VRAM, multi-drive local storage capacity (`C:\`, `D:\`, etc.), and network adapter telemetry—plus per-process resource and network correlation.
+* Live CPU utilization and per-core breakdown, memory pressure, multi-drive local storage capacity (`C:\`, `D:\`, etc.), and network adapter telemetry—plus per-process resource and network correlation.
+* **GPU load, temperature, power draw, clocks and VRAM** are read from `nvidia-smi` wherever an NVIDIA driver is installed. On other hardware the GPU tab and gauge are hidden rather than shown empty.
+* **CPU, chipset, VRM and drive temperatures** appear when [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) is running with its web server enabled—GlassShark reads it over loopback and attributes it on the page. Without it those rows are simply absent: Windows exposes no CPU temperature an unprivileged program can read, and GlassShark shows nothing it cannot measure.
 * Includes a dedicated **Hardware Focus HUD** featuring open 270° radial load arcs for CPU, GPU/VRAM, and RAM alongside a live dual-series Network sparkline and compact Top Processes table:
 
 <p align="center">
@@ -105,6 +108,9 @@ And GlassShark isn't only for threat response. Blocking something safe is just a
    * **`GlassShark-*-win-x64.zip`** (portable bundle—extract and run `GlassShark.exe`).
 3. Verify checksums against `SHA256SUMS.txt` if desired.
 
+> [!TIP]
+> **Run as Administrator for measured per-app traffic.** GlassShark runs fine as a standard user, but measuring the exact bytes each application sends and receives requires an Event Tracing for Windows session, which Windows grants only to Administrators. Unelevated, GlassShark estimates per-app traffic from open socket share and labels it as an estimate on screen. Blocking applications in Windows Defender Firewall also requires Administrator.
+
 > [!NOTE]
 > **Windows SmartScreen Warning on Install (Expected for Open-Source Apps)**
 > Because GlassShark is a free, community open-source app and is not signed with a paid Microsoft EV code-signing certificate, Windows will display a **"Windows protected your PC"** (SmartScreen) warning when you run the installer for the first time:
@@ -125,6 +131,7 @@ And GlassShark isn't only for threat response. Blocking something safe is just a
 ### Prerequisites
 * **Node.js 22+**
 * **Windows 11** (for Electron desktop & Windows Firewall integration; the UI also runs in browser demo mode on any OS)
+* **.NET 9 SDK** — only needed to build the ETW helper that measures per-app bytes
 
 ### Run Locally
 ```bash
@@ -140,15 +147,19 @@ npm run electron:start
 ```
 
 ### Build Windows Installer
+The installer packages the ETW helper as a resource, so build it first—`electron-builder` fails on the missing file otherwise:
 ```bash
+dotnet publish helper/GlassSharkEtw/GlassSharkEtw.csproj -c Release
 npm run dist:win
 ```
+To check a helper you have built, run `helper/spike/Test-EtwHelper.ps1` from an elevated PowerShell. It reports attributed bytes against the adapter's own counters, and `-GenerateLoopback` pushes a known number of local bytes through as a positive control.
 
 ---
 
 ## Privacy & Security
 
 * **Local-first telemetry & transparent optional lookups:** GlassShark runs locally on your machine with no analytics backend and no external font/CDN fetches on launch. Remote public IP geolocation for the World Map is cached locally on disk for 7 days and can be turned off in one click (`GeoIP: Off`).
+* **Driverless measurement, no kernel module:** per-app byte accounting uses Event Tracing for Windows through a small bundled helper (`resources\glassshark-etw.exe`, built from `helper/GlassSharkEtw` in this repository). GlassShark installs no kernel driver and injects nothing into other processes. The helper reports only aggregate byte counts back to GlassShark, writes no capture file, and exits when GlassShark does.
 * **Fail-closed encrypted local storage:** Optional eero sync tokens and AI API keys are encrypted at rest with Windows DPAPI (`Electron safeStorage`) and are never written in plaintext—GlassShark refuses to store credentials if OS encryption is unavailable.
 * **Fail-closed SHA-256 update verification:** Built-in GitHub updates strictly verify every downloaded release against `SHA256SUMS.txt` and discard unverified downloads.
 * See [SECURITY.md](SECURITY.md) for vulnerability reporting and security architecture details.
