@@ -194,7 +194,8 @@ export default function App() {
     monitor.apps,
     monitor.currentInBps,
     monitor.currentOutBps,
-    monitor.isSnoozed
+    monitor.isSnoozed,
+    monitor.packetCounters
   );
   const tokens = getThemeTokens(designTheme);
 
@@ -728,6 +729,7 @@ export default function App() {
       return (
         <GraphView
           apps={monitor.apps}
+          byteAccounting={monitor.byteAccounting}
           alerts={monitor.alerts}
           history={monitor.displayHistory}
           firewallMode={monitor.firewallMode}
@@ -823,6 +825,7 @@ export default function App() {
       return (
         <UsageView
           apps={monitor.apps}
+          byteAccounting={monitor.byteAccounting}
           isFocusMode
           onInspectApp={(id) => setInspectedAppId(id)}
         />
@@ -953,7 +956,6 @@ export default function App() {
           onToggleHostBlock={monitor.toggleHostBlock}
           onFocusOnGraph={(id) => {
             setFocusedAppId(id);
-            setInspectedAppId(null);
           }}
           onAddIpRule={(ip, appName) =>
             handleAddIpRuleFromAction(ip, `Blocked remote IP for ${appName}`)
@@ -1840,6 +1842,7 @@ export default function App() {
       {activeTab === 'graph' && (
         <GraphView
           apps={monitor.apps}
+          byteAccounting={monitor.byteAccounting}
           alerts={monitor.alerts}
           history={monitor.displayHistory}
           firewallMode={monitor.firewallMode}
@@ -1916,6 +1919,7 @@ export default function App() {
       {activeTab === 'usage' && (
         <UsageView
           apps={monitor.apps}
+          byteAccounting={monitor.byteAccounting}
           onInspectApp={(id) => setInspectedAppId(id)}
         />
       )}
@@ -2348,7 +2352,6 @@ export default function App() {
         onToggleHostBlock={monitor.toggleHostBlock}
         onFocusOnGraph={(id) => {
           setFocusedAppId(id);
-          if (id) setActiveTab('graph');
         }}
         onAddIpRule={(ip, appName) =>
           handleAddIpRuleFromAction(ip, `Blocked remote IP for ${appName}`)

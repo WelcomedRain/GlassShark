@@ -18,11 +18,14 @@ import { usePersistentState } from '../hooks/usePersistentState';
 import type { HistoryQueryResult, HistoryStatsResult } from '../types/desktop';
 import { NetworkApp, RemoteHost } from '../types/network';
 import { downloadCsv, formatBytes } from '../utils/format';
+import type { ByteAccounting } from '../engine/windowsLiveAdapter';
 
 interface UsageViewProps {
   apps: NetworkApp[];
   isFocusMode?: boolean;
   onInspectApp: (appId: string) => void;
+  /** Null in the browser build, which has no bridge. */
+  byteAccounting?: ByteAccounting | null;
 }
 
 type UsageDimension = 'apps' | 'connections' | 'protocols' | 'hosts' | 'categories' | 'countries';
@@ -360,6 +363,7 @@ export const UsageView: React.FC<UsageViewProps> = ({
   apps,
   isFocusMode = false,
   onInspectApp,
+  byteAccounting = null,
 }) => {
   const [rawDimension, setDimension] = usePersistentState<UsageDimension>(
     'prismwire_usage_dimension',
@@ -670,9 +674,13 @@ export const UsageView: React.FC<UsageViewProps> = ({
       apps.forEach((app) => {
         app.hosts.forEach((h) => {
           const prev = map.get(h.ip);
-          const total = Math.round(h.totalBytes);
-          const inB = Math.round(total * 0.72);
-          const outB = total - inB;
+          // Real per-direction bytes. This used to split totalBytes 72/28 with
+          // a hardcoded constant, which made both the Inbound and Outbound
+          // columns on this tab invented numbers. Total is derived from the
+          // parts so a row can never disagree with its own columns.
+          const inB = Math.round(h.inBytes);
+          const outB = Math.round(h.outBytes);
+          const total = inB + outB;
           const hEnc = classifyHostEncryption(h);
           if (prev) {
             prev.inBytes += inB;
@@ -797,9 +805,10 @@ export const UsageView: React.FC<UsageViewProps> = ({
     let cIdx = 0;
     apps.forEach((app) => {
       app.hosts.forEach((h) => {
-        const total = Math.round(h.totalBytes);
-        const inB = Math.round(total * 0.72);
-        const outB = total - inB;
+        // Real per-direction bytes; see the Hosts dimension above.
+        const inB = Math.round(h.inBytes);
+        const outB = Math.round(h.outBytes);
+        const total = inB + outB;
         const hEnc = classifyHostEncryption(h);
         const key = h.countryCode || h.country;
         const existing = countryMap.get(key);
@@ -859,12 +868,37 @@ export const UsageView: React.FC<UsageViewProps> = ({
   }, [apps, dimension, desktopHistoryApi, historyData]);
 
   const useMeasuredTotals = Boolean(desktopHistoryApi && historyData);
-  const grandIn = useMeasuredTotals
-    ? historyData!.totals.in
-    : rows.reduce((s, r) => s + r.inBytes, 0);
-  const grandOut = useMeasuredTotals
-    ? historyData!.totals.out
-    : rows.reduce((s, r) => s + r.outBytes, 0);
+  const appsFromHistory = Boolean(
+    dimension === 'apps' && desktopHistoryApi && historyData && historyData.apps.length > 0
+  );
+
+  /**
+   * Whether the per-app numbers ON THIS PAGE are measured.
+   *
+   * Two different sources answer this. The Apps dimension reads persisted
+   * history, which since the ETW wiring records measured per-process bytes
+   * but still falls back to socket-share apportionment whenever the helper is
+   * not delivering -- so a range can hold both, and only an entirely measured
+   * one may be called measured. Every other dimension is built from the live
+   * snapshot, where the live accounting source is the answer.
+   */
+  const perAppIsMeasured = appsFromHistory
+    ? historyData!.apportionedBytes === 0
+    : byteAccounting?.source === 'measured';
+
+  /**
+   * Totals are the sum of the rows actually shown, never the adapter's.
+   *
+   * Gene's decision, 2026-12-12: this page is proportional attribution, so
+   * every share has to add to 100%. The adapter total counts packet headers
+   * and bare acknowledgements, which belong to no app and appear in no row;
+   * using it as the denominator left the slices quietly summing to less than
+   * the whole. It also never matched the five dimensions built from the live
+   * snapshot rather than from history, which is why a period change could
+   * move the headline while the chart stayed still.
+   */
+  const grandIn = rows.reduce((s, r) => s + r.inBytes, 0);
+  const grandOut = rows.reduce((s, r) => s + r.outBytes, 0);
   const grandTotal = Math.max(1, grandIn + grandOut);
   const totalSockets = rows.reduce((s, r) => s + r.connectionsCount, 0);
 
@@ -1019,7 +1053,13 @@ export const UsageView: React.FC<UsageViewProps> = ({
           r.outBytes,
           r.totalBytes,
           ((r.totalBytes / grandTotal) * 100).toFixed(2),
-          historyData?.estimated ? 'estimated (apportioned)' : 'session',
+          !desktopHistoryApi || !historyData
+            ? 'session'
+            : historyData.apportionedBytes === 0
+              ? 'measured'
+              : historyData.measuredShare > 0
+                ? `mixed (${Math.round(historyData.measuredShare * 100)}% measured)`
+                : 'estimated (apportioned)',
           obsNote,
         ]),
       ]
@@ -1775,24 +1815,49 @@ export const UsageView: React.FC<UsageViewProps> = ({
           )}
         </div>
 
-        {/* Honesty disclaimer bound to estimated flag */}
-        {!isFocusMode && (historyData?.estimated || !desktopHistoryApi) && (
+        {/* Which tabs the period selector actually reaches. A statement about
+            where the rows come from, not about how they were counted, so it
+            stands on its own rather than riding on the measurement notice. */}
+        {!isFocusMode && desktopHistoryApi && dimension !== 'apps' && period !== 'today' && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-200/80 bg-slate-50/70 px-4 py-2 text-[11px] text-slate-600 dark:border-slate-800/80 dark:bg-slate-900/40 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1.5">
+              <Info className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+              Only the Applications tab keeps multi-day history. This tab shows the
+              current session, whichever period is selected.
+            </span>
+          </div>
+        )}
+
+        {/* How the figures on this page were arrived at.
+            Previously gated on `historyData.estimated`, which made the measured
+            branch below unreachable on the tab it describes: `estimated` is
+            `apportionedBytes > 0` (historyStore.cjs) and `perAppIsMeasured` on
+            the Applications tab is `apportionedBytes === 0`, so the two can
+            never both hold. The branch now governs on its own, and the basis is
+            stated whether or not it is the disappointing one. */}
+        {!isFocusMode && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/70 px-4 py-2 text-[11px] text-slate-600 dark:border-slate-800/80 dark:bg-slate-900/40 dark:text-slate-400">
             <span className="inline-flex items-center gap-1.5">
               <Info className="h-3.5 w-3.5 shrink-0 text-sky-500" />
               {desktopHistoryApi ? (
                 <>
-                  Machine totals are <strong>measured</strong> from Windows NIC counters. Per-app
-                  and breakdown figures apportion measured traffic across open connections and are{' '}
-                  <strong>estimates</strong>.
-                  {dimension !== 'apps' && period !== 'today' && (
-                    <span className="ml-1 text-slate-500 dark:text-slate-400">
-                      (Multi-day history is persisted for Machine &amp; Applications; other tabs reflect the current session.)
-                    </span>
+                  {perAppIsMeasured ? (
+                    <>
+                      Figures are <strong>measured</strong> per-process bytes. The total is the
+                      sum of the rows on this page, so every share adds to 100% — it is
+                      deliberately less than the adapter counted, because packet headers and
+                      bare acknowledgements are real bytes that belong to no application.
+                    </>
+                  ) : (
+                    <>
+                      Figures are <strong>estimates</strong>: the adapter&apos;s measured total
+                      divided among processes by their share of open connections, not
+                      per-process byte counts. The total is the sum of the rows on this page.
+                    </>
                   )}
                 </>
               ) : (
-                <>Browser preview mode — showing current session sample data (no multi-day extrapolation).</>
+                <>Browser preview — sample data for the current session, not measurements from this machine.</>
               )}
             </span>
           </div>

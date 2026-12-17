@@ -1556,6 +1556,27 @@ if (!gotLock) {
     if (updateCheckStartupTimer) clearTimeout(updateCheckStartupTimer);
     if (updateCheckIntervalTimer) clearInterval(updateCheckIntervalTimer);
     speedTest.cancelSpeedTest();
+    // An ETW session outlives the process that created it, so a helper killed
+    // on quit leaves one running for the next launch to clean up. Closing its
+    // stdin is its graceful stop.
+    try {
+      bridge.stopEtwHelper();
+    } catch {
+      // ignore
+    }
+    // nvidia-smi runs for the life of the app, so it has to be killed here or
+    // it outlives the window that was reading it.
+    try {
+      bridge.stopGpuSensors();
+    } catch {
+      // ignore
+    }
+    // Only a timer to clear, but leaving it armed keeps the process alive.
+    try {
+      bridge.stopBoardSensors();
+    } catch {
+      // ignore
+    }
     if (historyStore) {
       try {
         historyStore.flush({ finalizeOpenBucket: true });

@@ -216,6 +216,60 @@ export interface LiveMergeResult {
   newApps: NetworkApp[];
   newDevices: NetworkDevice[];
   suspiciousNewApps: NetworkApp[];
+  accounting: ByteAccounting;
+}
+
+/**
+ * Where the adapter's bytes went, in the three-way split Gene chose on
+ * 2026-12-07: measured, derived, leftover. Deliberately NOT a single
+ * percentage — reconciliation is asymmetric, because a bare ACK raises no ETW
+ * event, so received traffic reconciles at roughly 97% while sent traffic is
+ * under 1%. One number would be honest and useless.
+ *
+ * App rows are expected to sum to LESS than the adapter total. That is the
+ * consequence of keeping protocol cost on its own line instead of spreading it
+ * across apps: an app's figure stays exactly what was measured for it.
+ */
+export interface ByteAccounting {
+  /** 'measured' when ETW supplied the per-app bytes, 'estimated' when apportioned. */
+  source: 'measured' | 'estimated';
+  /** Why measurement is unavailable. `not_elevated` is the common, expected one. */
+  reason?: string | null;
+
+  /** Adapter counters: the ground truth both other rows are subtracted from. */
+  totalInBps: number;
+  totalOutBps: number;
+
+  /** Row 1 — payload bytes with an owning process. Measured. */
+  measuredInBps: number;
+  measuredOutBps: number;
+
+  /**
+   * Row 2 — IP and transport headers, and pure ACKs. Real bytes with no owner
+   * in ETW's view. DERIVED: a measured packet count times an assumed header
+   * size, so it is arithmetic, not measurement.
+   */
+  protocolInBps: number;
+  protocolOutBps: number;
+
+  /**
+   * Row 3 — "Residual": what is left after the other two. NOT clamped, and not
+   * defined as any particular protocol. Likely causes are ICMP, ARP and IGMP,
+   * which the helper does not capture at all, and processes that exited
+   * mid-interval. A NEGATIVE value means the derived protocol cost overshot and
+   * PROTOCOL_HEADER_BYTES_PER_PACKET needs revisiting — surface it, do not hide
+   * it behind a Math.max.
+   */
+  residualInBps: number;
+  residualOutBps: number;
+
+  /**
+   * ETW's own dropped-event counter. Non-zero means the measured row is LOW and
+   * the UI must say so rather than present a shortfall as fact.
+   */
+  lost: number;
+  /** Flow cardinality exceeded the helper's retention cap; measured row is low. */
+  rowsTruncated: boolean;
 }
 
 export interface PersistedDeviceMeta {
@@ -327,6 +381,105 @@ function inferConnectionLink(params: {
   return { connectionType: 'Wi-Fi', confidence: 'estimated' };
 }
 
+/**
+ * Assumed per-packet protocol cost: IPv4 (20) + TCP (20), no options.
+ *
+ * Deliberately a LOWER bound. It excludes the 14-byte Ethernet header and 4-byte
+ * FCS if the adapter counter includes them, the extra 20 bytes an IPv6 header
+ * costs, and TCP options such as timestamps and SACK blocks, which can add up to
+ * 40 more. Understating protocol cost makes Residual an UPPER bound on what is
+ * genuinely unexplained — the conservative direction, since it never overstates
+ * how much of the traffic GlassShark can account for.
+ */
+const PROTOCOL_HEADER_BYTES_PER_PACKET = 40;
+
+interface EtwRate {
+  inBps: number;
+  outBps: number;
+}
+
+interface EtwIndex {
+  available: boolean;
+  reason: string | null;
+  lost: number;
+  rowsTruncated: boolean;
+  byPid: Map<number, EtwRate>;
+  byPidHost: Map<string, EtwRate>;
+  measuredInBps: number;
+  measuredOutBps: number;
+}
+
+const etwHostKey = (pid: number, ip: string, port: number) => `${pid}|${ip}|${port}`;
+
+/**
+ * Turn one measured bucket into per-process and per-flow rates.
+ *
+ * The helper reports BYTES PER BUCKET, not per second, so the bucket's own
+ * reported duration is what converts them — using a fixed 1000 ms would inflate
+ * the rate whenever a bucket ran long.
+ */
+function buildEtwIndex(etw: WindowsNetworkSnapshot['etw']): EtwIndex {
+  const idx: EtwIndex = {
+    available: false,
+    reason: etw?.reason ?? 'unavailable',
+    lost: etw?.lost ?? 0,
+    rowsTruncated: false,
+    byPid: new Map(),
+    byPidHost: new Map(),
+    measuredInBps: 0,
+    measuredOutBps: 0,
+  };
+  if (!etw || !etw.available || !Array.isArray(etw.rows)) return idx;
+
+  const durSec = Math.max(0.25, (etw.bucketDurationMs || etw.intervalMs || 1000) / 1000);
+  let inBytes = 0;
+  let outBytes = 0;
+
+  for (const r of etw.rows) {
+    const pid = Number(r.pid) || 0;
+    const rowIn = Math.max(0, Number(r.in) || 0);
+    const rowOut = Math.max(0, Number(r.out) || 0);
+    inBytes += rowIn;
+    outBytes += rowOut;
+
+    const byPid = idx.byPid.get(pid);
+    if (byPid) {
+      byPid.inBps += rowIn;
+      byPid.outBps += rowOut;
+    } else {
+      idx.byPid.set(pid, { inBps: rowIn, outBps: rowOut });
+    }
+
+    const hk = etwHostKey(pid, String(r.ra ?? ''), Number(r.rp) || 0);
+    const byHost = idx.byPidHost.get(hk);
+    if (byHost) {
+      byHost.inBps += rowIn;
+      byHost.outBps += rowOut;
+    } else {
+      idx.byPidHost.set(hk, { inBps: rowIn, outBps: rowOut });
+    }
+  }
+
+  // Accumulate bytes first, divide once, so rounding happens per key rather
+  // than per row.
+  for (const v of idx.byPid.values()) {
+    v.inBps = Math.round(v.inBps / durSec);
+    v.outBps = Math.round(v.outBps / durSec);
+  }
+  for (const v of idx.byPidHost.values()) {
+    v.inBps = Math.round(v.inBps / durSec);
+    v.outBps = Math.round(v.outBps / durSec);
+  }
+
+  idx.available = true;
+  idx.reason = null;
+  idx.lost = etw.lost || 0;
+  idx.rowsTruncated = Boolean(etw.rowsTruncated);
+  idx.measuredInBps = Math.round(inBytes / durSec);
+  idx.measuredOutBps = Math.round(outBytes / durSec);
+  return idx;
+}
+
 export function mergeWindowsNetworkSnapshot(
   snapshot: WindowsNetworkSnapshot,
   prevApps: NetworkApp[],
@@ -345,6 +498,8 @@ export function mergeWindowsNetworkSnapshot(
 
   const totalInBps = Math.max(0, snapshot.totalInBps || 0);
   const totalOutBps = Math.max(0, snapshot.totalOutBps || 0);
+
+  const etwIndex = buildEtwIndex(snapshot.etw);
 
   // Build IP -> domain lookup from live Windows DNS client cache
   const ipToDomain = new Map<string, string>();
@@ -379,6 +534,9 @@ export function mergeWindowsNetworkSnapshot(
     {
       proc: (typeof processes)[number];
       conns: typeof connections;
+      // One app key can cover several pids (browsers are the obvious case), and
+      // ETW attributes per pid, so the whole set is needed to total an app.
+      pids: Set<number>;
     }
   >();
 
@@ -403,8 +561,9 @@ export function mergeWindowsNetworkSnapshot(
     const existing = grouped.get(key);
     if (existing) {
       existing.conns.push(c);
+      existing.pids.add(c.pid);
     } else {
-      grouped.set(key, { proc, conns: [c] });
+      grouped.set(key, { proc, conns: [c], pids: new Set([c.pid]) });
     }
   }
 
@@ -416,7 +575,7 @@ export function mergeWindowsNetworkSnapshot(
   const frames: CapturedFrame[] = [];
   let frameNo = frameCounterStart;
 
-  for (const [key, { proc, conns }] of grouped.entries()) {
+  for (const [key, { proc, conns, pids }] of grouped.entries()) {
     seenKeys.add(key);
     const prev = prevAppMap.get(key);
     const binaryName = proc.path
@@ -444,10 +603,39 @@ export function mergeWindowsNetworkSnapshot(
           ? 'pending'
           : 'allowed';
 
-    // Distribute live Windows NIC throughput proportionally across active sockets
+    // Measured bytes per process when the ETW helper is running; otherwise the
+    // old estimate, which distributed NIC throughput by share of open sockets.
+    //
+    // Note there is NO per-app fallback. When ETW is available, an app with
+    // sockets open and no bytes this interval reads ZERO, because that is what
+    // happened. Falling back per app would invent traffic for idle apps, which
+    // is exactly the failure the apportionment had.
+    let measuredInBps = 0;
+    let measuredOutBps = 0;
+    if (etwIndex.available) {
+      for (const pid of pids) {
+        const m = etwIndex.byPid.get(pid);
+        if (m) {
+          measuredInBps += m.inBps;
+          measuredOutBps += m.outBps;
+        }
+      }
+    }
+
+    const bytesSource: 'measured' | 'estimated' = etwIndex.available ? 'measured' : 'estimated';
     const socketShare = conns.length / totalSockets;
-    const appInBps = firewallState === 'blocked' ? 0 : Math.round(totalInBps * socketShare);
-    const appOutBps = firewallState === 'blocked' ? 0 : Math.round(totalOutBps * socketShare);
+    const appInBps =
+      firewallState === 'blocked'
+        ? 0
+        : etwIndex.available
+          ? measuredInBps
+          : Math.round(totalInBps * socketShare);
+    const appOutBps =
+      firewallState === 'blocked'
+        ? 0
+        : etwIndex.available
+          ? measuredOutBps
+          : Math.round(totalOutBps * socketShare);
 
     // Group remote hosts by IP:Port
     const hostMap = new Map<string, RemoteHost>();
@@ -462,9 +650,24 @@ export function mergeWindowsNetworkSnapshot(
       const prevHost = prev?.hosts.find((h) => h.ip === c.remoteAddress && h.port === c.remotePort);
 
       if (!hostMap.has(hostKey)) {
-        const share = 1 / Math.max(1, conns.length);
-        const hIn = Math.round(appInBps * share);
-        const hOut = Math.round(appOutBps * share);
+        // Per-flow measured bytes, keyed on the same remote endpoint the
+        // connection table reports. A flow ETW did not see this interval reads
+        // zero rather than an even slice of the app's total.
+        //
+        // The app total can legitimately EXCEED the sum of its hosts: ETW sees
+        // short-lived and connectionless flows that the connection table never
+        // lists. The app figure comes from byPid, so it stays complete.
+        let hIn: number;
+        let hOut: number;
+        if (etwIndex.available) {
+          const flow = etwIndex.byPidHost.get(etwHostKey(c.pid, c.remoteAddress, c.remotePort));
+          hIn = firewallState === 'blocked' ? 0 : flow?.inBps ?? 0;
+          hOut = firewallState === 'blocked' ? 0 : flow?.outBps ?? 0;
+        } else {
+          const share = 1 / Math.max(1, conns.length);
+          hIn = Math.round(appInBps * share);
+          hOut = Math.round(appOutBps * share);
+        }
         const isPriv = isPrivateIp(c.remoteAddress);
         const geo = !isPriv ? c.geo : undefined;
         const resolvedCountry = isPriv
@@ -485,6 +688,14 @@ export function mergeWindowsNetworkSnapshot(
         const hostDtSec = prevHost?.lastActive
           ? Math.min(10, Math.max(0.25, (now - prevHost.lastActive) / 1000))
           : 1.2;
+
+        const hostInBytes =
+          (prevHost?.inBytes || 0) +
+          (prevHost?.blocked ? 0 : Math.round(hIn * hostDtSec));
+        const hostOutBytes =
+          (prevHost?.outBytes || 0) +
+          (prevHost?.blocked ? 0 : Math.round(hOut * hostDtSec));
+
         hostMap.set(hostKey, {
           id: prevHost?.id || `wh-${hashString(`${key}-${hostKey}`).toString(36)}`,
           ip: c.remoteAddress,
@@ -500,12 +711,17 @@ export function mergeWindowsNetworkSnapshot(
           protocol,
           inBps: prevHost?.blocked ? 0 : hIn,
           outBps: prevHost?.blocked ? 0 : hOut,
-          totalBytes:
-            (prevHost?.totalBytes || 0) +
-            (prevHost?.blocked ? 0 : Math.round((hIn + hOut) * hostDtSec)),
+          // Each direction accumulated on its own, then totalBytes derived
+          // from the two. Rounding the sum separately from the parts would
+          // let totalBytes drift a byte away from inBytes + outBytes, and
+          // the Usage page now states shares of exactly these numbers.
+          inBytes: hostInBytes,
+          outBytes: hostOutBytes,
+          totalBytes: hostInBytes + hostOutBytes,
           suspicious: isSuspiciousPort,
           blocked: prevHost?.blocked || false,
           lastActive: now,
+          bytesSource,
         });
       }
     }
@@ -578,6 +794,7 @@ export function mergeWindowsNetworkSnapshot(
       firstSeen: prev?.firstSeen || now,
       lastSeen: now,
       color: prev?.color || colorForKey(key),
+      bytesSource,
     };
 
     nextApps.push(mergedApp);
@@ -752,6 +969,65 @@ export function mergeWindowsNetworkSnapshot(
     newApps,
     newDevices,
     suspiciousNewApps,
+    accounting: buildAccounting(snapshot, etwIndex, totalInBps, totalOutBps),
+  };
+}
+
+/**
+ * The three-row split. See ByteAccounting for why this is not one percentage.
+ *
+ * Protocol cost comes from the ADAPTER's packet counters, not from ETW event
+ * counts. Receive Segment Coalescing means one ETW event can cover several wire
+ * packets — measured 2026-12-07, received events averaged 8,349 bytes against a
+ * 1500-byte MTU — so deriving header bytes from event counts understates them by
+ * roughly 5.6x.
+ */
+function buildAccounting(
+  snapshot: WindowsNetworkSnapshot,
+  etwIndex: EtwIndex,
+  totalInBps: number,
+  totalOutBps: number
+): ByteAccounting {
+  const packetsIn = Math.max(0, snapshot.packetsInPerSec || 0);
+  const packetsOut = Math.max(0, snapshot.packetsOutPerSec || 0);
+  const protocolInBps = packetsIn * PROTOCOL_HEADER_BYTES_PER_PACKET;
+  const protocolOutBps = packetsOut * PROTOCOL_HEADER_BYTES_PER_PACKET;
+
+  if (!etwIndex.available) {
+    // Without measurement there is nothing to reconcile: the app rows ARE the
+    // adapter total, redistributed. Reporting a protocol or residual row here
+    // would imply an accounting that did not happen.
+    return {
+      source: 'estimated',
+      reason: etwIndex.reason,
+      totalInBps,
+      totalOutBps,
+      measuredInBps: 0,
+      measuredOutBps: 0,
+      protocolInBps: 0,
+      protocolOutBps: 0,
+      residualInBps: 0,
+      residualOutBps: 0,
+      lost: etwIndex.lost,
+      rowsTruncated: etwIndex.rowsTruncated,
+    };
+  }
+
+  return {
+    source: 'measured',
+    reason: null,
+    totalInBps,
+    totalOutBps,
+    measuredInBps: etwIndex.measuredInBps,
+    measuredOutBps: etwIndex.measuredOutBps,
+    protocolInBps,
+    protocolOutBps,
+    // Unclamped on purpose. Negative means the assumed header size overshot,
+    // which is information, not something to hide behind Math.max.
+    residualInBps: totalInBps - etwIndex.measuredInBps - protocolInBps,
+    residualOutBps: totalOutBps - etwIndex.measuredOutBps - protocolOutBps,
+    lost: etwIndex.lost,
+    rowsTruncated: etwIndex.rowsTruncated,
   };
 }
 

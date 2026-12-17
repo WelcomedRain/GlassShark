@@ -96,23 +96,149 @@ export interface WindowsNetworkSnapshot {
   totalOutBps?: number;
   packetsInPerSec?: number;
   packetsOutPerSec?: number;
+  /** Cumulative discarded packets across adapters since they came up, not a rate. */
+  packetDrops?: number;
   connections?: WindowsBridgeConnection[];
   processes?: WindowsBridgeProcess[];
   dnsCache?: WindowsBridgeDnsEntry[];
   neighbors?: WindowsBridgeNeighbor[];
   firewallRules?: WindowsBridgeFirewallRule[];
+  etw?: WindowsEtwSnapshot;
+}
+
+/**
+ * One measured interval from the ETW helper, per process and per flow. Bytes
+ * here are payload only: the provider raises no event for a bare ACK and does
+ * not count protocol headers, so received totals reconcile closely against the
+ * adapter counters while sent totals are far below them.
+ */
+export interface WindowsEtwRow {
+  /** Owning process id, as reported by the kernel at the time of the event. */
+  pid: number;
+  /** IP protocol number: 6 TCP, 17 UDP. */
+  p: number;
+  /**
+   * Local address. `0.0.0.0` or `::` means the provider did not carry one — a
+   * received multicast datagram names the group, not the receiver.
+   */
+  la: string;
+  lp: number;
+  ra: string;
+  rp: number;
+  /** Payload bytes received and sent during the interval. */
+  in: number;
+  out: number;
+  /** Event counts, which is what protocol overhead must be derived from. */
+  ie: number;
+  oe: number;
+  /** Retransmitted bytes, present only when non-zero. Never folded into `out`. */
+  rx?: number;
+  rxe?: number;
+}
+
+export interface WindowsEtwSnapshot {
+  /** A recent bucket arrived. False is normal, not an error — see `reason`. */
+  available: boolean;
+  phase?: 'idle' | 'starting' | 'running' | 'retrying' | 'permanent-failure' | 'stopped' | 'error';
+  /**
+   * Why there is no measurement. `not_elevated` is the common one and means the
+   * app must keep showing the estimate path, never zeros.
+   */
+  reason?:
+    | 'not_elevated'
+    | 'unsupported_os'
+    | 'provider_unavailable'
+    | 'session_start_failed'
+    | 'helper_missing'
+    | 'spawn_failed'
+    | 'exited'
+    | 'stale'
+    | 'bridge_error'
+    | 'unknown'
+    | null;
+  detail?: string | null;
+  intervalMs?: number;
+  bucketTs?: number | null;
+  bucketAgeMs?: number | null;
+  bucketDurationMs?: number | null;
+  rows: WindowsEtwRow[];
+  /** Rows beyond the retention cap were dropped; totals are low. */
+  rowsTruncated: boolean;
+  /**
+   * ETW's own dropped-event counter. Non-zero means the byte totals are LOW and
+   * the UI must say so rather than present a shortfall as measured fact.
+   */
+  lost: number;
+  events?: number;
+  helperRssMb?: number;
+  bucketsSeen?: number;
+  restarts?: number;
+  unparseableLines?: number;
+  exePath?: string | null;
 }
 
 export interface WindowsHardwareSnapshot {
   supported: boolean;
   timestamp?: number;
   cpuPct?: number;
+  /** Measured user/kernel split, not a fixed ratio of cpuPct. */
+  cpuUserPct?: number;
+  cpuSysPct?: number;
+  /** Base frequency times the performance ratio, so boost is included. */
   cpuClockGhz?: number;
   cpuCores?: number;
+  /** Per-core busy percentage, in core-index order. */
+  cores?: number[];
   ramUsedGB?: number;
   ramTotalGB?: number;
+  /**
+   * The following are null when Windows does not expose them without a vendor
+   * SDK, rather than being filled with a plausible-looking number. CPU
+   * temperature has no null-free source at all: ACPI thermal zones read
+   * UNAVAILABLE on consumer hardware, so it is not published.
+   */
+  ramCachedGB?: number | null;
+  ramSwapGB?: number | null;
   gpuName?: string;
-  vramTotalGB?: number;
+  /**
+   * Every GPU figure below comes from nvidia-smi, which ships with the NVIDIA
+   * display driver, or is null. `gpuSensorSource` is the one field the UI needs
+   * to decide whether to offer a GPU view at all; `gpuSensorReason` says why it
+   * cannot, for a machine with no NVIDIA card.
+   */
+  gpuSensorSource?: 'nvidia-smi' | null;
+  gpuSensorReason?: string | null;
+  gpuCount?: number;
+  gpuPct?: number | null;
+  gpuTempC?: number | null;
+  gpuPowerW?: number | null;
+  gpuClockMhz?: number | null;
+  gpuMemClockMhz?: number | null;
+  gpuFanPct?: number | null;
+  vramUsedGB?: number | null;
+  /**
+   * Only nvidia-smi is trusted for this. Win32_VideoController.AdapterRAM
+   * reported 4.29 GB for a 24 GB card, so with no NVIDIA driver the app
+   * publishes no total rather than a wrong one.
+   */
+  vramTotalGB?: number | null;
+  /**
+   * Board and CPU sensors, read from LibreHardwareMonitor over loopback when
+   * the user happens to run it. Windows exposes none of these without a kernel
+   * driver, which this app does not ship, so they are null on most machines and
+   * the page simply omits them. `boardSensorSource` is the flag the UI reads.
+   */
+  boardSensorSource?: 'librehardwaremonitor' | null;
+  cpuTempC?: number | null;
+  cpuPackageW?: number | null;
+  gpuHotSpotTempC?: number | null;
+  vrmTempC?: number | null;
+  pchTempC?: number | null;
+  systemDriveTempC?: number | null;
+  systemDriveName?: string | null;
+  /** Null on the first poll, which has no previous sample to delta against. */
+  diskReadMBs?: number | null;
+  diskWriteMBs?: number | null;
   diskUsedGB?: number;
   diskTotalGB?: number;
   disks?: {
@@ -168,12 +294,30 @@ export interface HistoryAppRow {
 export interface HistoryQueryResult {
   buckets: HistoryBucket[];
   apps: HistoryAppRow[];
+  /** The wire: what the adapters counted, headers and bare ACKs included. */
   totals: { in: number; out: number };
+  /**
+   * The sum of the app rows -- what an owner could be named for. Always <=
+   * `totals`; the gap is protocol traffic belonging to no application.
+   *
+   * This is the denominator for every proportion on the Usage page, so that
+   * the shares add to 100% (Gene's decision, 2026-12-12).
+   */
+  attributed: { in: number; out: number };
   coverage: {
     observedSec: number;
     spanSec: number;
     firstSampleAt: number | null;
   };
+  /** How many of the attributed bytes were socket-share guesses, not measured. */
+  apportionedBytes: number;
+  /**
+   * 0..1, the measured fraction of the attributed total. A range is rarely
+   * all one or all the other -- ETW needs elevation and can stop and start --
+   * so prefer this over `estimated` when the wording should reflect degree.
+   */
+  measuredShare: number;
+  /** True if ANY byte in range was apportioned. Coarse by design; see measuredShare. */
   estimated: boolean;
 }
 

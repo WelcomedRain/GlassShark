@@ -7,6 +7,7 @@ import {
   MonitorCog,
   Network,
   ShieldAlert,
+  Thermometer,
 } from 'lucide-react';
 import { HardwareSnapshot } from '../engine/useHardwareMonitor';
 import { usePersistentState } from '../hooks/usePersistentState';
@@ -122,6 +123,79 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
     });
   }, [currentInBps, currentOutBps]);
 
+  const isWindowsDesktop =
+    typeof window !== 'undefined' && Boolean(window.glasssharkDesktop?.isWindows);
+
+  /**
+   * The window the chart actually covers, read off the data instead of asserted.
+   *
+   * All four headings used to say "(60s)". Sixty samples is right, but the
+   * desktop polls every 2500 ms and the browser preview every 1000 ms, so the
+   * real window is 150 seconds on Windows and 60 in the preview -- and shorter
+   * than either for the first minutes after launch, while the buffer fills.
+   * Deriving it means the label cannot drift away from the poll rate again.
+   */
+  const chartSpanLabel = useMemo(() => {
+    const pts = hardware.history;
+    if (pts.length < 2) return 'collecting samples';
+    const sec = Math.round((pts[pts.length - 1].timestamp - pts[0].timestamp) / 1000);
+    if (sec < 120) return `last ${sec} seconds`;
+    const min = sec / 60;
+    return `last ${min < 10 ? min.toFixed(1).replace(/\.0$/, '') : Math.round(min)} minutes`;
+  }, [hardware.history]);
+
+  /**
+   * Whether there is a GPU to show at all.
+   *
+   * Windows publishes no usable GPU utilization source: the per-engine counters
+   * run to over a thousand instances keyed by process, and reading them cost
+   * 4.8 seconds against a 2500 ms poll when measured on 2026-12-13. nvidia-smi
+   * answers in 90 ms and streams for free, but arrives with the NVIDIA display
+   * driver, so it is there on an NVIDIA machine and nowhere else. On a machine
+   * without one the GPU view is hidden rather than offered empty -- there is
+   * nothing honest to put in it, and an empty tab invites a bug report.
+   */
+  const hasGpuSensors = hardware.gpuSensorSource !== null;
+
+  /**
+   * Whether anything is supplying board and CPU temperatures. Null on any
+   * machine not running LibreHardwareMonitor, which is most of them.
+   */
+  const hasBoardSensors = hardware.boardSensorSource !== null;
+
+  /**
+   * The GPU tab can disappear under a saved preference that selected it, on a
+   * machine that has since lost its NVIDIA driver or on a fresh launch before
+   * the first poll answers. Falling back to CPU keeps the chart from rendering
+   * a series that is not on offer.
+   */
+  const effectiveFocus: ResourceMetricFocus =
+    focus === 'gpu' && !hasGpuSensors ? 'cpu' : focus;
+
+  /**
+   * What the selected series is, in one clause.
+   *
+   * CPU, memory and disk are sampled from Windows counters; GPU load comes from
+   * nvidia-smi, and saying so matters because it is the one reading on this
+   * page that depends on which card is installed.
+   */
+  const chartBasisLabel =
+    effectiveFocus === 'cpu'
+      ? isWindowsDesktop
+        ? 'Busy time across all cores, from the Windows processor counters'
+        : 'Simulated processor load'
+      : effectiveFocus === 'ram'
+        ? isWindowsDesktop
+          ? 'Memory in use as a share of installed memory'
+          : 'Simulated memory use'
+        : effectiveFocus === 'gpu'
+          ? isWindowsDesktop
+            ? 'Graphics utilization reported by the NVIDIA driver, through nvidia-smi'
+            : 'Simulated GPU load'
+          : isWindowsDesktop
+            ? 'Bytes read and written per second, across all physical disks'
+            : 'Simulated disk throughput';
+
   // Draw crisp retina resource timeline chart
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -152,11 +226,11 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
       const plotW = width - padLeft - padRight;
       const plotH = height - padTop - padBottom;
 
-      const isDisk = focus === 'disk';
+      const isDisk = effectiveFocus === 'disk';
       const maxVal = isDisk
         ? Math.max(
             60,
-            ...pts.map((p) => Math.max(p.diskReadMBs, p.diskWriteMBs) * 1.2)
+            ...pts.map((p) => Math.max(p.diskReadMBs ?? 0, p.diskWriteMBs ?? 0) * 1.2)
           )
         : 100;
 
@@ -187,19 +261,41 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
         );
       }
 
-      const drawSeries = (vals: number[], stroke: string, fillAlpha: string) => {
+      const drawSeries = (
+        series: (number | null)[],
+        stroke: string,
+        fillAlpha: string
+      ) => {
+        // A series Windows does not sample arrives as nulls. Draw nothing at all
+        // rather than substituting zero, which would render as a confident flat
+        // line along the axis. The chart caption says which series this is.
+        //
+        // Disk is a special case: only the FIRST sample after launch is null,
+        // because a delta needs two readings. Plot the run after the last null
+        // so one missing point does not blank the chart for 150 seconds.
+        let firstReal = 0;
+        for (let i = series.length - 1; i >= 0; i--) {
+          if (series[i] === null) {
+            firstReal = i + 1;
+            break;
+          }
+        }
+        const vals = series.slice(firstReal) as number[];
+        if (vals.length < 2) return;
+        // Keep the sliced run on its real place along the time axis.
+        const xLocal = (i: number) => xAt(i + firstReal);
         ctx.beginPath();
-        ctx.moveTo(xAt(0), padTop + plotH);
-        ctx.lineTo(xAt(0), yAt(vals[0]));
+        ctx.moveTo(xLocal(0), padTop + plotH);
+        ctx.lineTo(xLocal(0), yAt(vals[0]));
         for (let i = 1; i < vals.length; i++) {
-          const px = xAt(i - 1);
+          const px = xLocal(i - 1);
           const py = yAt(vals[i - 1]);
-          const cx = xAt(i);
+          const cx = xLocal(i);
           const cy = yAt(vals[i]);
           const mx = (px + cx) / 2;
           ctx.bezierCurveTo(mx, py, mx, cy, cx, cy);
         }
-        ctx.lineTo(xAt(vals.length - 1), padTop + plotH);
+        ctx.lineTo(xLocal(vals.length - 1), padTop + plotH);
         ctx.closePath();
 
         const grad = ctx.createLinearGradient(0, padTop, 0, padTop + plotH);
@@ -209,11 +305,11 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
         ctx.fill();
 
         ctx.beginPath();
-        ctx.moveTo(xAt(0), yAt(vals[0]));
+        ctx.moveTo(xLocal(0), yAt(vals[0]));
         for (let i = 1; i < vals.length; i++) {
-          const px = xAt(i - 1);
+          const px = xLocal(i - 1);
           const py = yAt(vals[i - 1]);
-          const cx = xAt(i);
+          const cx = xLocal(i);
           const cy = yAt(vals[i]);
           const mx = (px + cx) / 2;
           ctx.bezierCurveTo(mx, py, mx, cy, cx, cy);
@@ -223,19 +319,19 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
         ctx.stroke();
       };
 
-      if (focus === 'cpu') {
+      if (effectiveFocus === 'cpu') {
         drawSeries(
           pts.map((p) => p.cpuPct),
           tokens.graphColors.appPalette[0],
           tokens.isDark ? 'rgba(34, 211, 238, 0.24)' : 'rgba(2, 132, 199, 0.2)'
         );
-      } else if (focus === 'ram') {
+      } else if (effectiveFocus === 'ram') {
         drawSeries(
           pts.map((p) => p.ramPct),
           tokens.graphColors.appPalette[1],
           tokens.isDark ? 'rgba(167, 139, 250, 0.24)' : 'rgba(124, 58, 237, 0.18)'
         );
-      } else if (focus === 'gpu') {
+      } else if (effectiveFocus === 'gpu') {
         drawSeries(
           pts.map((p) => p.gpuPct),
           tokens.graphColors.appPalette[2],
@@ -259,7 +355,7 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
     const ro = new ResizeObserver(draw);
     ro.observe(wrap);
     return () => ro.disconnect();
-  }, [hardware.history, focus, tokens]);
+  }, [hardware.history, effectiveFocus, tokens]);
 
   const sortedProcesses = useMemo(() => {
     return [...hardware.processes].sort((a, b) => b[sortBy] - a[sortBy]);
@@ -384,14 +480,22 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                 {hardware.gpuName}
               </span>
             </div>
+            {/* The gauge returns only when there is something real behind it.
+                It used to read utilisation against VRAM total, when neither was
+                available -- Win32_VideoController.AdapterRAM is a 32-bit field
+                that reported 4.29 GB for a 24 GB card. nvidia-smi supplies both
+                honestly, so on an NVIDIA machine the gauge is utilisation out of
+                100; on any other machine there is no gauge and no GPU row. */}
             <div className="mt-2 flex items-center gap-3.5">
-              <RadialArcGauge
-                pct={Math.max(8, hardware.gpuPct)}
-                color="#8B5CF6"
-                valueLabel={`${hardware.vramTotalGB.toFixed(0)} GB`}
-                subLabel="VRAM"
-                size={128}
-              />
+              {hasGpuSensors && hardware.gpuPct !== null && (
+                <RadialArcGauge
+                  pct={hardware.gpuPct}
+                  color="#8B5CF6"
+                  valueLabel={`${hardware.gpuPct}%`}
+                  subLabel="GPU"
+                  size={128}
+                />
+              )}
               <div className="flex-1 min-w-0 space-y-2 text-[11px]">
                 <div>
                   <div className="flex items-center justify-between gap-1">
@@ -410,10 +514,32 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                     {hardware.nicName}
                   </span>
                 </div>
+                {hardware.vramUsedGB !== null && (
+                  <div className="flex items-center justify-between gap-1">
+                    {/* "VRAM in use" wrapped once the total joined the figure,
+                        and this column is as narrow as the app gets. */}
+                    <span className="text-slate-500 dark:text-slate-400">VRAM</span>
+                    <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      {hardware.vramUsedGB.toFixed(1)}
+                      {hardware.vramTotalGB !== null ? ` / ${hardware.vramTotalGB.toFixed(0)}` : ''} GB
+                    </span>
+                  </div>
+                )}
+                {hardware.gpuTempC !== null && (
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-slate-500 dark:text-slate-400">GPU temp</span>
+                    <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      {hardware.gpuTempC}&deg;C
+                      {hardware.gpuPowerW !== null ? ` · ${Math.round(hardware.gpuPowerW)} W` : ''}
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between gap-1">
                   <span className="text-slate-500 dark:text-slate-400">Packets/s</span>
                   <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                    {hardware.packetsInPerSec + hardware.packetsOutPerSec}
+                    {hardware.packetsInPerSec === null || hardware.packetsOutPerSec === null
+                      ? '--'
+                      : hardware.packetsInPerSec + hardware.packetsOutPerSec}
                   </span>
                 </div>
               </div>
@@ -605,7 +731,20 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
               <Cpu className="h-3.5 w-3.5 text-sky-500" />
               Processor (CPU)
             </span>
-            <span className="font-mono tabular-nums">{hardware.cpuTempC}°C</span>
+            {/* The temperature is back, but measured this time. It was removed
+                when it turned out to be a 54 degC literal identical on every
+                machine -- MSAcpi_ThermalZoneTemperature reads UNAVAILABLE on
+                consumer hardware. It returns only when LibreHardwareMonitor is
+                running to supply it, and the core count holds the space
+                otherwise. */}
+            <span className="font-mono tabular-nums">
+              {[
+                hasBoardSensors && hardware.cpuTempC !== null ? `${Math.round(hardware.cpuTempC)}°C` : null,
+                hardware.cores.length > 0 ? `${hardware.cores.length} cores` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
           </div>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="font-mono text-2xl font-semibold tabular-nums">
@@ -617,6 +756,7 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
           </div>
           <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
             User {hardware.cpuUserPct}% · Kernel {hardware.cpuSysPct}%
+            {hasBoardSensors && hardware.cpuPackageW !== null ? ` · ${Math.round(hardware.cpuPackageW)} W` : ''}
           </div>
         </button>
 
@@ -643,36 +783,87 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
             </span>
           </div>
           <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-            Cached {hardware.ramCachedGB.toFixed(1)} GB · Swap {hardware.ramSwapGB.toFixed(1)} GB
+            {hardware.ramCachedGB === null && hardware.ramSwapGB === null
+              ? 'Collecting'
+              : [
+                  hardware.ramCachedGB !== null
+                    ? `Cached ${hardware.ramCachedGB.toFixed(1)} GB`
+                    : null,
+                  hardware.ramSwapGB !== null
+                    ? `Swap ${hardware.ramSwapGB.toFixed(1)} GB`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
           </div>
         </button>
 
-        <button
-          type="button"
-          onClick={() => setFocus('gpu')}
-          className={`rounded-xl border p-4 text-left transition-colors ${tokens.surface} ${
-            focus === 'gpu' ? 'ring-1 ring-emerald-500/60 border-emerald-500/60' : ''
-          }`}
-        >
+        {/* Selectable only when there is a GPU series to select. Without
+            nvidia-smi the card still has something true to say -- dedicated
+            memory in use is measured either way -- so it stays on the page as a
+            plain panel rather than a button that lights no chart. */}
+        {React.createElement(
+          hasGpuSensors ? 'button' : 'div',
+          hasGpuSensors
+            ? {
+                type: 'button',
+                onClick: () => setFocus('gpu'),
+                className: `rounded-xl border p-4 text-left transition-colors ${tokens.surface} ${
+                  effectiveFocus === 'gpu' ? 'ring-1 ring-emerald-500/60 border-emerald-500/60' : ''
+                }`,
+              }
+            : { className: `rounded-xl border p-4 text-left ${tokens.surface}` },
+          <>
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center gap-1.5 font-medium">
               <MonitorCog className="h-3.5 w-3.5 text-emerald-500" />
               Graphics (GPU)
             </span>
-            <span className="font-mono tabular-nums">{hardware.gpuTempC}°C</span>
+            {/* With nvidia-smi the headline is utilisation, which is what the
+                card is being asked. Without it the headline falls back to
+                dedicated memory in use, the one GPU figure Windows itself
+                publishes honestly. What stood here before either source existed
+                was 46 degC, 34 W and a frozen percentage, the same on every
+                machine. */}
+            <span className="font-mono tabular-nums">
+              {hasGpuSensors && hardware.gpuPct !== null ? 'Load' : 'VRAM'}
+            </span>
           </div>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="font-mono text-2xl font-semibold tabular-nums">
-              {hardware.gpuPct}%
+              {hasGpuSensors && hardware.gpuPct !== null
+                ? `${hardware.gpuPct}%`
+                : hardware.vramUsedGB === null
+                  ? '--'
+                  : `${hardware.vramUsedGB.toFixed(1)} GB`}
             </span>
             <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
-              {hardware.gpuPowerW} W
+              {hasGpuSensors && hardware.gpuPct !== null
+                ? [
+                    hardware.vramUsedGB !== null && hardware.vramTotalGB !== null
+                      ? `${hardware.vramUsedGB.toFixed(1)} / ${hardware.vramTotalGB.toFixed(0)} GB`
+                      : null,
+                    hardware.gpuTempC !== null ? `${hardware.gpuTempC}°C` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || 'in use'
+                : 'in use'}
             </span>
           </div>
           <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
-            VRAM {hardware.vramUsedGB.toFixed(1)}/{hardware.vramTotalGB} GB · {hardware.gpuName}
+            {hardware.gpuName || 'Collecting'}
+            {hasGpuSensors && hardware.gpuClockMhz !== null
+              ? ` · ${hardware.gpuClockMhz} MHz`
+              : ''}
+            {/* The hot spot is the hottest point on the die, several degrees
+                above the core temperature nvidia-smi reports, and it is the
+                one that throttles. Only LibreHardwareMonitor publishes it. */}
+            {hasBoardSensors && hardware.gpuHotSpotTempC !== null
+              ? ` · hot spot ${Math.round(hardware.gpuHotSpotTempC)}°C`
+              : ''}
           </div>
-        </button>
+          </>
+        )}
 
         <button
           type="button"
@@ -690,12 +881,16 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
           </div>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="font-mono text-2xl font-semibold tabular-nums">
-              {(hardware.diskReadMBs + hardware.diskWriteMBs).toFixed(1)}
+              {hardware.diskReadMBs === null || hardware.diskWriteMBs === null
+                ? '--'
+                : (hardware.diskReadMBs + hardware.diskWriteMBs).toFixed(1)}
             </span>
             <span className="font-mono text-xs text-slate-500 dark:text-slate-400">MB/s</span>
           </div>
           <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-            R {hardware.diskReadMBs.toFixed(1)} · W {hardware.diskWriteMBs.toFixed(1)} MB/s
+            {hardware.diskReadMBs === null || hardware.diskWriteMBs === null
+              ? 'Collecting'
+              : `R ${hardware.diskReadMBs.toFixed(1)} · W ${hardware.diskWriteMBs.toFixed(1)} MB/s`}
           </div>
         </button>
       </div>
@@ -706,14 +901,17 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
           <div className={`flex flex-wrap items-center justify-between gap-3 border-b ${tokens.border} px-4 py-3`}>
             <div>
               <h2 className="text-sm font-semibold">
-                {focus === 'cpu'
-                  ? 'CPU Utilization (60s)'
-                  : focus === 'ram'
-                    ? 'Memory Allocation (60s)'
-                    : focus === 'gpu'
-                      ? 'GPU Compute Load (60s)'
-                      : 'Disk Read / Write Throughput (60s)'}
+                {effectiveFocus === 'cpu'
+                  ? 'CPU Utilization'
+                  : effectiveFocus === 'ram'
+                    ? 'Memory Allocation'
+                    : effectiveFocus === 'gpu'
+                      ? 'GPU Compute Load'
+                      : 'Disk Read / Write Throughput'}
               </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {chartBasisLabel} · {chartSpanLabel}
+              </p>
             </div>
             <div className={`inline-flex items-center rounded-md p-0.5 ${tokens.segmentedBg}`}>
               {(
@@ -723,20 +921,24 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                   { id: 'gpu', label: 'GPU' },
                   { id: 'disk', label: 'Disk I/O' },
                 ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setFocus(tab.id)}
-                  className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-                    focus === tab.id
-                      ? tokens.segmentedActive
-                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+              )
+                // No NVIDIA driver, no GPU readings, so no GPU tab -- an empty
+                // chart behind a tab reads as a broken app, not an absent card.
+                .filter((tab) => tab.id !== 'gpu' || hasGpuSensors)
+                .map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFocus(tab.id)}
+                    className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                      effectiveFocus === tab.id
+                        ? tokens.segmentedActive
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
             </div>
           </div>
 
@@ -798,20 +1000,28 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
               <div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">Packets/sec</div>
                 <div className="mt-0.5 font-mono font-medium tabular-nums">
-                  {hardware.packetsInPerSec.toLocaleString()} in ·{' '}
-                  {hardware.packetsOutPerSec.toLocaleString()} out
+                  {hardware.packetsInPerSec === null || hardware.packetsOutPerSec === null
+                    ? 'Collecting'
+                    : `${hardware.packetsInPerSec.toLocaleString()} in · ${hardware.packetsOutPerSec.toLocaleString()} out`}
                 </div>
               </div>
               <div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">Dropped Frames</div>
+                {/* Adapter discards since the interface came up -- a lifetime
+                    count, not a rate, so it is labelled as one. It used to be a
+                    literal zero that no poll ever wrote to. */}
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Discarded (since link up)
+                </div>
                 <div
                   className={`mt-0.5 font-mono font-medium tabular-nums ${
-                    hardware.packetDrops > 0
+                    (hardware.packetDrops ?? 0) > 0
                       ? 'text-amber-600 dark:text-amber-400'
                       : 'text-emerald-600 dark:text-emerald-400'
                   }`}
                 >
-                  {hardware.packetDrops} drops
+                  {hardware.packetDrops === null
+                    ? 'Collecting'
+                    : `${hardware.packetDrops.toLocaleString()} packets`}
                 </div>
               </div>
               <div>
@@ -822,6 +1032,56 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Board sensors, and only when there is a source for them. Windows
+              exposes none of these without a kernel driver, which this app does
+              not ship, so the whole block is absent on most machines rather
+              than showing dashes. The caption covers the CPU and GPU readings
+              on the cards above too -- they come from the same place, and they
+              appear and disappear together. */}
+          {hasBoardSensors && (
+            <div>
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold">Board Sensors</h3>
+                <Thermometer className="h-3.5 w-3.5 text-rose-500" />
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                CPU, board, GPU hot spot and drive temperatures come from
+                LibreHardwareMonitor, running separately on this machine
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 text-xs">
+                {hardware.vrmTempC !== null && (
+                  <div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">VRM</div>
+                    <div className="mt-0.5 font-mono font-medium tabular-nums">
+                      {hardware.vrmTempC}&deg;C
+                    </div>
+                  </div>
+                )}
+                {hardware.pchTempC !== null && (
+                  <div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Chipset (PCH)</div>
+                    <div className="mt-0.5 font-mono font-medium tabular-nums">
+                      {hardware.pchTempC}&deg;C
+                    </div>
+                  </div>
+                )}
+                {hardware.systemDriveTempC !== null && (
+                  <div className="col-span-2">
+                    <div
+                      className="truncate text-[11px] text-slate-500 dark:text-slate-400"
+                      title={hardware.systemDriveName || undefined}
+                    >
+                      System drive{hardware.systemDriveName ? ` · ${hardware.systemDriveName}` : ''}
+                    </div>
+                    <div className="mt-0.5 font-mono font-medium tabular-nums">
+                      {hardware.systemDriveTempC}&deg;C
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </section>
       </div>
 

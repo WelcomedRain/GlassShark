@@ -8,3 +8,15 @@ coverage/
 !.env.example
 
 release-notes.md
+
+# ETW spike output: contains real network endpoints and process names. Never commit.
+helper/spike/out/
+*.etl
+*.trace.json
+
+# .NET build output for the ETW helper
+helper/GlassSharkEtw/bin/
+helper/GlassSharkEtw/obj/
+
+helper/GlassSharkEtw.Tests/bin/
+helper/GlassSharkEtw.Tests/obj/

@@ -76,11 +76,79 @@ jobs:
         if: steps.meta.outputs.should_build == 'true'
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
+      - name: Setup .NET 9
+        if: steps.meta.outputs.should_build == 'true'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Build ETW helper (NativeAOT)
+        if: steps.meta.outputs.should_build == 'true'
+        run: dotnet publish helper/GlassSharkEtw/GlassSharkEtw.csproj -c Release
+
+      - name: Verify the ETW helper was produced
+        if: steps.meta.outputs.should_build == 'true'
+        shell: pwsh
+        run: |
+          # electron-builder only WARNS when an extraResources file is missing,
+          # so without this check a release would quietly ship with per-app
+          # byte measurement disabled and nothing but a log line to say so.
+          $exe = 'helper/GlassSharkEtw/bin/Release/net9.0-windows/win-x64/publish/glassshark-etw.exe'
+          if (-not (Test-Path $exe)) {
+            Write-Error "ETW helper missing at $exe - refusing to package a build without per-app measurement."
+            exit 1
+          }
+          $size = (Get-Item $exe).Length
+          Write-Host ("ETW helper present: {0:N0} bytes" -f $size)
+          # A NativeAOT build of this helper is ~1.8 MB. Anything tiny means a
+          # managed stub or a truncated link, not a working binary.
+          if ($size -lt 500000) {
+            Write-Error "ETW helper is only $size bytes - that is not a NativeAOT binary."
+            exit 1
+          }
+
+          # Address classification, checked on the actual NativeAOT binary that
+          # will ship. The loopback predicate reads a little-endian dotted quad
+          # and two halves of a v6 address by hand: a wrong-endian rewrite would
+          # silently delete traffic to any address ending in 127, and dropping
+          # the v6 high-word check would treat every fe80:: peer as loopback.
+          # Needs no privileges, so it runs here rather than only on a dev box.
+          & $exe --self-test
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "ETW helper self-test failed - refusing to package it."
+            exit 1
+          }
+
       - name: Build Electron web bundle and Windows packages
         if: steps.meta.outputs.should_build == 'true'
         run: |
           node electron/build-web.cjs
           npx electron-builder --win zip nsis --x64 --publish never
+
+      - name: Verify the helper is inside the packaged app
+        if: steps.meta.outputs.should_build == 'true'
+        shell: pwsh
+        run: |
+          # The packaging step can succeed while silently dropping the file, so
+          # assert where the app will actually look for it:
+          # etwHelper candidatePaths() tries process.resourcesPath first.
+          #
+          # Only an assertion when the unpacked tree is actually there. Whether
+          # electron-builder leaves it behind after zip+nsis is its business,
+          # and a check that fails a good build is worse than no check -- the
+          # step before this one is the one that catches a missing helper.
+          $dir = 'release/win-unpacked'
+          if (-not (Test-Path $dir)) {
+            Write-Host "No $dir to inspect (packaging cleaned it up); skipping."
+          } else {
+            $packed = Join-Path $dir 'resources/glassshark-etw.exe'
+            if (-not (Test-Path $packed)) {
+              Write-Error "Helper did not reach $packed - extraResources did not copy it."
+              exit 1
+            }
+            Write-Host "Helper packaged at $packed"
+          }
+
 
       - name: Generate SHA256SUMS.txt
         if: steps.meta.outputs.should_build == 'true'

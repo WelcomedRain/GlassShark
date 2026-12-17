@@ -152,15 +152,13 @@ function createHistoryStore(userDataDir) {
       const inB = Math.max(0, Math.round(Number(entry.in) || 0));
       const outB = Math.max(0, Math.round(Number(entry.out) || 0));
       if (inB + outB <= 0) continue;
-      appLines.push(
-        JSON.stringify({
-          h: bucket.h,
-          k,
-          n: String(entry.n || k).slice(0, 64),
-          in: inB,
-          out: outB,
-        })
-      );
+      // `a` is how many of this row's bytes were guessed rather than
+      // measured. Omitted when zero; a row written before this field existed
+      // has no `a` and is read back as fully apportioned, which it was.
+      const apB = Math.max(0, Math.min(inB + outB, Math.round(Number(entry.ap) || 0)));
+      const line = { h: bucket.h, k, n: String(entry.n || k).slice(0, 64), in: inB, out: outB };
+      if (apB > 0) line.a = apB;
+      appLines.push(JSON.stringify(line));
     }
     if (appLines.length > 0) {
       try {
@@ -232,7 +230,7 @@ function createHistoryStore(userDataDir) {
    * Record one live Windows bridge sample.
    * Piggybacks directly on getWindowsNetworkSnapshot() with zero extra PowerShell calls.
    */
-  function recordSample({ timestamp, adapters, connections, processes }) {
+  function recordSample({ timestamp, adapters, connections, processes, measured }) {
     const now = typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : Date.now();
     const chosenAdapters = selectAdaptersForMachineTotals(adapters);
     const nextAdapterMap = {};
@@ -311,10 +309,19 @@ function createHistoryStore(userDataDir) {
           n: 'Unattributed (sleep / closed)',
           in: 0,
           out: 0,
+          ap: 0,
         };
         unattr.in += deltaIn;
         unattr.out += deltaOut;
+        unattr.ap = (unattr.ap || 0) + deltaIn + deltaOut;
         state.openBucket.apps.__unattributed = unattr;
+      } else if (measured && Array.isArray(measured.byPid) && measured.byPid.length > 0) {
+        // ETW named the owner of these bytes, so there is nothing to guess.
+        // Note the app totals will NOT sum to deltaIn/deltaOut: the adapter
+        // counts headers and bare acknowledgements, which belong to no app.
+        // Measured 2026-12-12, the payload-carrying direction reconciles at
+        // ~96-97% and the counter-direction lower, being mostly ACKs.
+        creditMeasuredToApps(state.openBucket.apps, measured.byPid, processes);
       } else {
         apportionDeltaToApps(state.openBucket.apps, deltaIn, deltaOut, connections, processes);
       }
@@ -326,6 +333,74 @@ function createHistoryStore(userDataDir) {
     }
 
     return { deltaIn, deltaOut, obsDeltaSec };
+  }
+
+  /**
+   * The app key and display name for a process. Shared by the measured and
+   * apportioned paths: if these ever disagreed, the same app would occupy two
+   * rows depending on whether ETW happened to be running.
+   */
+  function appIdentity(proc) {
+    const binaryName = proc.path
+      ? String(proc.path).split('\\').pop() || `${proc.name}.exe`
+      : String(proc.name || 'unknown').toLowerCase().endsWith('.exe')
+        ? String(proc.name)
+        : `${proc.name || 'unknown'}.exe`;
+    const displayName =
+      proc.description && proc.description.length > 2 && proc.description.length < 44
+        ? String(proc.description)
+        : String(proc.name || binaryName);
+    return { k: buildWindowsRuleId(binaryName, proc.path), n: displayName };
+  }
+
+  /** Add bytes to a bucket entry, recording how many of them were guessed. */
+  function addToApp(bucketApps, k, n, inB, outB, apportioned) {
+    if (inB <= 0 && outB <= 0) return;
+    const prev = bucketApps[k] || { n, in: 0, out: 0, ap: 0 };
+    prev.n = n;
+    prev.in += inB;
+    prev.out += outB;
+    if (apportioned) prev.ap = (prev.ap || 0) + inB + outB;
+    bucketApps[k] = prev;
+  }
+
+  /**
+   * Credit ETW's own per-process byte counts. No fallback and no spreading:
+   * a pid ETW did not report moved nothing, which is the whole point of
+   * measuring rather than apportioning.
+   */
+  function creditMeasuredToApps(bucketApps, byPid, processes) {
+    const procList = Array.isArray(processes) ? processes : [];
+    const procByPid = new Map();
+    for (const proc of procList) {
+      if (proc && typeof proc.pid === 'number') procByPid.set(proc.pid, proc);
+    }
+
+    let exitedIn = 0;
+    let exitedOut = 0;
+
+    for (const entry of byPid) {
+      if (!entry || typeof entry.pid !== 'number') continue;
+      const inB = Math.max(0, Number(entry.in) || 0);
+      const outB = Math.max(0, Number(entry.out) || 0);
+      if (inB <= 0 && outB <= 0) continue;
+
+      const proc = procByPid.get(entry.pid);
+      if (!proc) {
+        // The process ended between moving the bytes and this poll. The bytes
+        // are real and measured, so they are kept under their own name rather
+        // than dropped -- dropping them would quietly shrink the total.
+        exitedIn += inB;
+        exitedOut += outB;
+        continue;
+      }
+      const id = appIdentity(proc);
+      addToApp(bucketApps, id.k, id.n, inB, outB, false);
+    }
+
+    // NAME IS A PLACEHOLDER awaiting Gene's copy; follows the shipped pattern
+    // of 'Unattributed (sleep / closed)'.
+    addToApp(bucketApps, '__exited', 'Process Exited (unattributed)', exitedIn, exitedOut, false);
   }
 
   function apportionDeltaToApps(bucketApps, deltaIn, deltaOut, connections, processes) {
@@ -347,16 +422,7 @@ function createHistoryStore(userDataDir) {
       if (!c || typeof c.pid !== 'number') continue;
       const proc = procByPid.get(c.pid);
       if (!proc) continue;
-      const binaryName = proc.path
-        ? String(proc.path).split('\\').pop() || `${proc.name}.exe`
-        : String(proc.name || 'unknown').toLowerCase().endsWith('.exe')
-          ? String(proc.name)
-          : `${proc.name || 'unknown'}.exe`;
-      const displayName =
-        proc.description && proc.description.length > 2 && proc.description.length < 44
-          ? String(proc.description)
-          : String(proc.name || binaryName);
-      const k = buildWindowsRuleId(binaryName, proc.path);
+      const { k, n: displayName } = appIdentity(proc);
       const existing = appSockets.get(k);
       if (existing) {
         existing.count += 1;
@@ -374,6 +440,7 @@ function createHistoryStore(userDataDir) {
       };
       unattr.in += deltaIn;
       unattr.out += deltaOut;
+      unattr.ap = (unattr.ap || 0) + deltaIn + deltaOut;
       bucketApps.__unattributed = unattr;
       return;
     }
@@ -391,13 +458,7 @@ function createHistoryStore(userDataDir) {
       if (i > 0) {
         assignedIn += appIn;
         assignedOut += appOut;
-        if (appIn > 0 || appOut > 0) {
-          const prev = bucketApps[k] || { n: info.n, in: 0, out: 0 };
-          prev.n = info.n;
-          prev.in += appIn;
-          prev.out += appOut;
-          bucketApps[k] = prev;
-        }
+        addToApp(bucketApps, k, info.n, appIn, appOut, true);
       }
     }
 
@@ -405,13 +466,7 @@ function createHistoryStore(userDataDir) {
     const [leadK, leadInfo] = entries[0];
     const leadIn = Math.max(0, deltaIn - assignedIn);
     const leadOut = Math.max(0, deltaOut - assignedOut);
-    if (leadIn > 0 || leadOut > 0) {
-      const prev = bucketApps[leadK] || { n: leadInfo.n, in: 0, out: 0 };
-      prev.n = leadInfo.n;
-      prev.in += leadIn;
-      prev.out += leadOut;
-      bucketApps[leadK] = prev;
-    }
+    addToApp(bucketApps, leadK, leadInfo.n, leadIn, leadOut, true);
   }
 
   function readJsonlFile(filePath, onRow) {
@@ -478,7 +533,12 @@ function createHistoryStore(userDataDir) {
       observedSec += s;
     }
 
-    function addAppRow(h, k, n, inB, outB) {
+    // How many of the attributed bytes in range were guessed rather than
+    // measured. `apB` undefined means a row written before the field existed,
+    // which predates ETW accounting entirely, so all of it was apportioned.
+    let apportionedBytes = 0;
+
+    function addAppRow(h, k, n, inB, outB, apB) {
       if (!k) return;
       if (appKey && k !== appKey) return;
       const hMs = utcHourKeyToMs(h);
@@ -491,6 +551,9 @@ function createHistoryStore(userDataDir) {
       cur.in += i;
       cur.out += o;
       appMap.set(k, cur);
+      apportionedBytes += apB === undefined || apB === null
+        ? i + o
+        : Math.max(0, Math.min(i + o, Number(apB) || 0));
     }
 
     const months = listMonthKeysInRange(minHourMs, maxHourMs);
@@ -499,7 +562,7 @@ function createHistoryStore(userDataDir) {
         addMachineRow(row.h, row.in, row.out, row.obs);
       });
       readJsonlFile(path.join(historyDir, `apps-${ym}.jsonl`), (row) => {
-        addAppRow(row.h, row.k, row.n, row.in, row.out);
+        addAppRow(row.h, row.k, row.n, row.in, row.out, row.a);
       });
     }
 
@@ -514,13 +577,31 @@ function createHistoryStore(userDataDir) {
       const openApps = state.openBucket.apps || {};
       for (const [k, entry] of Object.entries(openApps)) {
         if (!entry) continue;
-        addAppRow(state.openBucket.h, k, entry.n, entry.in, entry.out);
+        addAppRow(state.openBucket.h, k, entry.n, entry.in, entry.out, entry.ap || 0);
       }
     }
 
     const buckets = Array.from(bucketMap.values()).sort((a, b) => a.t - b.t);
     const apps = Array.from(appMap.values()).sort((a, b) => b.in + b.out - (a.in + a.out));
     const spanSec = Math.max(1, Math.round((endMs - startMs) / 1000));
+
+    // Two different totals, deliberately both reported.
+    //
+    // `totals` is the wire: what the adapter counted, headers and bare
+    // acknowledgements included. `attributed` is the sum of the app rows --
+    // what GlassShark can name an owner for. The second is smaller, and the
+    // gap is protocol traffic belonging to no application.
+    //
+    // Gene's decision 2026-12-12: proportions on the Usage page are of
+    // ATTRIBUTED bytes, so that every share adds to 100%. The wire total is a
+    // machine-level figure, not the denominator for app slices.
+    let attributedIn = 0;
+    let attributedOut = 0;
+    for (const a of apps) {
+      attributedIn += a.in;
+      attributedOut += a.out;
+    }
+    const attributedTotal = attributedIn + attributedOut;
 
     return {
       buckets,
@@ -529,12 +610,25 @@ function createHistoryStore(userDataDir) {
         in: Math.round(totalIn),
         out: Math.round(totalOut),
       },
+      attributed: {
+        in: Math.round(attributedIn),
+        out: Math.round(attributedOut),
+      },
       coverage: {
         observedSec: Math.min(spanSec, Math.round(observedSec)),
         spanSec,
         firstSampleAt: state.firstSampleAt,
       },
-      estimated: true,
+      // How much of the attributed total was guessed. A range is rarely all
+      // one or all the other: ETW needs elevation and can stop and start, so
+      // a week can hold both. The share lets a caller say which dominated
+      // instead of flattening it to a boolean.
+      apportionedBytes: Math.round(apportionedBytes),
+      measuredShare:
+        attributedTotal > 0
+          ? Math.max(0, Math.min(1, 1 - apportionedBytes / attributedTotal))
+          : 0,
+      estimated: apportionedBytes > 0,
     };
   }
 

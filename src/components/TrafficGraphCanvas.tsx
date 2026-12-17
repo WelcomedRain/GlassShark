@@ -9,6 +9,7 @@ import {
 } from '../types/network';
 import { ThemeTokens } from '../types/theme';
 import { formatSpeed, formatTime, useSpeedUnit } from '../utils/format';
+import { accumulateWindowBytes, resolveRibbonSeries } from './trafficRibbonSeries';
 
 export type GraphDisplayMode = 'stacked' | 'dual';
 
@@ -116,30 +117,55 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     return m;
   }, [apps]);
 
-  // Top 5 apps for stacked GlassWire ribbon display
-  const stackedAppSeries = useMemo(() => {
-    const palette = tokens.graphColors.appPalette;
-    return [...apps]
-      .filter((a) => a.firewallState === 'allowed')
-      .sort((a, b) => b.inBps + b.outBps - (a.inBps + a.outBps))
-      .slice(0, 5)
-      .map((app, idx) => ({
-        id: app.id,
-        name: app.name,
-        color:
-          app.riskLevel === 'suspicious'
-            ? '#EF4444'
-            : palette[idx % palette.length],
-      }));
-  }, [apps, tokens.graphColors.appPalette]);
+  /**
+   * Which apps the ribbon draws, in which slot, in which colour.
+   *
+   * Both the selection and the colour assignment live in trafficRibbonSeries.ts
+   * so they can be tested directly -- the bug they replace only showed itself
+   * when the ranking moved, which is not something a preview can be relied on
+   * to do while you watch it. See that file for what the old behaviour did.
+   *
+   * The refs carry slot order and colour across renders and are mutated in
+   * place, idempotently.
+   */
+  const windowAppBytes = useMemo(
+    () => accumulateWindowBytes(history, RANGE_SECONDS[timeRange] * 1000, channel),
+    [history, timeRange, channel]
+  );
+
+  const slotOrderRef = useRef<string[]>([]);
+  const appColorRef = useRef<Map<string, string>>(new Map());
+
+  const stackedAppSeries = useMemo(
+    () =>
+      resolveRibbonSeries(
+        apps,
+        windowAppBytes,
+        tokens.graphColors.appPalette,
+        slotOrderRef.current,
+        appColorRef.current
+      ),
+    [apps, windowAppBytes, tokens.graphColors.appPalette]
+  );
 
   const displayPoints = useMemo<DisplayPoint[]>(() => {
     if (history.length === 0) return [];
 
-    const colorForApp = (id: string, idx: number) => {
+    // Same identity-bound colour the ribbon uses, so a tooltip swatch and the
+    // band it refers to can never disagree. Apps outside the ribbon's five get
+    // a colour hashed from their id: stable per app, rather than an index into
+    // whatever order Object.keys happened to return this tick.
+    const colorForApp = (id: string) => {
       const app = appMap.get(id);
       if (app?.riskLevel === 'suspicious') return '#EF4444';
-      return tokens.graphColors.appPalette[idx % tokens.graphColors.appPalette.length];
+      const assigned = appColorRef.current.get(id);
+      if (assigned) return assigned;
+      const palette = tokens.graphColors.appPalette;
+      let h = 0;
+      for (let i = 0; i < id.length; i++) {
+        h = (h * 31 + id.charCodeAt(i)) % 997;
+      }
+      return palette[h % palette.length];
     };
 
     const attachAlertsToPoints = (pts: DisplayPoint[]): DisplayPoint[] => {
@@ -199,7 +225,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
       const perAppTotal: Record<string, number> = {};
       const appIds = new Set([...Object.keys(p.perAppIn), ...Object.keys(p.perAppOut)]);
       const topApps = Array.from(appIds)
-        .map((id, idx) => {
+        .map((id) => {
           const app = appMap.get(id);
           const appIn = p.perAppIn[id] ?? 0;
           const appOut = p.perAppOut[id] ?? 0;
@@ -215,7 +241,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
             name: app?.name ?? id,
             bps,
             suspicious: app?.riskLevel === 'suspicious' || app?.riskLevel === 'elevated',
-            color: colorForApp(id, idx),
+            color: colorForApp(id),
           };
         })
         .filter((item) => item.bps > 0)
@@ -457,9 +483,11 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
         if (p.timestamp < windowStartTs) continue;
         if (channel === 'all' || channel === 'inbound') {
           if (p.inBps > maxVal) maxVal = p.inBps;
+          if (focusedAppId && p.totalInBps > maxVal) maxVal = p.totalInBps;
         }
         if (channel === 'all' || channel === 'outbound') {
           if (p.outBps > maxVal) maxVal = p.outBps;
+          if (focusedAppId && p.totalOutBps > maxVal) maxVal = p.totalOutBps;
         }
       }
     }
@@ -613,6 +641,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
       ) => {
         if (values.length < 2) return;
         ctx.save();
+        if (dashed) ctx.globalAlpha = 0.5;
         if (!dashed) {
           ctx.beginPath();
           ctx.moveTo(xAt(0), padTop + plotH);
@@ -653,13 +682,24 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
       };
 
       if (focusedAppId) {
-        drawSeries(
-          displayPoints.map((p) => (channel === 'outbound' ? p.totalOutBps : p.totalInBps)),
-          gc.ghost,
-          'transparent',
-          'transparent',
-          true
-        );
+        if (channel === 'all' || channel === 'inbound') {
+          drawSeries(
+            displayPoints.map((p) => p.totalInBps),
+            gc.inbound,
+            'transparent',
+            'transparent',
+            true
+          );
+        }
+        if (channel === 'all' || channel === 'outbound') {
+          drawSeries(
+            displayPoints.map((p) => p.totalOutBps),
+            gc.outbound,
+            'transparent',
+            'transparent',
+            true
+          );
+        }
       }
 
       if (channel === 'all' || channel === 'inbound') {
@@ -1041,6 +1081,23 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
                     style={{ backgroundColor: tokens.graphColors.outbound }}
                   />
                   Outbound
+                </span>
+              )}
+              {focusedAppId && (
+                <span className="inline-flex items-center gap-1.5">
+                  <svg width="14" height="2" aria-hidden="true" className="shrink-0">
+                    <line
+                      x1="0"
+                      y1="1"
+                      x2="14"
+                      y2="1"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeDasharray="4 3"
+                      opacity="0.6"
+                    />
+                  </svg>
+                  All Interfaces
                 </span>
               )}
             </>

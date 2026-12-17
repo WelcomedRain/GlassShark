@@ -5,9 +5,10 @@ export interface HardwarePoint {
   timestamp: number;
   cpuPct: number;
   ramPct: number;
-  gpuPct: number;
-  diskReadMBs: number;
-  diskWriteMBs: number;
+  /** `null` where the series is not sampled, so the chart draws nothing. */
+  gpuPct: number | null;
+  diskReadMBs: number | null;
+  diskWriteMBs: number | null;
 }
 
 export interface ProcessResource {
@@ -28,35 +29,79 @@ export interface HardwareSnapshot {
   cpuUserPct: number;
   cpuSysPct: number;
   cpuClockGhz: number;
-  cpuTempC: number;
   cores: number[];
   ramUsedGB: number;
   ramTotalGB: number;
-  ramCachedGB: number;
-  ramSwapGB: number;
   gpuName: string;
-  gpuPct: number;
-  vramUsedGB: number;
-  vramTotalGB: number;
-  gpuTempC: number;
-  gpuPowerW: number;
-  diskReadMBs: number;
-  diskWriteMBs: number;
   diskUsedGB: number;
   diskTotalGB: number;
   disks?: { drive: string; usedGB: number; totalGB: number }[];
-  diskActivePct: number;
   nicName: string;
   nicLinkMbps: number;
-  packetsInPerSec: number;
-  packetsOutPerSec: number;
-  packetDrops: number;
+  /**
+   * `null` means "Windows did not give us this", and the page omits the reading
+   * rather than printing a stand-in. Every one of these used to hold a literal
+   * that the Windows poll never overwrote, so each showed the same figure on
+   * every machine for the life of the process: CPU 54 degC, GPU 46 degC / 34 W,
+   * VRAM 3.1 GB, Cached 6.4 GB, Swap 0.4 GB, 0 drops.
+   *
+   * CPU temperature is absent on purpose: ACPI thermal zones read UNAVAILABLE
+   * on consumer hardware, and every other source needs a kernel driver, which
+   * this app will not ship.
+   *
+   * The GPU figures come from nvidia-smi, which arrives with the NVIDIA display
+   * driver and so needs nothing installed on a machine that has an NVIDIA card.
+   * `gpuSensorSource` is null on every other machine, and the page hides the
+   * GPU view rather than drawing an empty chart.
+   */
+  ramCachedGB: number | null;
+  ramSwapGB: number | null;
+  gpuSensorSource: 'nvidia-smi' | null;
+  gpuPct: number | null;
+  gpuTempC: number | null;
+  gpuPowerW: number | null;
+  gpuClockMhz: number | null;
+  gpuMemClockMhz: number | null;
+  gpuFanPct: number | null;
+  vramUsedGB: number | null;
+  vramTotalGB: number | null;
+  /**
+   * Board and CPU sensors. Windows publishes none of these without a kernel
+   * driver, so they come from LibreHardwareMonitor if the user runs it and are
+   * null otherwise -- which is the ordinary case. `boardSensorSource` is the
+   * flag the page reads before showing any of them; GlassShark never requires
+   * a second app to be running.
+   */
+  boardSensorSource: 'librehardwaremonitor' | null;
+  cpuTempC: number | null;
+  cpuPackageW: number | null;
+  gpuHotSpotTempC: number | null;
+  vrmTempC: number | null;
+  pchTempC: number | null;
+  systemDriveTempC: number | null;
+  systemDriveName: string | null;
+  diskReadMBs: number | null;
+  diskWriteMBs: number | null;
+  packetsInPerSec: number | null;
+  packetsOutPerSec: number | null;
+  packetDrops: number | null;
   uptimeSeconds: number;
   history: HardwarePoint[];
   processes: ProcessResource[];
 }
 
+const IS_WINDOWS_DESKTOP =
+  typeof window !== 'undefined' && Boolean(window.glasssharkDesktop?.isWindows);
+
+/**
+ * Sixty sine-wave points, for the browser preview only.
+ *
+ * This used to seed the desktop app too, so a Windows user's first view of the
+ * Hardware page was a minute of invented history that real samples then pushed
+ * out one at a time. On the desktop the chart now starts empty and fills.
+ */
 function buildInitialHardwareHistory(): HardwarePoint[] {
+  if (IS_WINDOWS_DESKTOP) return [];
   const now = Date.now();
   const points: HardwarePoint[] = [];
   for (let i = 60; i >= 1; i--) {
@@ -78,15 +123,28 @@ function buildInitialHardwareHistory(): HardwarePoint[] {
   return points;
 }
 
+export interface MeasuredPacketCounters {
+  packetsInPerSec: number;
+  packetsOutPerSec: number;
+  packetDrops: number;
+}
+
 export function useHardwareMonitor(
   apps: NetworkApp[],
   currentInBps: number,
   currentOutBps: number,
-  isPaused: boolean
+  isPaused: boolean,
+  /**
+   * Adapter packet counters measured by the network poll. Passed in rather than
+   * queried again here: Get-NetAdapterStatistics costs about 470 ms and the
+   * network snapshot already deltas exactly these counters every 1200 ms.
+   */
+  packetCounters?: MeasuredPacketCounters | null
 ): HardwareSnapshot {
   const tickRef = useRef(0);
   const appsRef = useRef(apps);
   const trafficRef = useRef({ inBps: currentInBps, outBps: currentOutBps });
+  const packetCountersRef = useRef(packetCounters ?? null);
 
   useEffect(() => {
     appsRef.current = apps;
@@ -96,31 +154,93 @@ export function useHardwareMonitor(
     trafficRef.current = { inBps: currentInBps, outBps: currentOutBps };
   }, [currentInBps, currentOutBps]);
 
+  useEffect(() => {
+    packetCountersRef.current = packetCounters ?? null;
+  }, [packetCounters]);
+
   const [snapshot, setSnapshot] = useState<HardwareSnapshot>(() => {
     const hist = buildInitialHardwareHistory();
-    const last = hist[hist.length - 1];
+    const last = hist.length > 0 ? hist[hist.length - 1] : null;
+
+    // On the desktop every figure here is a placeholder that the first poll
+    // replaces, so none of them may be a plausible-looking number: anything the
+    // poll does not supply has to arrive as null and stay null.
+    if (IS_WINDOWS_DESKTOP) {
+      return {
+        cpuPct: 0,
+        cpuUserPct: 0,
+        cpuSysPct: 0,
+        cpuClockGhz: 0,
+        cores: [],
+        ramUsedGB: 0,
+        ramTotalGB: 0,
+        gpuName: '',
+        gpuSensorSource: null,
+        gpuPct: null,
+        gpuTempC: null,
+        gpuPowerW: null,
+        gpuClockMhz: null,
+        gpuMemClockMhz: null,
+        gpuFanPct: null,
+        vramUsedGB: null,
+        vramTotalGB: null,
+        boardSensorSource: null,
+        cpuTempC: null,
+        cpuPackageW: null,
+        gpuHotSpotTempC: null,
+        vrmTempC: null,
+        pchTempC: null,
+        systemDriveTempC: null,
+        systemDriveName: null,
+        ramCachedGB: null,
+        ramSwapGB: null,
+        diskReadMBs: null,
+        diskWriteMBs: null,
+        diskUsedGB: 0,
+        diskTotalGB: 0,
+        nicName: '',
+        nicLinkMbps: 0,
+        packetsInPerSec: null,
+        packetsOutPerSec: null,
+        packetDrops: null,
+        uptimeSeconds: 0,
+        history: hist,
+        processes: [],
+      };
+    }
+
     return {
-      cpuPct: last.cpuPct,
-      cpuUserPct: Math.round(last.cpuPct * 0.76),
-      cpuSysPct: Math.round(last.cpuPct * 0.24),
+      cpuPct: last!.cpuPct,
+      cpuUserPct: Math.round(last!.cpuPct * 0.76),
+      cpuSysPct: Math.round(last!.cpuPct * 0.24),
       cpuClockGhz: 4.18,
-      cpuTempC: 54,
       cores: [32, 24, 41, 18, 29, 21, 36, 15],
       ramUsedGB: 18.2,
       ramTotalGB: 32.0,
       ramCachedGB: 6.4,
       ramSwapGB: 0.4,
       gpuName: 'NVIDIA RTX 4070 Super',
-      gpuPct: last.gpuPct,
+      gpuSensorSource: 'nvidia-smi',
+      gpuPct: last!.gpuPct,
+      gpuTempC: 52,
+      gpuPowerW: 68,
+      gpuClockMhz: 1980,
+      gpuMemClockMhz: 10501,
+      gpuFanPct: 38,
       vramUsedGB: 3.1,
-      vramTotalGB: 12.0,
-      gpuTempC: 46,
-      gpuPowerW: 34,
-      diskReadMBs: last.diskReadMBs,
-      diskWriteMBs: last.diskWriteMBs,
+      vramTotalGB: 12,
+      boardSensorSource: 'librehardwaremonitor',
+      cpuTempC: 46,
+      cpuPackageW: 62,
+      gpuHotSpotTempC: 58,
+      vrmTempC: 41,
+      pchTempC: 55,
+      systemDriveTempC: 38,
+      systemDriveName: 'Samsung SSD 990 PRO 2TB',
+      diskReadMBs: last!.diskReadMBs,
+      diskWriteMBs: last!.diskWriteMBs,
       diskUsedGB: 642,
       diskTotalGB: 1000,
-      diskActivePct: 12,
       nicName: 'Intel I226-V 2.5GbE',
       nicLinkMbps: 2500,
       packetsInPerSec: 1180,
@@ -132,8 +252,7 @@ export function useHardwareMonitor(
     };
   });
 
-  const isWindowsDesktop =
-    typeof window !== 'undefined' && Boolean(window.glasssharkDesktop?.isWindows);
+  const isWindowsDesktop = IS_WINDOWS_DESKTOP;
 
   useEffect(() => {
     if (!isWindowsDesktop || isPaused) return;
@@ -179,35 +298,72 @@ export function useHardwareMonitor(
           };
         });
 
+        const num = (v: number | null | undefined): number | null =>
+          typeof v === 'number' && Number.isFinite(v) ? v : null;
+
+        const diskReadMBs = num(hw.diskReadMBs);
+        const diskWriteMBs = num(hw.diskWriteMBs);
+
+        // Measured by nvidia-smi, or null on a machine with no NVIDIA driver to
+        // ask. It was previously null on every machine, because the Windows
+        // per-engine counters cost ~4.8 s to read and nothing cheaper existed.
+        const gpuPct = num(hw.gpuPct);
+
         setSnapshot((prev) => {
           const nextPoint: HardwarePoint = {
             timestamp: now,
             cpuPct,
             ramPct,
-            gpuPct: prev.gpuPct,
-            diskReadMBs: 0,
-            diskWriteMBs: 0,
+            gpuPct,
+            diskReadMBs,
+            diskWriteMBs,
           };
           return {
             ...prev,
             cpuPct,
-            cpuUserPct: Math.round(cpuPct * 0.78),
-            cpuSysPct: Math.max(0, cpuPct - Math.round(cpuPct * 0.78)),
+            // Measured by the processor perf counters, not a fixed 78/22 split.
+            cpuUserPct: Math.min(100, Math.max(0, Math.round(hw.cpuUserPct ?? 0))),
+            cpuSysPct: Math.min(100, Math.max(0, Math.round(hw.cpuSysPct ?? 0))),
             cpuClockGhz: hw.cpuClockGhz || prev.cpuClockGhz,
-            cores: Array.from({ length: coreCount }, (_, i) =>
-              Math.min(100, Math.max(1, Math.round(cpuPct + Math.sin(now / 1500 + i) * 6)))
-            ),
+            // Real per-core figures. Previously cpuPct + sin(now / 1500 + i) * 6,
+            // which animated convincingly and meant nothing.
+            cores:
+              Array.isArray(hw.cores) && hw.cores.length > 0
+                ? hw.cores.map((c) => Math.min(100, Math.max(0, Math.round(c))))
+                : Array.from({ length: coreCount }, () => cpuPct),
             ramUsedGB,
             ramTotalGB,
+            ramCachedGB: num(hw.ramCachedGB),
+            ramSwapGB: num(hw.ramSwapGB),
             gpuName: hw.gpuName || prev.gpuName,
-            vramTotalGB: hw.vramTotalGB || prev.vramTotalGB,
+            gpuSensorSource: hw.gpuSensorSource ?? null,
+            gpuPct,
+            gpuTempC: num(hw.gpuTempC),
+            gpuPowerW: num(hw.gpuPowerW),
+            gpuClockMhz: num(hw.gpuClockMhz),
+            gpuMemClockMhz: num(hw.gpuMemClockMhz),
+            gpuFanPct: num(hw.gpuFanPct),
+            vramUsedGB: num(hw.vramUsedGB),
+            vramTotalGB: num(hw.vramTotalGB),
+            boardSensorSource: hw.boardSensorSource ?? null,
+            cpuTempC: num(hw.cpuTempC),
+            cpuPackageW: num(hw.cpuPackageW),
+            gpuHotSpotTempC: num(hw.gpuHotSpotTempC),
+            vrmTempC: num(hw.vrmTempC),
+            pchTempC: num(hw.pchTempC),
+            systemDriveTempC: num(hw.systemDriveTempC),
+            systemDriveName: hw.systemDriveName ?? null,
+            diskReadMBs,
+            diskWriteMBs,
             diskUsedGB: hw.diskUsedGB || prev.diskUsedGB,
             diskTotalGB: hw.diskTotalGB || prev.diskTotalGB,
             disks: Array.isArray(hw.disks) && hw.disks.length > 0 ? hw.disks : prev.disks,
             nicName: hw.nicName || prev.nicName,
             nicLinkMbps: hw.nicLinkMbps || prev.nicLinkMbps,
-            packetsInPerSec: Math.round(inBps / 920),
-            packetsOutPerSec: Math.round(outBps / 780),
+            // Measured adapter counters, carried in from the network poll.
+            packetsInPerSec: packetCountersRef.current?.packetsInPerSec ?? null,
+            packetsOutPerSec: packetCountersRef.current?.packetsOutPerSec ?? null,
+            packetDrops: packetCountersRef.current?.packetDrops ?? null,
             uptimeSeconds: hw.uptimeSeconds || prev.uptimeSeconds,
             history: [...prev.history, nextPoint].slice(-60),
             processes,
@@ -368,20 +524,30 @@ export function useHardwareMonitor(
           cpuUserPct,
           cpuSysPct,
           cpuClockGhz: Number((3.65 + (cpuPct / 100) * 1.45).toFixed(2)),
-          cpuTempC: Math.round(44 + cpuPct * 0.34),
           cores,
           ramUsedGB,
           ramCachedGB: Number((6.2 + Math.cos(t * 0.05) * 0.3).toFixed(1)),
           gpuPct,
+          // Tracked off utilization so the preview reads as one coherent card.
+          // The memory clock is left alone on purpose: a real card pins it to a
+          // P-state, so a constant is the accurate shape.
+          gpuTempC: Math.round(44 + (gpuPct / 100) * 26),
+          gpuPowerW: Math.round(38 + (gpuPct / 100) * 180),
+          gpuClockMhz: Math.round(1200 + (gpuPct / 100) * 1500),
+          gpuFanPct: Math.round(30 + (gpuPct / 100) * 45),
+          // Board sensors track their loads for the same reason.
+          cpuTempC: Math.round(38 + (cpuPct / 100) * 34),
+          cpuPackageW: Math.round(22 + (cpuPct / 100) * 130),
+          gpuHotSpotTempC: Math.round(52 + (gpuPct / 100) * 28),
+          vrmTempC: Math.round(36 + (cpuPct / 100) * 18),
           vramUsedGB: Number((3.0 + (gpuPct / 100) * 1.6).toFixed(1)),
-          gpuTempC: Math.round(41 + gpuPct * 0.28),
-          gpuPowerW: Math.round(24 + gpuPct * 1.35),
           diskReadMBs,
           diskWriteMBs,
-          diskActivePct: Math.min(100, Math.round((diskReadMBs + diskWriteMBs) * 0.45)),
           packetsInPerSec: Math.round(inBps / 920),
           packetsOutPerSec: Math.round(outBps / 780),
-          packetDrops: prev.packetDrops + (Math.random() < 0.04 && activeThreats.length > 0 ? 1 : 0),
+          packetDrops:
+            (prev.packetDrops ?? 0) +
+            (Math.random() < 0.04 && activeThreats.length > 0 ? 1 : 0),
           uptimeSeconds: prev.uptimeSeconds + 1,
           history: nextHistory,
           processes: processRows,

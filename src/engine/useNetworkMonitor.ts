@@ -21,6 +21,7 @@ import {
   TrafficPoint,
 } from '../types/network';
 import type { EeroNodeInfo, EeroStatus, EeroSyncResult, WindowsVpnStatus } from '../types/desktop';
+import type { ByteAccounting } from './windowsLiveAdapter';
 import {
   buildWindowsRuleId,
   getDeviceMetaKey,
@@ -720,6 +721,28 @@ export function useNetworkMonitor() {
     interfaceIp: '',
   });
 
+  /**
+   * Where the adapter's bytes went, from the live merge. Null until the first
+   * Windows poll, and null forever in the browser build, which has no bridge —
+   * so a consumer must treat null as "no accounting to show", not as zeros.
+   */
+  const [byteAccounting, setByteAccounting] = useState<ByteAccounting | null>(null);
+
+  /**
+   * Adapter packet counters, measured in the bridge and passed straight through.
+   *
+   * The Hardware page used to derive these from bytes with assumed packet sizes
+   * (inBps / 920) and to invent drops at random, while the bridge was already
+   * deltaing the real unicast and discard counters for the byte-accounting
+   * path. Nothing needed measuring that was not measured already -- it only
+   * needed carrying to the page that displays it.
+   */
+  const [packetCounters, setPacketCounters] = useState<{
+    packetsInPerSec: number;
+    packetsOutPerSec: number;
+    packetDrops: number;
+  } | null>(null);
+
   const [firewallMode, setFirewallModeState] = useState<FirewallMode>(
     persisted.current?.firewallMode === 'block-all' ? 'block-all' : 'click-to-block'
   );
@@ -1124,6 +1147,38 @@ export function useNetworkMonitor() {
         );
         frameCounterRef.current += merged.frames.length;
 
+        // Replace only when something a reader would notice has changed, so a
+        // steady state does not re-render the breakdown every second.
+        setByteAccounting((prev) =>
+          prev &&
+          prev.source === merged.accounting.source &&
+          prev.measuredInBps === merged.accounting.measuredInBps &&
+          prev.measuredOutBps === merged.accounting.measuredOutBps &&
+          prev.protocolInBps === merged.accounting.protocolInBps &&
+          prev.protocolOutBps === merged.accounting.protocolOutBps &&
+          prev.totalInBps === merged.accounting.totalInBps &&
+          prev.totalOutBps === merged.accounting.totalOutBps &&
+          prev.lost === merged.accounting.lost &&
+          prev.rowsTruncated === merged.accounting.rowsTruncated &&
+          prev.reason === merged.accounting.reason
+            ? prev
+            : merged.accounting
+        );
+
+        setPacketCounters((prev) => {
+          const next = {
+            packetsInPerSec: Math.max(0, Number(snapshot.packetsInPerSec) || 0),
+            packetsOutPerSec: Math.max(0, Number(snapshot.packetsOutPerSec) || 0),
+            packetDrops: Math.max(0, Number(snapshot.packetDrops) || 0),
+          };
+          return prev &&
+            prev.packetsInPerSec === next.packetsInPerSec &&
+            prev.packetsOutPerSec === next.packetsOutPerSec &&
+            prev.packetDrops === next.packetDrops
+            ? prev
+            : next;
+        });
+
         const perAppIn: Record<string, number> = {};
         const perAppOut: Record<string, number> = {};
         for (const a of merged.apps) {
@@ -1521,6 +1576,8 @@ export function useNetworkMonitor() {
               ...host,
               inBps: hIn,
               outBps: hOut,
+              inBytes: host.inBytes + hIn,
+              outBytes: host.outBytes + hOut,
               totalBytes: host.totalBytes + hIn + hOut,
               lastActive: now,
             };
@@ -2126,6 +2183,9 @@ export function useNetworkMonitor() {
         actionTaken = 'alerted-allowed';
       }
 
+      const threatInBytes = Math.round(
+        scenario.outBps * 3 * (scenario.inBps / Math.max(1, scenario.inBps + scenario.outBps))
+      );
       const threatHost: RemoteHost = {
         id: `h-${uniqueId}`,
         ip: scenario.remoteIp,
@@ -2137,6 +2197,10 @@ export function useNetworkMonitor() {
         protocol: scenario.protocol,
         inBps: initialState === 'allowed' ? scenario.inBps : 0,
         outBps: initialState === 'allowed' ? scenario.outBps : 0,
+        // Split by this scenario's own rates, so the two columns stay
+        // consistent with the traffic it claims to be making.
+        inBytes: initialState === 'allowed' ? threatInBytes : 0,
+        outBytes: initialState === 'allowed' ? scenario.outBps * 3 - threatInBytes : 0,
         totalBytes: initialState === 'allowed' ? scenario.outBps * 3 : 0,
         suspicious: scenario.tier === 'high-confidence',
         lastActive: now,
@@ -2742,6 +2806,8 @@ export function useNetworkMonitor() {
     isWindowsDesktop,
     isAdmin,
     vpnStatus,
+    byteAccounting,
+    packetCounters,
     desktopError,
     relaunchAsAdmin,
     clearDesktopError,

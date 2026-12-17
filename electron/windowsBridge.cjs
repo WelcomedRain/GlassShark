@@ -7,6 +7,9 @@ const os = require('os');
 const path = require('path');
 const lanDiscovery = require('./lanDiscovery.cjs');
 const { geoIpResolver } = require('./geoIp.cjs');
+const etwHelper = require('./etwHelper.cjs');
+const nvidiaSensors = require('./nvidiaSensors.cjs');
+const lhmSensors = require('./lhmSensors.cjs');
 
 const VPN_ADAPTER_PATTERNS = [
   { re: /nordlynx|nordvpn/i, provider: 'NordVPN' },
@@ -198,6 +201,8 @@ $adapters = @(Get-NetAdapterStatistics | ForEach-Object {
     txBytes = [double]$_.SentBytes
     rxUnicast = [double]$_.ReceivedUnicastPackets
     txUnicast = [double]$_.SentUnicastPackets
+    rxDiscarded = [double]$_.ReceivedDiscardedPackets
+    txDiscarded = [double]$_.OutboundDiscardedPackets
   }
 })
 
@@ -306,8 +311,32 @@ $result | ConvertTo-Json -Depth 5 -Compress
 const HARDWARE_SNAPSHOT_PS = `
 $ErrorActionPreference = 'SilentlyContinue'
 
-$cpuObj = Get-CimInstance Win32_Processor | Select-Object -First 1
+# Processor load, the user/kernel split, per-core utilisation and the effective
+# clock all come out of one perf class. Win32_Processor.LoadPercentage used to
+# supply the load on its own: measured 2026-12-13 it cost 1124 ms of a 2500 ms
+# poll against 384 ms for this class, and carried no split and no per-core
+# figures, so the page synthesized both.
+$procInfo = @(Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation)
+$cpuTotal = $procInfo | Where-Object { $_.Name -eq '_Total' } | Select-Object -First 1
+$coreObjs = @($procInfo |
+  Where-Object { $_.Name -ne '_Total' -and $_.Name -notlike '*,_Total' } |
+  Sort-Object { [int](($_.Name -split ',')[-1]) })
+
 $osObj = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1
+
+# Cumulative byte counters, deltaed against the previous poll in the bridge the
+# same way adapter bytes already are. The formatted PerfDisk class reads zero on
+# a one-shot query and Get-Counter costs about a second per counter, so neither
+# is usable inside a 2500 ms poll.
+$diskPerf = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter "Name='_Total'"
+
+# Standby + modified is what Task Manager calls "Cached".
+$memPerf = Get-CimInstance Win32_PerfRawData_PerfOS_Memory
+
+# Real VRAM in use. Win32_VideoController.AdapterRAM is NOT a substitute: it is a
+# 32-bit field and reported 4.29 GB for a 24 GB RTX 4090 on 2026-12-13, so no
+# VRAM total is published at all rather than a wrong one.
+$gpuMem = @(Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUAdapterMemory)
 $gpuObj = Get-CimInstance Win32_VideoController | Where-Object { $_.Name -and $_.Name -notmatch 'Virtual|Remote|Basic Display|Parsec|Meta' } | Sort-Object AdapterRAM -Descending | Select-Object -First 1
 if ($null -eq $gpuObj) { $gpuObj = Get-CimInstance Win32_VideoController | Sort-Object AdapterRAM -Descending | Select-Object -First 1 }
 $diskObjs = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Sort-Object DeviceID | ForEach-Object {
@@ -350,18 +379,71 @@ if ($nicObj -and $nicObj.LinkSpeed) {
   elseif ($nicObj.LinkSpeed -match '([0-9\\.]+)\\s*Mbps') { $linkMbps = [int]([double]$Matches[1]) }
 }
 
+# Formatted percentage counters are each rounded independently, and idle time can
+# come back a shade over 100, so every one of these is clamped. Without it a quiet
+# machine yields negative per-core bars -- measured at -8% on 2026-12-13.
+function Clamp-Pct([object]$v) {
+  if ($null -eq $v) { return 0 }
+  return [int][math]::Round([math]::Min(100, [math]::Max(0, [double]$v)))
+}
+
+$cpuPctVal = if ($cpuTotal) { Clamp-Pct (100 - [double]$cpuTotal.PercentIdleTime) } else { 0 }
+$cpuUserVal = if ($cpuTotal) { Clamp-Pct $cpuTotal.PercentUserTime } else { 0 }
+$cpuSysVal = if ($cpuTotal) { Clamp-Pct $cpuTotal.PercentPrivilegedTime } else { 0 }
+
+# Base frequency times the performance ratio is the effective clock, so boost
+# shows up instead of the nameplate number.
+$cpuClockVal = 0
+if ($cpuTotal -and $cpuTotal.ProcessorFrequency) {
+  $perfRatio = if ($cpuTotal.PercentProcessorPerformance) { [double]$cpuTotal.PercentProcessorPerformance } else { 100 }
+  $cpuClockVal = [math]::Round(((([double]$cpuTotal.ProcessorFrequency) * $perfRatio / 100) / 1000), 2)
+}
+
+$corePcts = @($coreObjs | ForEach-Object { Clamp-Pct (100 - [double]$_.PercentIdleTime) })
+
+$cachedGB = $null
+if ($memPerf) {
+  $standby = [double]$memPerf.StandbyCacheCoreBytes + [double]$memPerf.StandbyCacheNormalPriorityBytes + [double]$memPerf.StandbyCacheReserveBytes
+  $cachedGB = [math]::Round((($standby + [double]$memPerf.ModifiedPageListBytes) / 1GB), 1)
+}
+
+$swapGB = $null
+if ($osObj.SizeStoredInPagingFiles) {
+  $swapUsedKB = [double]$osObj.SizeStoredInPagingFiles - [double]$osObj.FreeSpaceInPagingFiles
+  $swapGB = [math]::Round(([math]::Max(0, $swapUsedKB) / 1MB), 2)
+}
+
+# The adapter actually holding dedicated memory is the discrete GPU; integrated
+# and virtual adapters report zero.
+$vramUsedVal = $null
+if ($gpuMem.Count -gt 0) {
+  $maxDedicated = ($gpuMem | Measure-Object -Property DedicatedUsage -Maximum).Maximum
+  if ($null -ne $maxDedicated -and $maxDedicated -gt 0) {
+    $vramUsedVal = [math]::Round(([double]$maxDedicated / 1GB), 1)
+  }
+}
+
 $result = [PSCustomObject]@{
   timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-  cpuPct = if ($null -ne $cpuObj.LoadPercentage) { [int]$cpuObj.LoadPercentage } else { 0 }
-  cpuClockGhz = if ($cpuObj.CurrentClockSpeed) { [math]::Round(([double]$cpuObj.CurrentClockSpeed / 1000), 2) } else { 3.2 }
-  cpuCores = if ($cpuObj.NumberOfLogicalProcessors) { [int]$cpuObj.NumberOfLogicalProcessors } else { 8 }
+  cpuPct = $cpuPctVal
+  cpuUserPct = $cpuUserVal
+  cpuSysPct = $cpuSysVal
+  cpuClockGhz = $cpuClockVal
+  cpuCores = if ($coreObjs.Count -gt 0) { $coreObjs.Count } else { 0 }
+  cores = $corePcts
   ramUsedGB = $usedRamGB
   ramTotalGB = $totalRamGB
+  ramCachedGB = $cachedGB
+  ramSwapGB = $swapGB
   gpuName = if ($gpuObj.Name) { $gpuObj.Name } else { 'Windows Display Adapter' }
-  vramTotalGB = if ($gpuObj.AdapterRAM -and $gpuObj.AdapterRAM -gt 0) { [math]::Round(([double]$gpuObj.AdapterRAM / 1GB), 1) } else { 4.0 }
+  vramUsedGB = $vramUsedVal
   diskUsedGB = $diskUsedGB
   diskTotalGB = $diskTotalGB
   disks = $diskObjs
+  diskReadBytesTotal = if ($diskPerf) { [double]$diskPerf.DiskReadBytesPersec } else { $null }
+  diskWriteBytesTotal = if ($diskPerf) { [double]$diskPerf.DiskWriteBytesPersec } else { $null }
+  diskPerfTimestamp = if ($diskPerf) { [double]$diskPerf.Timestamp_PerfTime } else { $null }
+  diskPerfFrequency = if ($diskPerf) { [double]$diskPerf.Frequency_PerfTime } else { $null }
   nicName = if ($nicObj.InterfaceDescription) { $nicObj.InterfaceDescription } else { 'Windows Network Adapter' }
   nicLinkMbps = $linkMbps
   uptimeSeconds = $uptimeSec
@@ -460,6 +542,21 @@ if ($exe -and (Test-Path -LiteralPath $exe)) {
 
 const NETWORK_SNAPSHOT_B64 = encodePsCommand(NETWORK_SNAPSHOT_PS);
 const HARDWARE_SNAPSHOT_B64 = encodePsCommand(HARDWARE_SNAPSHOT_PS);
+
+/**
+ * The model of the drive behind the system volume, so the
+ * LibreHardwareMonitor reader can pick its temperature out of the several a
+ * machine reports. Measured at 1.5 s, which is why it runs once per process
+ * and off the poll path rather than joining the hardware script.
+ */
+const SYSTEM_DRIVE_PS = `
+$letter = ($env:SystemDrive).TrimEnd(':')
+$disk = Get-Partition -DriveLetter $letter -ErrorAction SilentlyContinue |
+  Get-Disk -ErrorAction SilentlyContinue |
+  Select-Object -First 1
+if ($disk) { $disk.FriendlyName } else { '' }
+`;
+const SYSTEM_DRIVE_B64 = encodePsCommand(SYSTEM_DRIVE_PS);
 const LAN_NEIGHBOR_SCAN_B64 = encodePsCommand(LAN_NEIGHBOR_SCAN_PS);
 const ELEVATE_SELF_B64 = encodePsCommand(ELEVATE_SELF_PS);
 
@@ -469,6 +566,7 @@ const ELEVATE_SELF_B64 = encodePsCommand(ELEVATE_SELF_PS);
 
 let prevAdapterSample = null; // { timestamp, rxBytes, txBytes, rxPackets, txPackets }
 let prevProcCpuSample = new Map(); // pid -> { timestamp, cpuSec }
+let prevDiskSample = null; // { perfTs, readTotal, writeTotal } -- cumulative disk bytes
 let historyStoreRef = null;
 const signatureCache = new Map(); // exePath -> { signed: boolean, publisher: string, checkedAt: number }
 
@@ -568,6 +666,11 @@ async function pollNetworkSnapshot() {
   if (!IS_WINDOWS) {
     return { supported: false, platform: process.platform };
   }
+  // Started on the first poll rather than at app launch, so an app that never
+  // shows network data never spawns a child. Idempotent, and a standard-account
+  // user costs exactly one spawn: the helper exits not_elevated and is not
+  // retried.
+  etwHelper.start({ intervalMs: 1000 });
   const nowCheck = Date.now();
   if (cachedNetworkSnapshot && nowCheck - cachedNetworkSnapshotAt < 1000) {
     return cachedNetworkSnapshot;
@@ -609,11 +712,15 @@ async function pollNetworkSnapshotInternal() {
   let txBytes = 0;
   let rxPackets = 0;
   let txPackets = 0;
+  // Discards are cumulative since the adapter came up, so this is a lifetime
+  // count, not a rate. The page labels it accordingly.
+  let packetDrops = 0;
   for (const a of adapters) {
     rxBytes += Number(a.rxBytes) || 0;
     txBytes += Number(a.txBytes) || 0;
     rxPackets += Number(a.rxUnicast) || 0;
     txPackets += Number(a.txUnicast) || 0;
+    packetDrops += (Number(a.rxDiscarded) || 0) + (Number(a.txDiscarded) || 0);
   }
 
   let totalInBps = 0;
@@ -665,6 +772,18 @@ async function pollNetworkSnapshotInternal() {
     });
   }
 
+  // Drain the helper's accumulated bytes EVERY poll, whether or not they get
+  // used. Leaving them to pile up would mean the first poll after ETW
+  // recovers credits an app with minutes of traffic in one second.
+  //
+  // They are only credited when ETW is actually delivering. Otherwise the
+  // drained bytes cover part of the interval while the NIC delta covers all
+  // of it, and crediting both would count the same traffic twice -- so the
+  // drain is dropped and the delta apportioned instead.
+  const etwLive = etwSnapshot();
+  const etwDrained = etwDrain();
+  const measured = etwLive.available ? etwDrained : null;
+
   // Record measured NIC counter deltas into persistent main-process history store
   if (historyStoreRef && typeof historyStoreRef.recordSample === 'function') {
     try {
@@ -673,6 +792,7 @@ async function pollNetworkSnapshotInternal() {
         adapters,
         connections,
         processes: enrichedProcesses,
+        measured,
       });
     } catch {
       // Never allow history persistence to interrupt live telemetry
@@ -746,22 +866,92 @@ async function pollNetworkSnapshotInternal() {
     totalOutBps,
     packetsInPerSec,
     packetsOutPerSec,
+    packetDrops,
     connections: enrichedConnections,
     processes: enrichedProcesses,
     dnsCache,
     neighbors,
     firewallRules,
+    // Measured per-process bytes from the ETW helper, or the reason there are
+    // none. ADDITIVE: nothing above this line changes behaviour, and no existing
+    // consumer reads it. Phase 3 is where windowsLiveAdapter stops apportioning
+    // adapter totals by socket share and starts looking these up, with the
+    // estimate path kept for `available: false`.
+    etw: etwLive,
   };
+}
+
+/**
+ * Never let a helper problem break the snapshot the rest of the app depends on.
+ * A thrown error here would take down firewall state, the process list and the
+ * connection table along with it, to report that one optional measurement is
+ * unavailable.
+ */
+function etwDrain() {
+  try {
+    return etwHelper.drainAccounting();
+  } catch {
+    return { byPid: [], in: 0, out: 0 };
+  }
+}
+
+function etwSnapshot() {
+  try {
+    return etwHelper.getSnapshot();
+  } catch (err) {
+    return {
+      available: false,
+      phase: 'error',
+      reason: 'bridge_error',
+      detail: err && err.message ? err.message : String(err),
+      rows: [],
+      rowsTruncated: false,
+      lost: 0,
+    };
+  }
 }
 
 let cachedHardwareSnapshot = null;
 let cachedHardwareSnapshotAt = 0;
 let inFlightHardwarePoll = null;
+let systemDriveLookupStarted = false;
+
+/**
+ * Find the drive behind the system volume, once, and hand it to the
+ * LibreHardwareMonitor reader. Deliberately fire-and-forget: the readings it
+ * unlocks are optional, so a failure here must not fail or delay a poll.
+ */
+function ensureSystemDriveModel() {
+  if (systemDriveLookupStarted) return;
+  systemDriveLookupStarted = true;
+  execFileSafe(
+    POWERSHELL_EXE,
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', SYSTEM_DRIVE_B64],
+    { timeout: 10000 }
+  )
+    .then(({ stdout }) => {
+      const model = String(stdout || '').trim();
+      if (model) lhmSensors.setSystemDriveModel(model);
+    })
+    .catch(() => {
+      // No model means the drive temperature stays null, which is the same
+      // thing the page shows when LibreHardwareMonitor is not running.
+    });
+}
 
 async function pollHardwareSnapshot() {
   if (!IS_WINDOWS) {
     return { supported: false, platform: process.platform };
   }
+  // Same bargain as the ETW helper: started on the first poll rather than at
+  // launch, so an app that never opens the Hardware page never spawns it, and
+  // a machine with no NVIDIA driver pays exactly one failed spawn before
+  // settling into unavailable for good.
+  nvidiaSensors.start({ intervalMs: 2000 });
+  // Optional, and on its own timer: a machine without LibreHardwareMonitor
+  // pays one refused loopback connection every 30 seconds and nothing else.
+  ensureSystemDriveModel();
+  lhmSensors.start({});
   const nowCheck = Date.now();
   if (cachedHardwareSnapshot && nowCheck - cachedHardwareSnapshotAt < 1800) {
     return cachedHardwareSnapshot;
@@ -817,16 +1007,109 @@ async function pollHardwareSnapshotInternal() {
     }
   }
 
+  /**
+   * Disk throughput, deltaed from the cumulative counters.
+   *
+   * The script reports totals, not rates, and the perf timestamp travels with
+   * them so the elapsed time is the one the counters were actually sampled
+   * over rather than wall-clock between polls. The first poll has nothing to
+   * subtract from and reports null, which the page shows as "collecting".
+   */
+  let diskReadMBs = null;
+  let diskWriteMBs = null;
+  const readTotal = Number(raw.diskReadBytesTotal);
+  const writeTotal = Number(raw.diskWriteBytesTotal);
+  const perfTs = Number(raw.diskPerfTimestamp);
+  const perfFreq = Number(raw.diskPerfFrequency);
+  if (
+    Number.isFinite(readTotal) &&
+    Number.isFinite(writeTotal) &&
+    Number.isFinite(perfTs) &&
+    Number.isFinite(perfFreq) &&
+    perfFreq > 0
+  ) {
+    const prev = prevDiskSample;
+    if (prev && perfTs > prev.perfTs && readTotal >= prev.readTotal && writeTotal >= prev.writeTotal) {
+      const dtSec = (perfTs - prev.perfTs) / perfFreq;
+      if (dtSec > 0.05) {
+        diskReadMBs = Math.round(((readTotal - prev.readTotal) / dtSec / 1048576) * 10) / 10;
+        diskWriteMBs = Math.round(((writeTotal - prev.writeTotal) / dtSec / 1048576) * 10) / 10;
+      }
+    }
+    prevDiskSample = { perfTs, readTotal, writeTotal };
+  }
+
+  const coreList = asArray(raw.cores)
+    .map((c) => Math.min(100, Math.max(0, Number(c) || 0)))
+    .slice(0, 128);
+
+  const numOrNull = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
+  /**
+   * GPU sensors.
+   *
+   * Everything here comes from nvidia-smi or is null -- there is no partial
+   * credit. Utilization, temperature, board power and clocks have no other
+   * source on Windows that this app is willing to use: the per-engine counters
+   * cost ~4.8 s to read, and everything else needs a kernel driver.
+   *
+   * VRAM is the one field with two sources. The GPU adapter memory counter
+   * measured in agreement with nvidia-smi (2.15 vs 2.10 GiB on the same card),
+   * so it stays as the fallback for used VRAM on a non-NVIDIA machine. The
+   * *total* has only one trustworthy source: Win32_VideoController.AdapterRAM
+   * reported 4.29 GB for a 24 GB card, so without nvidia-smi this app publishes
+   * no total at all rather than a wrong one.
+   *
+   * nvidia-smi reports mebibytes; PowerShell's 1GB is also binary, so the two
+   * paths land in the same unit.
+   */
+  const gpuSensors = nvidiaSensors.getSnapshot();
+  const gpu = gpuSensors.available ? gpuSensors.primary : null;
+  const mibToGb = (mib) => (mib === null || mib === undefined ? null : Math.round((mib / 1024) * 10) / 10);
+
+  /**
+   * Board and CPU sensors, if the user runs LibreHardwareMonitor. All null
+   * otherwise, and that is the ordinary case -- these readings are a bonus for
+   * someone who already runs it, never a requirement. See lhmSensors.cjs for
+   * why Windows itself cannot supply any of them.
+   */
+  const lhm = lhmSensors.getSnapshot();
+
   return {
     supported: true,
     timestamp: now,
     cpuPct: Math.min(100, Math.max(0, Number(raw.cpuPct) || 0)),
-    cpuClockGhz: Number(raw.cpuClockGhz) || 3.2,
+    cpuUserPct: Math.min(100, Math.max(0, Number(raw.cpuUserPct) || 0)),
+    cpuSysPct: Math.min(100, Math.max(0, Number(raw.cpuSysPct) || 0)),
+    cpuClockGhz: Number(raw.cpuClockGhz) || 0,
     cpuCores: logicalCores,
+    cores: coreList,
     ramUsedGB: Number(raw.ramUsedGB) || 0,
     ramTotalGB: Number(raw.ramTotalGB) || 16,
-    gpuName: String(raw.gpuName || 'Windows Display Adapter'),
-    vramTotalGB: Number(raw.vramTotalGB) || 4,
+    ramCachedGB: numOrNull(raw.ramCachedGB),
+    ramSwapGB: numOrNull(raw.ramSwapGB),
+    gpuName: gpu ? gpu.name : String(raw.gpuName || 'Windows Display Adapter'),
+    gpuSensorSource: gpu ? 'nvidia-smi' : null,
+    gpuSensorReason: gpu ? null : gpuSensors.reason,
+    gpuCount: gpuSensors.gpuCount,
+    gpuPct: gpu ? gpu.utilizationPct : null,
+    gpuTempC: gpu ? gpu.temperatureC : null,
+    gpuPowerW: gpu ? gpu.powerW : null,
+    gpuClockMhz: gpu ? gpu.clockMhz : null,
+    gpuMemClockMhz: gpu ? gpu.memClockMhz : null,
+    gpuFanPct: gpu ? gpu.fanPct : null,
+    vramUsedGB: gpu ? mibToGb(gpu.vramUsedMB) : numOrNull(raw.vramUsedGB),
+    vramTotalGB: gpu ? mibToGb(gpu.vramTotalMB) : null,
+    boardSensorSource: lhm.available ? 'librehardwaremonitor' : null,
+    cpuTempC: lhm.cpuPackageTempC,
+    cpuPackageW: lhm.cpuPackageW,
+    gpuHotSpotTempC: lhm.gpuHotSpotTempC,
+    vrmTempC: lhm.vrmTempC,
+    pchTempC: lhm.pchTempC,
+    systemDriveTempC: lhm.systemDriveTempC,
+    systemDriveName: lhm.systemDriveName,
+    diskReadMBs,
+    diskWriteMBs,
     diskUsedGB: Number(raw.diskUsedGB) || 0,
     diskTotalGB: Number(raw.diskTotalGB) || 512,
     disks: asArray(raw.disks)
@@ -1078,6 +1361,9 @@ module.exports = {
   IS_WINDOWS,
   checkAdminPrivileges,
   pollNetworkSnapshot,
+  stopEtwHelper: etwHelper.stop,
+  stopGpuSensors: nvidiaSensors.stop,
+  stopBoardSensors: lhmSensors.stop,
   pollHardwareSnapshot,
   scanLanNeighbors,
   blockAppInFirewall,
