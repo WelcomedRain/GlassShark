@@ -24,6 +24,12 @@ interface TrafficGraphCanvasProps {
   tokens: ThemeTokens;
   height?: number;
   fillHeight?: boolean;
+  /**
+   * Freeze the scrolling time window. The series itself is already frozen
+   * upstream when paused, so without this the window keeps advancing over
+   * stationary data and the graph still appears to scroll.
+   */
+  isPaused?: boolean;
   selectedMarkerId?: string | null;
   onSelectApp: (appId: string) => void;
   onSelectAlertMarker?: (marker: TrafficEventMarker) => void;
@@ -84,6 +90,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
   tokens,
   height = 300,
   fillHeight = false,
+  isPaused = false,
   selectedMarkerId = null,
   onSelectApp,
   onSelectAlertMarker,
@@ -402,7 +409,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
   // Lightweight ~30fps strictly monotonic real-time clock across ALL time ranges (5m, 15m, 1h, 24h).
   // Never freezes at 2.5s (allows up to 15s between polls) and NEVER jumps backwards.
   useEffect(() => {
-    if (hoverIdx !== null || displayPoints.length < 2 || !latestPointTs) {
+    if (isPaused || hoverIdx !== null || displayPoints.length < 2 || !latestPointTs) {
       return;
     }
     const reducedMotion =
@@ -427,7 +434,7 @@ export const TrafficGraphCanvas: React.FC<TrafficGraphCanvasProps> = ({
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [hoverIdx, displayPoints.length, latestPointTs]);
+  }, [isPaused, hoverIdx, displayPoints.length, latestPointTs]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

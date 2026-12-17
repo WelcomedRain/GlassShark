@@ -28,7 +28,15 @@ export const ThreatExplanationPanel: React.FC<ThreatExplanationPanelProps> = ({
     >
       {/* Bottom-Line Summary + Recommendation */}
       <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200/80 pb-2.5 dark:border-white/[0.07]">
-        <div className="flex items-start gap-2 min-w-0 flex-1">
+        {/*
+          grow + an explicit basis, not flex-1. `flex-1` sets flex-basis to 0,
+          so this column never counts as needing room: the wrapping container
+          keeps it on one line and shrinks it to whatever the badge and the
+          recommendation leave over. A long recommendation then squeezes the
+          summary into a few characters a line. With a real basis the right
+          block wraps beneath instead.
+        */}
+        <div className="flex items-start gap-2 min-w-0 grow basis-72">
           {isBlockRec ? (
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
           ) : (

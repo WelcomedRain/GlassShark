@@ -1518,6 +1518,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
             focusedAppId={focusedAppId}
             tokens={tokens}
             fillHeight
+            isPaused={isPaused}
             selectedMarkerId={activeMarkerKey}
             onSelectApp={onInspectApp}
             onSelectAlertMarker={handleSelectAlertMarker}
@@ -1550,6 +1551,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
                   focusedAppId={focusedAppId}
                   tokens={tokens}
                   fillHeight
+                  isPaused={isPaused}
                   selectedMarkerId={activeMarkerKey}
                   onSelectApp={onInspectApp}
                   onSelectAlertMarker={handleSelectAlertMarker}
@@ -1592,6 +1594,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
             focusedAppId={focusedAppId}
             tokens={tokens}
             fillHeight
+            isPaused={isPaused}
             selectedMarkerId={activeMarkerKey}
             onSelectApp={onInspectApp}
             onSelectAlertMarker={handleSelectAlertMarker}
