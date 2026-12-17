@@ -138,4 +138,23 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
     ipcRenderer.invoke('glassshark:set-start-with-windows', { enabled: Boolean(enabled) }),
   setElevatedStartup: (enabled) =>
     ipcRenderer.invoke('glassshark:set-elevated-startup', { enabled: Boolean(enabled) }),
+
+  decisionNotesGetAll: () => ipcRenderer.invoke('glassshark:decision-notes-get-all'),
+  decisionNotesSet: (key, note) =>
+    ipcRenderer.invoke('glassshark:decision-notes-set', {
+      key: String(key || ''),
+      text: String((note && note.text) || ''),
+      appName: String((note && note.appName) || ''),
+      path: String((note && note.path) || ''),
+      decision: String((note && note.decision) || 'noted'),
+    }),
+  decisionNotesRemove: (key) =>
+    ipcRenderer.invoke('glassshark:decision-notes-remove', { key: String(key || '') }),
+  onDecisionNotesChanged: (callback) => {
+    const listener = (_event, payload) => {
+      if (typeof callback === 'function') callback(payload);
+    };
+    ipcRenderer.on('glassshark:decision-notes-changed', listener);
+    return () => ipcRenderer.removeListener('glassshark:decision-notes-changed', listener);
+  },
 });

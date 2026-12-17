@@ -54,6 +54,7 @@ import { UsageView } from './components/UsageView';
 import { WorldMapView } from './components/WorldMapView';
 import { useHardwareMonitor } from './engine/useHardwareMonitor';
 import { useNetworkMonitor } from './engine/useNetworkMonitor';
+import { useDecisionNotes } from './engine/useDecisionNotes';
 import { usePersistentState } from './hooks/usePersistentState';
 import { ActiveTab } from './types/network';
 import type { AiAnalystConfig } from './types/desktop';
@@ -189,6 +190,7 @@ export default function App() {
     typeof window !== 'undefined' && Boolean(window.glasssharkDesktop?.isDesktop);
 
   const monitor = useNetworkMonitor();
+  const decisionNotes = useDecisionNotes();
   useTaskbarAlertBadge(monitor.unreadAlertsCount, monitor.isSnoozed);
   const hardware = useHardwareMonitor(
     monitor.apps,
@@ -960,6 +962,10 @@ export default function App() {
           onAddIpRule={(ip, appName) =>
             handleAddIpRuleFromAction(ip, `Blocked remote IP for ${appName}`)
           }
+          decisionNote={decisionNotes.getNote(inspectedApp)}
+          onSaveDecisionNote={(text, decision) =>
+            decisionNotes.saveNote(inspectedApp, text, decision)
+          }
         />
 
         <ThreatInterventionPopup
@@ -1173,6 +1179,10 @@ export default function App() {
           }}
           onAddIpRule={(ip, appName) =>
             handleAddIpRuleFromAction(ip, `Blocked remote IP for ${appName}`)
+          }
+          decisionNote={decisionNotes.getNote(inspectedApp)}
+          onSaveDecisionNote={(text, decision) =>
+            decisionNotes.saveNote(inspectedApp, text, decision)
           }
         />
 
@@ -1893,6 +1903,7 @@ export default function App() {
       {activeTab === 'firewall' && (
         <FirewallView
           apps={monitor.apps}
+          decisionNotes={decisionNotes.notes}
           customRules={monitor.customRules}
           firewallMode={monitor.firewallMode}
           activeThreatCount={monitor.activeThreatCount}
@@ -2355,6 +2366,10 @@ export default function App() {
         }}
         onAddIpRule={(ip, appName) =>
           handleAddIpRuleFromAction(ip, `Blocked remote IP for ${appName}`)
+        }
+        decisionNote={decisionNotes.getNote(inspectedApp)}
+        onSaveDecisionNote={(text, decision) =>
+          decisionNotes.saveNote(inspectedApp, text, decision)
         }
       />
 

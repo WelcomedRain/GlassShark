@@ -12,6 +12,7 @@ const { createAiAnalyst } = require('./aiAnalyst.cjs');
 const { createHistoryStore } = require('./historyStore.cjs');
 const { createSeenAppsStore } = require('./seenAppsStore.cjs');
 const startupTask = require('./startupTask.cjs');
+const { createDecisionNotesStore } = require('./decisionNotesStore.cjs');
 const { geoIpResolver } = require('./geoIp.cjs');
 
 if (process.platform === 'win32') {
@@ -57,6 +58,7 @@ let eeroClient = null;
 let aiAnalyst = null;
 let historyStore = null;
 let seenAppsStore = null;
+let decisionNotesStore = null;
 const toastDedupeMap = new Map(); // key -> timestampMs
 const fileSha256Cache = new Map(); // "lowerPath|mtimeMs|size" -> hex sha256
 let currentViewMode = 'expanded';
@@ -522,6 +524,23 @@ function isTrustedSender(event) {
     }
   }
   return false;
+}
+
+/**
+ * A note written in one window must appear in the others. The Focus widgets
+ * each hold their own copy, so push the whole set rather than a delta.
+ */
+function broadcastDecisionNotes() {
+  if (!decisionNotesStore) return;
+  const payload = { notes: decisionNotesStore.getAll() };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('glassshark:decision-notes-changed', payload);
+  }
+  for (const win of floatingFocusWindows.values()) {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('glassshark:decision-notes-changed', payload);
+    }
+  }
 }
 
 function closeAllFloatingFocusWindows() {
@@ -1457,6 +1476,37 @@ function registerIpcHandlers() {
     }
   });
 
+  // Decision notes: why this app was allowed or blocked.
+  ipcMain.handle('glassshark:decision-notes-get-all', async (event) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    if (!decisionNotesStore) return { notes: {}, loadError: null };
+    return { notes: decisionNotesStore.getAll(), loadError: decisionNotesStore.getLoadError() };
+  });
+
+  ipcMain.handle('glassshark:decision-notes-set', async (event, payload) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    if (!decisionNotesStore) return { ok: false, error: 'Notes are not available yet.' };
+    const key = payload && typeof payload.key === 'string' ? payload.key : '';
+    const res = decisionNotesStore.set(key, {
+      text: payload && payload.text,
+      appName: payload && payload.appName,
+      path: payload && payload.path,
+      decision: payload && payload.decision,
+    });
+    // Other windows (the floating Focus widgets) hold their own copy.
+    if (res.ok) broadcastDecisionNotes();
+    return res;
+  });
+
+  ipcMain.handle('glassshark:decision-notes-remove', async (event, payload) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    if (!decisionNotesStore) return { ok: false, error: 'Notes are not available yet.' };
+    const key = payload && typeof payload.key === 'string' ? payload.key : '';
+    const res = decisionNotesStore.remove(key);
+    if (res.ok) broadcastDecisionNotes();
+    return res;
+  });
+
   ipcMain.handle('glassshark:set-elevated-startup', async (event, payload) => {
     if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
     const enabled = Boolean(payload && payload.enabled);
@@ -1618,6 +1668,7 @@ if (!gotLock) {
     geoIpResolver.init(app.getPath('userData'));
     historyStore = createHistoryStore(app.getPath('userData'));
     seenAppsStore = createSeenAppsStore(app.getPath('userData'));
+    decisionNotesStore = createDecisionNotesStore(app.getPath('userData'));
     bridge.setHistoryStore(historyStore);
     updater = createUpdater({
       app,

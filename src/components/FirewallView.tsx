@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Trash2,
   Zap,
+  NotebookPen,
 } from 'lucide-react';
 import { usePersistentState } from '../hooks/usePersistentState';
 import {
@@ -24,6 +25,8 @@ import { formatBytes, formatRelativeTime, formatSpeed } from '../utils/format';
 import { explainAppImpact, explainAppThreat } from '../utils/threatExplainer';
 import { AppImpactPanel } from './AppImpactPanel';
 import { ThreatExplanationPanel } from './ThreatExplanationPanel';
+import { getTrustedAppKey } from '../engine/windowsLiveAdapter';
+import type { DecisionNote } from '../types/desktop';
 
 interface FirewallViewProps {
   apps: NetworkApp[];
@@ -42,6 +45,8 @@ interface FirewallViewProps {
   onAddCustomRule: (rule: Omit<CustomFirewallRule, 'id' | 'createdAt' | 'hits'>) => void;
   onRemoveCustomRule: (ruleId: string) => void;
   onInspectApp: (appId: string) => void;
+  /** Memos keyed by getTrustedAppKey, shown under the application they explain. */
+  decisionNotes?: Record<string, DecisionNote>;
   isWindowsDesktop?: boolean;
   isAdmin?: boolean;
   desktopError?: string | null;
@@ -83,6 +88,7 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
   onAddCustomRule,
   onRemoveCustomRule,
   onInspectApp,
+  decisionNotes,
   isWindowsDesktop = false,
   isAdmin = true,
   desktopError = null,
@@ -469,6 +475,14 @@ export const FirewallView: React.FC<FirewallViewProps> = ({
                               {app.path}
                             </div>
                           </button>
+                          {decisionNotes?.[getTrustedAppKey(app.path, app.binaryName)] && (
+                            <div className="mt-1.5 flex items-start gap-1.5 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                              <NotebookPen className="mt-0.5 h-3 w-3 shrink-0 text-slate-400" />
+                              <span className="line-clamp-2 max-w-md italic">
+                                {decisionNotes[getTrustedAppKey(app.path, app.binaryName)].text}
+                              </span>
+                            </div>
+                          )}
                         </td>
                         <td className="px-3 py-3 whitespace-nowrap">
                           <div className="flex items-center gap-2.5">

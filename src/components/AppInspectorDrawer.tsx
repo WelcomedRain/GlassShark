@@ -14,6 +14,8 @@ import { formatBytes, formatRelativeTime, formatSpeed, formatTime } from '../uti
 import { explainAppImpact, explainAppThreat } from '../utils/threatExplainer';
 import { AppImpactPanel } from './AppImpactPanel';
 import { ThreatExplanationPanel } from './ThreatExplanationPanel';
+import { DecisionNotePanel } from './DecisionNotePanel';
+import type { DecisionNote, DecisionNoteKind } from '../types/desktop';
 
 interface AppInspectorDrawerProps {
   app: NetworkApp | null;
@@ -26,6 +28,10 @@ interface AppInspectorDrawerProps {
   onToggleHostBlock: (appId: string, hostId: string) => void;
   onFocusOnGraph: (appId: string | null) => void;
   onAddIpRule: (ip: string, appName: string) => void;
+  /** The memo for this app, if one has been written. */
+  decisionNote?: DecisionNote | null;
+  /** Resolves to an error string, or null on success. Empty text removes it. */
+  onSaveDecisionNote?: (text: string, decision: DecisionNoteKind) => Promise<string | null>;
 }
 
 export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
@@ -39,6 +45,8 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
   onToggleHostBlock,
   onFocusOnGraph,
   onAddIpRule,
+  decisionNote = null,
+  onSaveDecisionNote,
 }) => {
   const [resolvedHash, setResolvedHash] = useState<{
     status: 'idle' | 'computing' | 'ready' | 'unavailable';
@@ -227,6 +235,22 @@ export const AppInspectorDrawer: React.FC<AppInspectorDrawerProps> = ({
             <ThreatExplanationPanel explanation={explainAppThreat(app)} compact />
           ) : (
             <AppImpactPanel impact={explainAppImpact(app)} compact />
+          )}
+
+          {/* Why you decided this */}
+          {onSaveDecisionNote && (
+            <DecisionNotePanel
+              note={decisionNote}
+              decision={
+                app.firewallState === 'blocked'
+                  ? 'blocked'
+                  : app.riskLevel === 'safe'
+                    ? 'trusted'
+                    : 'allowed'
+              }
+              onSave={onSaveDecisionNote}
+              compact
+            />
           )}
 
           {/* Live Throughput Readout */}

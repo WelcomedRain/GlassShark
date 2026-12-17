@@ -508,6 +508,26 @@ export interface AiEvaluationResult {
   error?: string;
 }
 
+/** What the memo is recording, captured when it was written. */
+export type DecisionNoteKind = 'blocked' | 'allowed' | 'trusted' | 'noted';
+
+/**
+ * Why an application was allowed or blocked, in the user's own words. Keyed by
+ * `getTrustedAppKey`, which anchors it to the executable path — the same thing
+ * a Windows Defender Firewall rule is anchored to. These are GlassShark's own
+ * records and are removed when GlassShark is uninstalled.
+ */
+export interface DecisionNote {
+  text: string;
+  /** What the app was called when the note was written. */
+  appName: string;
+  /** The exact path at the time, which the key may have normalized. */
+  path: string;
+  decision: DecisionNoteKind;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface DesktopIntegrationStatus {
   hasDesktopShortcut: boolean;
   /** HKCU Run entry. Cannot start GlassShark elevated — see `elevatedStartup`. */
@@ -645,6 +665,25 @@ export interface GlassSharkDesktopApi {
     pathMatches?: boolean;
     error?: string;
   }>;
+
+  /** Every memo, keyed by `getTrustedAppKey`. */
+  decisionNotesGetAll: () => Promise<{
+    notes: Record<string, DecisionNote>;
+    /** Set when the notes file could not be parsed, so the UI can say so. */
+    loadError: string | null;
+  }>;
+  /** Writing empty text removes the note. */
+  decisionNotesSet: (
+    key: string,
+    note: { text: string; appName?: string; path?: string; decision?: DecisionNoteKind }
+  ) => Promise<{ ok: boolean; note?: DecisionNote | null; error?: string }>;
+  decisionNotesRemove: (
+    key: string
+  ) => Promise<{ ok: boolean; note?: DecisionNote | null; error?: string }>;
+  /** Fires in every window when a note is written anywhere. Returns an unsubscribe. */
+  onDecisionNotesChanged: (
+    callback: (payload: { notes: Record<string, DecisionNote> }) => void
+  ) => () => void;
 }
 
 declare global {
