@@ -144,26 +144,46 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
   }, [hardware.history]);
 
   /**
+   * Whether there is a GPU to show at all.
+   *
+   * Windows publishes no usable GPU utilization source: the per-engine counters
+   * run to over a thousand instances keyed by process, and reading them cost
+   * 4.8 seconds against a 2500 ms poll when measured on 2026-12-13. nvidia-smi
+   * answers in 90 ms and streams for free, but arrives with the NVIDIA display
+   * driver, so it is there on an NVIDIA machine and nowhere else. On a machine
+   * without one the GPU view is hidden rather than offered empty -- there is
+   * nothing honest to put in it, and an empty tab invites a bug report.
+   */
+  const hasGpuSensors = hardware.gpuSensorSource !== null;
+
+  /**
+   * The GPU tab can disappear under a saved preference that selected it, on a
+   * machine that has since lost its NVIDIA driver or on a fresh launch before
+   * the first poll answers. Falling back to CPU keeps the chart from rendering
+   * a series that is not on offer.
+   */
+  const effectiveFocus: ResourceMetricFocus =
+    focus === 'gpu' && !hasGpuSensors ? 'cpu' : focus;
+
+  /**
    * What the selected series is, in one clause.
    *
-   * CPU, memory and disk are sampled from Windows counters. GPU load is not:
-   * the per-engine counters run to over a thousand instances keyed by process,
-   * and reading them cost 4.8 seconds against a 2500 ms poll when measured on
-   * 2026-12-13, so this build does not claim a figure it cannot take cheaply.
-   * The chart draws nothing for it rather than a flat line at zero.
+   * CPU, memory and disk are sampled from Windows counters; GPU load comes from
+   * nvidia-smi, and saying so matters because it is the one reading on this
+   * page that depends on which card is installed.
    */
   const chartBasisLabel =
-    focus === 'cpu'
+    effectiveFocus === 'cpu'
       ? isWindowsDesktop
         ? 'Busy time across all cores, from the Windows processor counters'
         : 'Simulated processor load'
-      : focus === 'ram'
+      : effectiveFocus === 'ram'
         ? isWindowsDesktop
           ? 'Memory in use as a share of installed memory'
           : 'Simulated memory use'
-        : focus === 'gpu'
+        : effectiveFocus === 'gpu'
           ? isWindowsDesktop
-            ? 'Not sampled — too costly to read on every poll, so nothing is drawn'
+            ? 'Graphics utilization reported by the NVIDIA driver, through nvidia-smi'
             : 'Simulated GPU load'
           : isWindowsDesktop
             ? 'Bytes read and written per second, across all physical disks'
@@ -199,7 +219,7 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
       const plotW = width - padLeft - padRight;
       const plotH = height - padTop - padBottom;
 
-      const isDisk = focus === 'disk';
+      const isDisk = effectiveFocus === 'disk';
       const maxVal = isDisk
         ? Math.max(
             60,
@@ -292,19 +312,19 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
         ctx.stroke();
       };
 
-      if (focus === 'cpu') {
+      if (effectiveFocus === 'cpu') {
         drawSeries(
           pts.map((p) => p.cpuPct),
           tokens.graphColors.appPalette[0],
           tokens.isDark ? 'rgba(34, 211, 238, 0.24)' : 'rgba(2, 132, 199, 0.2)'
         );
-      } else if (focus === 'ram') {
+      } else if (effectiveFocus === 'ram') {
         drawSeries(
           pts.map((p) => p.ramPct),
           tokens.graphColors.appPalette[1],
           tokens.isDark ? 'rgba(167, 139, 250, 0.24)' : 'rgba(124, 58, 237, 0.18)'
         );
-      } else if (focus === 'gpu') {
+      } else if (effectiveFocus === 'gpu') {
         drawSeries(
           pts.map((p) => p.gpuPct),
           tokens.graphColors.appPalette[2],
@@ -328,7 +348,7 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
     const ro = new ResizeObserver(draw);
     ro.observe(wrap);
     return () => ro.disconnect();
-  }, [hardware.history, focus, tokens]);
+  }, [hardware.history, effectiveFocus, tokens]);
 
   const sortedProcesses = useMemo(() => {
     return [...hardware.processes].sort((a, b) => b[sortBy] - a[sortBy]);
@@ -453,13 +473,22 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                 {hardware.gpuName}
               </span>
             </div>
-            {/* The radial gauge here read GPU utilisation against VRAM total.
-                Neither is available: utilisation is not sampled, and
-                Win32_VideoController.AdapterRAM is a 32-bit field that reported
-                4.29 GB for a 24 GB card, so no total is published. VRAM in use
-                IS measured, and now sits in the detail column as a plain
-                figure, which is what a number without a denominator is. */}
+            {/* The gauge returns only when there is something real behind it.
+                It used to read utilisation against VRAM total, when neither was
+                available -- Win32_VideoController.AdapterRAM is a 32-bit field
+                that reported 4.29 GB for a 24 GB card. nvidia-smi supplies both
+                honestly, so on an NVIDIA machine the gauge is utilisation out of
+                100; on any other machine there is no gauge and no GPU row. */}
             <div className="mt-2 flex items-center gap-3.5">
+              {hasGpuSensors && hardware.gpuPct !== null && (
+                <RadialArcGauge
+                  pct={hardware.gpuPct}
+                  color="#8B5CF6"
+                  valueLabel={`${hardware.gpuPct}%`}
+                  subLabel="GPU"
+                  size={128}
+                />
+              )}
               <div className="flex-1 min-w-0 space-y-2 text-[11px]">
                 <div>
                   <div className="flex items-center justify-between gap-1">
@@ -480,9 +509,21 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                 </div>
                 {hardware.vramUsedGB !== null && (
                   <div className="flex items-center justify-between gap-1">
-                    <span className="text-slate-500 dark:text-slate-400">VRAM in use</span>
+                    {/* "VRAM in use" wrapped once the total joined the figure,
+                        and this column is as narrow as the app gets. */}
+                    <span className="text-slate-500 dark:text-slate-400">VRAM</span>
                     <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                      {hardware.vramUsedGB.toFixed(1)} GB
+                      {hardware.vramUsedGB.toFixed(1)}
+                      {hardware.vramTotalGB !== null ? ` / ${hardware.vramTotalGB.toFixed(0)}` : ''} GB
+                    </span>
+                  </div>
+                )}
+                {hardware.gpuTempC !== null && (
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-slate-500 dark:text-slate-400">GPU temp</span>
+                    <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      {hardware.gpuTempC}&deg;C
+                      {hardware.gpuPowerW !== null ? ` · ${Math.round(hardware.gpuPowerW)} W` : ''}
                     </span>
                   </div>
                 )}
@@ -742,37 +783,66 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
           </div>
         </button>
 
-        <button
-          type="button"
-          onClick={() => setFocus('gpu')}
-          className={`rounded-xl border p-4 text-left transition-colors ${tokens.surface} ${
-            focus === 'gpu' ? 'ring-1 ring-emerald-500/60 border-emerald-500/60' : ''
-          }`}
-        >
+        {/* Selectable only when there is a GPU series to select. Without
+            nvidia-smi the card still has something true to say -- dedicated
+            memory in use is measured either way -- so it stays on the page as a
+            plain panel rather than a button that lights no chart. */}
+        {React.createElement(
+          hasGpuSensors ? 'button' : 'div',
+          hasGpuSensors
+            ? {
+                type: 'button',
+                onClick: () => setFocus('gpu'),
+                className: `rounded-xl border p-4 text-left transition-colors ${tokens.surface} ${
+                  effectiveFocus === 'gpu' ? 'ring-1 ring-emerald-500/60 border-emerald-500/60' : ''
+                }`,
+              }
+            : { className: `rounded-xl border p-4 text-left ${tokens.surface}` },
+          <>
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center gap-1.5 font-medium">
               <MonitorCog className="h-3.5 w-3.5 text-emerald-500" />
               Graphics (GPU)
             </span>
-            {/* Temperature and board power need a vendor SDK, and utilisation is
-                not sampled, so the headline is the one GPU figure Windows does
-                publish: dedicated memory in use, from the GPU adapter memory
-                counters. What stood here was 46 degC, 34 W and a frozen
-                percentage, the same on every machine. */}
-            <span className="font-mono tabular-nums">VRAM</span>
+            {/* With nvidia-smi the headline is utilisation, which is what the
+                card is being asked. Without it the headline falls back to
+                dedicated memory in use, the one GPU figure Windows itself
+                publishes honestly. What stood here before either source existed
+                was 46 degC, 34 W and a frozen percentage, the same on every
+                machine. */}
+            <span className="font-mono tabular-nums">
+              {hasGpuSensors && hardware.gpuPct !== null ? 'Load' : 'VRAM'}
+            </span>
           </div>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="font-mono text-2xl font-semibold tabular-nums">
-              {hardware.vramUsedGB === null ? '--' : `${hardware.vramUsedGB.toFixed(1)} GB`}
+              {hasGpuSensors && hardware.gpuPct !== null
+                ? `${hardware.gpuPct}%`
+                : hardware.vramUsedGB === null
+                  ? '--'
+                  : `${hardware.vramUsedGB.toFixed(1)} GB`}
             </span>
             <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
-              in use
+              {hasGpuSensors && hardware.gpuPct !== null
+                ? [
+                    hardware.vramUsedGB !== null && hardware.vramTotalGB !== null
+                      ? `${hardware.vramUsedGB.toFixed(1)} / ${hardware.vramTotalGB.toFixed(0)} GB`
+                      : null,
+                    hardware.gpuTempC !== null ? `${hardware.gpuTempC}°C` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || 'in use'
+                : 'in use'}
             </span>
           </div>
           <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
             {hardware.gpuName || 'Collecting'}
+            {hasGpuSensors && hardware.gpuClockMhz !== null
+              ? ` · ${hardware.gpuClockMhz} MHz`
+              : ''}
           </div>
-        </button>
+          </>
+        )}
 
         <button
           type="button"
@@ -810,11 +880,11 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
           <div className={`flex flex-wrap items-center justify-between gap-3 border-b ${tokens.border} px-4 py-3`}>
             <div>
               <h2 className="text-sm font-semibold">
-                {focus === 'cpu'
+                {effectiveFocus === 'cpu'
                   ? 'CPU Utilization'
-                  : focus === 'ram'
+                  : effectiveFocus === 'ram'
                     ? 'Memory Allocation'
-                    : focus === 'gpu'
+                    : effectiveFocus === 'gpu'
                       ? 'GPU Compute Load'
                       : 'Disk Read / Write Throughput'}
               </h2>
@@ -830,20 +900,24 @@ export const HardwareView: React.FC<HardwareViewProps> = ({
                   { id: 'gpu', label: 'GPU' },
                   { id: 'disk', label: 'Disk I/O' },
                 ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setFocus(tab.id)}
-                  className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-                    focus === tab.id
-                      ? tokens.segmentedActive
-                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+              )
+                // No NVIDIA driver, no GPU readings, so no GPU tab -- an empty
+                // chart behind a tab reads as a broken app, not an absent card.
+                .filter((tab) => tab.id !== 'gpu' || hasGpuSensors)
+                .map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFocus(tab.id)}
+                    className={`rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                      effectiveFocus === tab.id
+                        ? tokens.segmentedActive
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
             </div>
           </div>
 

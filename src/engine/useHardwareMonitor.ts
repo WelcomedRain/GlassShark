@@ -45,14 +45,26 @@ export interface HardwareSnapshot {
    * every machine for the life of the process: CPU 54 degC, GPU 46 degC / 34 W,
    * VRAM 3.1 GB, Cached 6.4 GB, Swap 0.4 GB, 0 drops.
    *
-   * Temperatures and GPU power are absent on purpose: ACPI thermal zones read
-   * UNAVAILABLE on consumer hardware and the rest needs a vendor SDK, so there
-   * is nothing to measure without shipping one.
+   * CPU temperature is absent on purpose: ACPI thermal zones read UNAVAILABLE
+   * on consumer hardware, and every other source needs a kernel driver, which
+   * this app will not ship.
+   *
+   * The GPU figures come from nvidia-smi, which arrives with the NVIDIA display
+   * driver and so needs nothing installed on a machine that has an NVIDIA card.
+   * `gpuSensorSource` is null on every other machine, and the page hides the
+   * GPU view rather than drawing an empty chart.
    */
   ramCachedGB: number | null;
   ramSwapGB: number | null;
+  gpuSensorSource: 'nvidia-smi' | null;
   gpuPct: number | null;
+  gpuTempC: number | null;
+  gpuPowerW: number | null;
+  gpuClockMhz: number | null;
+  gpuMemClockMhz: number | null;
+  gpuFanPct: number | null;
   vramUsedGB: number | null;
+  vramTotalGB: number | null;
   diskReadMBs: number | null;
   diskWriteMBs: number | null;
   packetsInPerSec: number | null;
@@ -148,8 +160,15 @@ export function useHardwareMonitor(
         ramUsedGB: 0,
         ramTotalGB: 0,
         gpuName: '',
+        gpuSensorSource: null,
         gpuPct: null,
+        gpuTempC: null,
+        gpuPowerW: null,
+        gpuClockMhz: null,
+        gpuMemClockMhz: null,
+        gpuFanPct: null,
         vramUsedGB: null,
+        vramTotalGB: null,
         ramCachedGB: null,
         ramSwapGB: null,
         diskReadMBs: null,
@@ -178,8 +197,15 @@ export function useHardwareMonitor(
       ramCachedGB: 6.4,
       ramSwapGB: 0.4,
       gpuName: 'NVIDIA RTX 4070 Super',
+      gpuSensorSource: 'nvidia-smi',
       gpuPct: last!.gpuPct,
+      gpuTempC: 52,
+      gpuPowerW: 68,
+      gpuClockMhz: 1980,
+      gpuMemClockMhz: 10501,
+      gpuFanPct: 38,
       vramUsedGB: 3.1,
+      vramTotalGB: 12,
       diskReadMBs: last!.diskReadMBs,
       diskWriteMBs: last!.diskWriteMBs,
       diskUsedGB: 642,
@@ -247,15 +273,17 @@ export function useHardwareMonitor(
         const diskReadMBs = num(hw.diskReadMBs);
         const diskWriteMBs = num(hw.diskWriteMBs);
 
+        // Measured by nvidia-smi, or null on a machine with no NVIDIA driver to
+        // ask. It was previously null on every machine, because the Windows
+        // per-engine counters cost ~4.8 s to read and nothing cheaper existed.
+        const gpuPct = num(hw.gpuPct);
+
         setSnapshot((prev) => {
           const nextPoint: HardwarePoint = {
             timestamp: now,
             cpuPct,
             ramPct,
-            // Not sampled. Previously `prev.gpuPct`, which carried the seeded
-            // startup value forward for the life of the process and drew a flat
-            // line that read as an idle GPU.
-            gpuPct: null,
+            gpuPct,
             diskReadMBs,
             diskWriteMBs,
           };
@@ -277,8 +305,15 @@ export function useHardwareMonitor(
             ramCachedGB: num(hw.ramCachedGB),
             ramSwapGB: num(hw.ramSwapGB),
             gpuName: hw.gpuName || prev.gpuName,
-            gpuPct: null,
+            gpuSensorSource: hw.gpuSensorSource ?? null,
+            gpuPct,
+            gpuTempC: num(hw.gpuTempC),
+            gpuPowerW: num(hw.gpuPowerW),
+            gpuClockMhz: num(hw.gpuClockMhz),
+            gpuMemClockMhz: num(hw.gpuMemClockMhz),
+            gpuFanPct: num(hw.gpuFanPct),
             vramUsedGB: num(hw.vramUsedGB),
+            vramTotalGB: num(hw.vramTotalGB),
             diskReadMBs,
             diskWriteMBs,
             diskUsedGB: hw.diskUsedGB || prev.diskUsedGB,
@@ -454,6 +489,13 @@ export function useHardwareMonitor(
           ramUsedGB,
           ramCachedGB: Number((6.2 + Math.cos(t * 0.05) * 0.3).toFixed(1)),
           gpuPct,
+          // Tracked off utilization so the preview reads as one coherent card.
+          // The memory clock is left alone on purpose: a real card pins it to a
+          // P-state, so a constant is the accurate shape.
+          gpuTempC: Math.round(44 + (gpuPct / 100) * 26),
+          gpuPowerW: Math.round(38 + (gpuPct / 100) * 180),
+          gpuClockMhz: Math.round(1200 + (gpuPct / 100) * 1500),
+          gpuFanPct: Math.round(30 + (gpuPct / 100) * 45),
           vramUsedGB: Number((3.0 + (gpuPct / 100) * 1.6).toFixed(1)),
           diskReadMBs,
           diskWriteMBs,

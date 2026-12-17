@@ -8,6 +8,7 @@ const path = require('path');
 const lanDiscovery = require('./lanDiscovery.cjs');
 const { geoIpResolver } = require('./geoIp.cjs');
 const etwHelper = require('./etwHelper.cjs');
+const nvidiaSensors = require('./nvidiaSensors.cjs');
 
 const VPN_ADAPTER_PATTERNS = [
   { re: /nordlynx|nordvpn/i, provider: 'NordVPN' },
@@ -902,6 +903,11 @@ async function pollHardwareSnapshot() {
   if (!IS_WINDOWS) {
     return { supported: false, platform: process.platform };
   }
+  // Same bargain as the ETW helper: started on the first poll rather than at
+  // launch, so an app that never opens the Hardware page never spawns it, and
+  // a machine with no NVIDIA driver pays exactly one failed spawn before
+  // settling into unavailable for good.
+  nvidiaSensors.start({ intervalMs: 2000 });
   const nowCheck = Date.now();
   if (cachedHardwareSnapshot && nowCheck - cachedHardwareSnapshotAt < 1800) {
     return cachedHardwareSnapshot;
@@ -995,6 +1001,28 @@ async function pollHardwareSnapshotInternal() {
 
   const numOrNull = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
+  /**
+   * GPU sensors.
+   *
+   * Everything here comes from nvidia-smi or is null -- there is no partial
+   * credit. Utilization, temperature, board power and clocks have no other
+   * source on Windows that this app is willing to use: the per-engine counters
+   * cost ~4.8 s to read, and everything else needs a kernel driver.
+   *
+   * VRAM is the one field with two sources. The GPU adapter memory counter
+   * measured in agreement with nvidia-smi (2.15 vs 2.10 GiB on the same card),
+   * so it stays as the fallback for used VRAM on a non-NVIDIA machine. The
+   * *total* has only one trustworthy source: Win32_VideoController.AdapterRAM
+   * reported 4.29 GB for a 24 GB card, so without nvidia-smi this app publishes
+   * no total at all rather than a wrong one.
+   *
+   * nvidia-smi reports mebibytes; PowerShell's 1GB is also binary, so the two
+   * paths land in the same unit.
+   */
+  const gpuSensors = nvidiaSensors.getSnapshot();
+  const gpu = gpuSensors.available ? gpuSensors.primary : null;
+  const mibToGb = (mib) => (mib === null || mib === undefined ? null : Math.round((mib / 1024) * 10) / 10);
+
   return {
     supported: true,
     timestamp: now,
@@ -1008,8 +1036,18 @@ async function pollHardwareSnapshotInternal() {
     ramTotalGB: Number(raw.ramTotalGB) || 16,
     ramCachedGB: numOrNull(raw.ramCachedGB),
     ramSwapGB: numOrNull(raw.ramSwapGB),
-    gpuName: String(raw.gpuName || 'Windows Display Adapter'),
-    vramUsedGB: numOrNull(raw.vramUsedGB),
+    gpuName: gpu ? gpu.name : String(raw.gpuName || 'Windows Display Adapter'),
+    gpuSensorSource: gpu ? 'nvidia-smi' : null,
+    gpuSensorReason: gpu ? null : gpuSensors.reason,
+    gpuCount: gpuSensors.gpuCount,
+    gpuPct: gpu ? gpu.utilizationPct : null,
+    gpuTempC: gpu ? gpu.temperatureC : null,
+    gpuPowerW: gpu ? gpu.powerW : null,
+    gpuClockMhz: gpu ? gpu.clockMhz : null,
+    gpuMemClockMhz: gpu ? gpu.memClockMhz : null,
+    gpuFanPct: gpu ? gpu.fanPct : null,
+    vramUsedGB: gpu ? mibToGb(gpu.vramUsedMB) : numOrNull(raw.vramUsedGB),
+    vramTotalGB: gpu ? mibToGb(gpu.vramTotalMB) : null,
     diskReadMBs,
     diskWriteMBs,
     diskUsedGB: Number(raw.diskUsedGB) || 0,
@@ -1264,6 +1302,7 @@ module.exports = {
   checkAdminPrivileges,
   pollNetworkSnapshot,
   stopEtwHelper: etwHelper.stop,
+  stopGpuSensors: nvidiaSensors.stop,
   pollHardwareSnapshot,
   scanLanNeighbors,
   blockAppInFirewall,

@@ -1524,6 +1524,13 @@ if (!gotLock) {
     } catch {
       // ignore
     }
+    // nvidia-smi runs for the life of the app, so it has to be killed here or
+    // it outlives the window that was reading it.
+    try {
+      bridge.stopGpuSensors();
+    } catch {
+      // ignore
+    }
     if (historyStore) {
       try {
         historyStore.flush({ finalizeOpenBucket: true });

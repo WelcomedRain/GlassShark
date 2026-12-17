@@ -193,14 +193,35 @@ export interface WindowsHardwareSnapshot {
   ramTotalGB?: number;
   /**
    * The following are null when Windows does not expose them without a vendor
-   * SDK, rather than being filled with a plausible-looking number. CPU and GPU
-   * temperature and GPU power have no null-free source at all: ACPI thermal
-   * zones read UNAVAILABLE on consumer hardware, so they are not published.
+   * SDK, rather than being filled with a plausible-looking number. CPU
+   * temperature has no null-free source at all: ACPI thermal zones read
+   * UNAVAILABLE on consumer hardware, so it is not published.
    */
   ramCachedGB?: number | null;
   ramSwapGB?: number | null;
   gpuName?: string;
+  /**
+   * Every GPU figure below comes from nvidia-smi, which ships with the NVIDIA
+   * display driver, or is null. `gpuSensorSource` is the one field the UI needs
+   * to decide whether to offer a GPU view at all; `gpuSensorReason` says why it
+   * cannot, for a machine with no NVIDIA card.
+   */
+  gpuSensorSource?: 'nvidia-smi' | null;
+  gpuSensorReason?: string | null;
+  gpuCount?: number;
+  gpuPct?: number | null;
+  gpuTempC?: number | null;
+  gpuPowerW?: number | null;
+  gpuClockMhz?: number | null;
+  gpuMemClockMhz?: number | null;
+  gpuFanPct?: number | null;
   vramUsedGB?: number | null;
+  /**
+   * Only nvidia-smi is trusted for this. Win32_VideoController.AdapterRAM
+   * reported 4.29 GB for a 24 GB card, so with no NVIDIA driver the app
+   * publishes no total rather than a wrong one.
+   */
+  vramTotalGB?: number | null;
   /** Null on the first poll, which has no previous sample to delta against. */
   diskReadMBs?: number | null;
   diskWriteMBs?: number | null;
