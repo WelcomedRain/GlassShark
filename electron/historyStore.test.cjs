@@ -117,7 +117,7 @@ test('bytes from a process that has already exited are kept, not dropped', (stor
   });
   const res = q(store);
   const apps = byName(res.apps);
-  const exited = apps['Unattributed (process exited)'];
+  const exited = apps['Process Exited (unattributed)'];
   assert.ok(exited, 'the bytes have a home');
   assert.strictEqual(exited.in, 250_000);
   assert.strictEqual(res.attributed.in, 250_000, 'and they stay in the attributed total');

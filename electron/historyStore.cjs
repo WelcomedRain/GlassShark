@@ -400,7 +400,7 @@ function createHistoryStore(userDataDir) {
 
     // NAME IS A PLACEHOLDER awaiting Gene's copy; follows the shipped pattern
     // of 'Unattributed (sleep / closed)'.
-    addToApp(bucketApps, '__exited', 'Unattributed (process exited)', exitedIn, exitedOut, false);
+    addToApp(bucketApps, '__exited', 'Process Exited (unattributed)', exitedIn, exitedOut, false);
   }
 
   function apportionDeltaToApps(bucketApps, deltaIn, deltaOut, connections, processes) {
