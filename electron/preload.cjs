@@ -138,6 +138,10 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
     ipcRenderer.invoke('glassshark:set-start-with-windows', { enabled: Boolean(enabled) }),
   setElevatedStartup: (enabled) =>
     ipcRenderer.invoke('glassshark:set-elevated-startup', { enabled: Boolean(enabled) }),
+  auditShortcuts: () => ipcRenderer.invoke('glassshark:audit-shortcuts'),
+  repairShortcuts: () => ipcRenderer.invoke('glassshark:repair-shortcuts'),
+  setCloseAction: (closeAction) =>
+    ipcRenderer.invoke('glassshark:set-close-action', { closeAction: String(closeAction || '') }),
 
   decisionNotesGetAll: () => ipcRenderer.invoke('glassshark:decision-notes-get-all'),
   decisionNotesSet: (key, note) =>

@@ -1,6 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Monitor, Pin, Power, ShieldCheck, X } from 'lucide-react';
-import type { DesktopIntegrationStatus } from '../types/desktop';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Link2,
+  Monitor,
+  Pin,
+  Power,
+  ShieldCheck,
+  Wrench,
+  X,
+} from 'lucide-react';
+import type { CloseAction, DesktopIntegrationStatus, ShortcutAudit } from '../types/desktop';
+
+const EMPTY_SHORTCUT_AUDIT: ShortcutAudit = {
+  supported: false,
+  shortcuts: [],
+  staleCount: 0,
+  brokenCount: 0,
+};
 
 const EMPTY_STATUS: DesktopIntegrationStatus = {
   hasDesktopShortcut: false,
@@ -14,7 +31,28 @@ const EMPTY_STATUS: DesktopIntegrationStatus = {
   elevatedStartupTaskCommand: null,
   elevatedStartupPathMatches: false,
   executablePath: '',
+  closeAction: 'tray',
+  shortcuts: EMPTY_SHORTCUT_AUDIT,
 };
+
+const CLOSE_ACTION_OPTIONS: {
+  value: CloseAction;
+  label: string;
+  detail: string;
+}[] = [
+  {
+    value: 'tray',
+    label: 'Hide to the system tray',
+    detail:
+      'The taskbar button disappears. Reopen from the tray icon beside the clock. Reopening from a pinned taskbar icon has to launch GlassShark again, which means a Windows permission prompt each time.',
+  },
+  {
+    value: 'taskbar',
+    label: 'Minimize to the taskbar',
+    detail:
+      'The taskbar button stays, so clicking it just reopens the window with no permission prompt. The tray icon keeps working either way.',
+  },
+];
 
 interface DesktopSetupModalProps {
   open: boolean;
@@ -36,6 +74,8 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
   const [creatingShortcut, setCreatingShortcut] = useState(false);
   const [togglingStartup, setTogglingStartup] = useState(false);
   const [togglingElevated, setTogglingElevated] = useState(false);
+  const [savingCloseAction, setSavingCloseAction] = useState(false);
+  const [repairingShortcuts, setRepairingShortcuts] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -144,6 +184,65 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
     }
   };
 
+  const handleSetCloseAction = async (next: CloseAction) => {
+    if (!desktopApi?.setCloseAction) return;
+    setSavingCloseAction(true);
+    setFeedback(null);
+    try {
+      const res = await desktopApi.setCloseAction(next);
+      setStatus((prev) => ({ ...(prev || EMPTY_STATUS), closeAction: res.closeAction }));
+      if (!res.ok) {
+        setFeedback({ tone: 'error', text: res.error || 'Could not save that preference.' });
+      }
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not save that preference.',
+      });
+    } finally {
+      setSavingCloseAction(false);
+    }
+  };
+
+  const handleRepairShortcuts = async () => {
+    if (!desktopApi?.repairShortcuts) return;
+    setRepairingShortcuts(true);
+    setFeedback(null);
+    try {
+      const res = await desktopApi.repairShortcuts();
+      if (res.shortcuts) {
+        setStatus((prev) => ({ ...(prev || EMPTY_STATUS), shortcuts: res.shortcuts! }));
+      }
+      if (res.ok && res.repaired > 0) {
+        setFeedback({
+          tone: 'success',
+          text: res.pinnedNeedsRestart
+            ? `Repaired ${res.repaired} shortcut${res.repaired === 1 ? '' : 's'}. Windows caches the taskbar pin, so that one takes effect after you sign out and back in — or unpin and re-pin GlassShark now.`
+            : `Repaired ${res.repaired} shortcut${res.repaired === 1 ? '' : 's'}.`,
+        });
+      } else if (res.repaired > 0) {
+        setFeedback({
+          tone: 'error',
+          text: `Repaired ${res.repaired}, but ${res.failed} could not be changed. ${
+            res.results.find((r) => !r.ok)?.error || ''
+          }`.trim(),
+        });
+      } else {
+        setFeedback({
+          tone: 'error',
+          text: res.error || 'Windows would not let GlassShark change those shortcuts.',
+        });
+      }
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Could not repair the shortcuts.',
+      });
+    } finally {
+      setRepairingShortcuts(false);
+    }
+  };
+
   const handleRelaunchAsAdmin = async () => {
     if (!desktopApi?.relaunchAsAdmin) return;
     try {
@@ -160,6 +259,9 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
   const isAdmin = Boolean(status?.isAdmin);
   const elevatedOn = Boolean(status?.elevatedStartup);
   const stalePath = elevatedOn && !status?.elevatedStartupPathMatches;
+  const audit = status?.shortcuts || EMPTY_SHORTCUT_AUDIT;
+  const staleShortcuts = audit.shortcuts.filter((s) => s.stale);
+  const closeAction: CloseAction = status?.closeAction || 'tray';
 
   return (
     <div
@@ -170,11 +272,11 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-xl border border-slate-200 bg-white text-slate-900 shadow-2xl dark:border-white/15 dark:bg-[#0D1322] dark:text-slate-100 overflow-hidden"
+        className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-2xl dark:border-white/15 dark:bg-[#0D1322] dark:text-slate-100"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-white/10">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-white/10">
           <div className="flex items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400">
               <Monitor className="h-4 w-4" />
@@ -199,7 +301,7 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-5 space-y-3.5">
+        <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-3.5">
           {/* 1. Desktop Shortcut */}
           <div className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50/80 p-3.5 dark:border-white/10 dark:bg-white/[0.03]">
             <div className="min-w-0">
@@ -321,9 +423,22 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
                 <div className="mt-2.5 flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                   <div className="min-w-0 text-[11px] text-amber-700 dark:text-amber-300">
-                    The startup task launches a different copy of GlassShark:{' '}
-                    <span className="font-mono break-all">{status?.elevatedStartupTaskCommand}</span>
-                    . Turn this off and on again to point it at the copy you are running.
+                    <p>
+                      The startup task launches a different copy of GlassShark:{' '}
+                      <span className="font-mono break-all">
+                        {status?.elevatedStartupTaskCommand}
+                      </span>
+                      . At your next sign-in Windows would start that one, not this one.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleElevatedStartup(true)}
+                      disabled={togglingElevated || !desktopApi || !isAdmin}
+                      className="mt-1.5 inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+                    >
+                      <Wrench className="h-3 w-3" />
+                      {togglingElevated ? 'Repairing...' : 'Point it at this copy'}
+                    </button>
                   </div>
                 </div>
               )}
@@ -335,6 +450,105 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
                   <span className="font-mono break-all">{status?.executablePath}</span> would inherit
                   those privileges, so keep that folder to accounts you trust.
                 </p>
+              )}
+            </div>
+          )}
+
+          {/* 5. What the X button does */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3.5 dark:border-white/10 dark:bg-white/[0.03]">
+            <div className="text-xs font-semibold">When you close the window</div>
+            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              GlassShark keeps monitoring either way. Closing never quits it — use Quit in the tray
+              menu for that.
+            </p>
+            <div className="mt-2 space-y-1.5">
+              {CLOSE_ACTION_OPTIONS.map((option) => (
+                <label
+                  key={option.value}
+                  className={`flex cursor-pointer items-start gap-2.5 rounded-md border px-2.5 py-2 ${
+                    closeAction === option.value
+                      ? 'border-sky-500/50 bg-sky-500/10'
+                      : 'border-transparent hover:bg-slate-100/70 dark:hover:bg-white/[0.04]'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="glassshark-close-action"
+                    value={option.value}
+                    checked={closeAction === option.value}
+                    disabled={savingCloseAction || !desktopApi}
+                    onChange={() => handleSetCloseAction(option.value)}
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-sky-600"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold">{option.label}</div>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                      {option.detail}
+                    </p>
+                  </div>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {/* 6. Shortcut health */}
+          {audit.supported && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3.5 dark:border-white/10 dark:bg-white/[0.03]">
+              <div className="flex items-start gap-2.5">
+                <Link2 className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold">Shortcuts that launch GlassShark</div>
+                  {audit.unavailable ? (
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      GlassShark could not read its own shortcuts, so it cannot vouch for them.
+                    </p>
+                  ) : staleShortcuts.length === 0 ? (
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      {audit.shortcuts.length === 0
+                        ? 'No Desktop, Start menu or pinned shortcuts found.'
+                        : `All ${audit.shortcuts.length} point at the copy you are running.`}
+                    </p>
+                  ) : (
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+                      {staleShortcuts.length === 1 ? 'One shortcut points' : `${staleShortcuts.length} shortcuts point`}{' '}
+                      at a different copy of GlassShark. Opening from{' '}
+                      {staleShortcuts.length === 1 ? 'it' : 'them'} starts that other copy instead of
+                      reopening this one, which looks like GlassShark running twice.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {staleShortcuts.length > 0 && (
+                <>
+                  <ul className="mt-2 space-y-1">
+                    {staleShortcuts.map((shortcut) => (
+                      <li
+                        key={shortcut.path}
+                        className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300"
+                      >
+                        <span className="font-semibold">{shortcut.locationLabel}</span>
+                        {!shortcut.targetExists && (
+                          <span className="ml-1.5 rounded bg-amber-500/25 px-1 py-px text-[10px] font-semibold uppercase">
+                            target missing
+                          </span>
+                        )}
+                        <div className="mt-0.5 font-mono break-all opacity-90">{shortcut.target}</div>
+                      </li>
+                    ))}
+                  </ul>
+                  <button
+                    type="button"
+                    onClick={handleRepairShortcuts}
+                    disabled={repairingShortcuts || !desktopApi}
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                  >
+                    <Wrench className="h-3 w-3" />
+                    {repairingShortcuts
+                      ? 'Repairing...'
+                      : `Point ${staleShortcuts.length === 1 ? 'it' : 'them all'} at this copy`}
+                  </button>
+                </>
               )}
             </div>
           )}
@@ -353,7 +567,7 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/70 px-5 py-3 dark:border-white/10 dark:bg-white/[0.02]">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/70 px-5 py-3 dark:border-white/10 dark:bg-white/[0.02]">
           <span className="text-[11px] text-slate-500 dark:text-slate-400">
             You can reopen this anytime in Settings.
           </span>

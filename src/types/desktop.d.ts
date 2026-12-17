@@ -546,6 +546,45 @@ export interface DesktopIntegrationStatus {
   /** False when the task points somewhere other than this executable. */
   elevatedStartupPathMatches: boolean;
   executablePath: string;
+  /** What the window's X button does. See `ShortcutAudit` for why it matters. */
+  closeAction: CloseAction;
+  shortcuts: ShortcutAudit;
+}
+
+/**
+ * 'tray' hides the window and drops its taskbar button; 'taskbar' minimises
+ * instead, keeping the button alive.
+ *
+ * The choice matters because GlassShark is manifested `highestAvailable`. With
+ * no window to activate, a click on the pinned taskbar button makes Windows run
+ * the shortcut's target, which for an elevated app means a UAC prompt and a
+ * fresh launch. A minimised window stays bound to that button and just
+ * restores.
+ */
+export type CloseAction = 'tray' | 'taskbar';
+
+export interface ShortcutRecord {
+  /** Full path of the .lnk file. */
+  path: string;
+  location: 'desktop' | 'start-menu' | 'pinned' | 'startup';
+  locationLabel: string;
+  name: string;
+  /** The executable this shortcut launches. */
+  target: string;
+  targetExists: boolean;
+  /** The target is not the executable currently running. */
+  stale: boolean;
+}
+
+export interface ShortcutAudit {
+  /** False off Windows, where there are no .lnk shortcuts to audit. */
+  supported: boolean;
+  shortcuts: ShortcutRecord[];
+  staleCount: number;
+  /** Stale shortcuts whose target no longer exists, so they launch nothing. */
+  brokenCount: number;
+  /** The audit itself could not run; say so rather than claiming all is well. */
+  unavailable?: boolean;
 }
 
 export interface GlassSharkDesktopApi {
@@ -663,6 +702,27 @@ export interface GlassSharkDesktopApi {
     enabled: boolean;
     elevated?: boolean;
     pathMatches?: boolean;
+    error?: string;
+  }>;
+  /** Re-read which shortcuts launch GlassShark and whether each is current. */
+  auditShortcuts: () => Promise<ShortcutAudit>;
+  /**
+   * Retarget every stale shortcut at the running executable. Returns the fresh
+   * audit so the panel reports what is true afterwards, not what was intended.
+   */
+  repairShortcuts: () => Promise<{
+    ok: boolean;
+    repaired: number;
+    failed: number;
+    results: { path: string; location: string; ok: boolean; error?: string }[];
+    /** Explorer caches pinned shortcuts; a repaired pin may need a sign-out. */
+    pinnedNeedsRestart?: boolean;
+    shortcuts?: ShortcutAudit;
+    error?: string;
+  }>;
+  setCloseAction: (closeAction: CloseAction) => Promise<{
+    ok: boolean;
+    closeAction: CloseAction;
     error?: string;
   }>;
 

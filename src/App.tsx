@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { AboutModal, RouterSyncProvider } from './components/AboutModal';
 import { HelpModal } from './components/HelpModal';
+import { PageLegend } from './components/PageLegend';
 import { AiSettingsModal } from './components/AiSettingsModal';
 import { AlertsView } from './components/AlertsView';
 import { AppInspectorDrawer } from './components/AppInspectorDrawer';
@@ -128,6 +129,7 @@ export default function App() {
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [aboutModalOpen, setAboutModalOpen] = useState(false);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
+  const [helpFocusTab, setHelpFocusTab] = useState<ActiveTab | null>(null);
   const [aiSettingsModalOpen, setAiSettingsModalOpen] = useState(false);
   const [desktopSetupModalOpen, setDesktopSetupModalOpen] = useState(false);
   const [desktopSetupFirstLaunch, setDesktopSetupFirstLaunch] = useState(false);
@@ -1701,6 +1703,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setSettingsMenuOpen(false);
+                  setHelpFocusTab(null);
                   setHelpModalOpen(true);
                 }}
                 className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-slate-100 dark:hover:bg-white/[0.06]"
@@ -1871,6 +1874,14 @@ export default function App() {
           </button>
         </div>
       )}
+
+      <PageLegend
+        tab={activeTab}
+        onOpenHelp={(tab) => {
+          setHelpFocusTab(tab);
+          setHelpModalOpen(true);
+        }}
+      />
 
       {activeTab === 'graph' && (
         <GraphView
@@ -2505,7 +2516,11 @@ export default function App() {
         onClearError={monitor.clearEeroError}
       />
 
-      <HelpModal open={helpModalOpen} onClose={() => setHelpModalOpen(false)} />
+      <HelpModal
+        open={helpModalOpen}
+        focusTab={helpFocusTab}
+        onClose={() => setHelpModalOpen(false)}
+      />
 
       <AboutModal
         open={aboutModalOpen}

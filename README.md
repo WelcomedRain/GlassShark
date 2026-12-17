@@ -94,6 +94,8 @@ And GlassShark isn't only for threat response. Blocking something safe is just a
   * **Dashboard:** Create **multiple named custom dashboards** combining any subset of the 6 Focus widgets with a detached, draggable navigation bar. Features magnetic edge-to-edge snapping with alignment guides, **`Fit Window`** zero-margin perimeter snapping, **`Locked (Unit)`** proportional outer-window scaling, and per-dashboard remembered window bounds.
   * **Compact:** Minimal floating traffic bar for at-a-glance In/Out speed and alert badges.
 * **Persistent System Tray & Taskbar Alert Badges:** Unread security alert badges persist on **both** the Windows taskbar icon and directly on the **System Tray icon** while minimized until you review or clear them.
+* **Says where every number comes from:** each page carries a one-line legend naming its source — adapter counters, Event Tracing for Windows, the ARP table, `nvidia-smi` — and **Settings → How GlassShark measures** expands that into what each page measures, where it comes from, how often, and what it *cannot* tell you.
+* **Decision memos:** record why you allowed or blocked an application, kept with that program and shown next to it on the Firewall page, so a choice you made months ago still explains itself.
 * **Themes, Shortcuts & Verified Updates:** Switch between **Arctic Glass** (default light), **Obsidian**, and **Midnight** themes across **Horizontal Glass**, **Command Rail**, and **Instrument** layouts—with a first-launch Desktop shortcut & Windows startup setup prompt, plus pre-configured GitHub updates verified with mandatory **SHA-256** checksums.
 
 ![GlassShark Focus Mode](docs/screenshots/focus-mode.png)
@@ -112,6 +114,11 @@ And GlassShark isn't only for threat response. Blocking something safe is just a
 > **Run as Administrator for measured per-app traffic.** GlassShark runs fine as a standard user, but measuring the exact bytes each application sends and receives requires an Event Tracing for Windows session, which Windows grants only to Administrators. Unelevated, GlassShark estimates per-app traffic from open socket share and labels it as an estimate on screen. Blocking applications in Windows Defender Firewall also requires Administrator.
 >
 > To have it start that way at sign-in, use **Start with Windows as Administrator** in Settings → Desktop Shortcut & Startup. It registers a Task Scheduler entry, which is the only way Windows will start an elevated app at logon without prompting you each time.
+
+> [!TIP]
+> **Reopening from a pinned taskbar icon.** Because GlassShark requests Administrator rights at every start, reopening it costs a Windows permission prompt — and closing the window to the system tray removes its taskbar button, so a click on a pinned icon has no window to reopen and has to start the program again. If you reopen from the taskbar often, set **When you close the window → Minimize to the taskbar** in Settings → Desktop Shortcut & Startup. The button then stays, and clicking it just reopens the window. GlassShark keeps monitoring either way; closing never quits it.
+>
+> The same panel lists every shortcut that launches GlassShark and flags any still pointing at an older copy — a build folder you have since deleted, for example. A stale shortcut starts that other copy rather than reopening the running one, which looks like GlassShark opening twice.
 
 > [!NOTE]
 > **Windows SmartScreen Warning on Install (Expected for Open-Source Apps)**

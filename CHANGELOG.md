@@ -7,6 +7,25 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.41] - 2026-12-17
+
+### Why GlassShark sometimes appeared to open twice
+
+GlassShark asks Windows for Administrator rights every time it starts, which makes a shortcut pointing at the wrong place unusually painful: instead of a quick, invisible relaunch you get a permission prompt and a genuinely different copy of the program. Two changes address that.
+
+- **GlassShark now checks its own shortcuts.** **Desktop Shortcut & Startup** lists every Desktop, Start menu, taskbar-pin and Startup shortcut that launches GlassShark, flags any pointing at a different copy — or at a folder that no longer exists — and offers to retarget them in one click. Shortcuts belonging to other programs are never touched, however they are named. Windows caches the taskbar pin, so a repaired pin takes effect after signing out, and GlassShark says so rather than claiming a fix you cannot yet see.
+- **You can now choose what closing the window does.** Hiding to the system tray, which remains the default, removes the taskbar button — so clicking a pinned icon afterwards has no window to reopen and has to launch GlassShark again, prompting for permission each time. The new alternative minimizes to the taskbar instead, keeping the button alive so a click simply reopens the window. GlassShark keeps monitoring either way, and closing still never quits it.
+- The **Start with Windows as Administrator** notice about a stale task now has a button to point the task at the copy you are running, instead of asking you to switch it off and on again.
+
+### Saying where the numbers come from
+
+- **Each page now carries a legend** naming its source, in one line under the page heading, with a link to the full notes. The Graph says machine totals come from the adapter counters and per-app bytes from Event Tracing for Windows; the Map says countries are resolved from the remote IP address; Hardware says temperatures need LibreHardwareMonitor.
+- **New Settings → How GlassShark measures.** For every page: what it measures, where the figure comes from, how often it is sampled, and — where it matters — what that page *cannot* tell you. Loopback exclusion, the Administrator boundary, and the absence of any kernel driver are each stated once, plainly. The legends and this panel are generated from the same definitions, so the two cannot disagree, and a page added without an entry will not build.
+
+### Remembering why
+
+- **Decision memos.** Write down why you allowed or blocked an application and GlassShark keeps the note with that program, shows it beside the app on the **Firewall** page, and brings it back the next time you open that app's details. Notes are saved the moment you write them, never expire, and are kept only on this machine, in GlassShark's own data folder — nothing is uploaded anywhere.
+
 ## [1.0.40] - 2026-12-17
 
 - **Start with Windows as Administrator.** Measured per-app byte accounting needs Administrator, and Windows will not grant that to an ordinary startup entry without prompting at every sign-in. **Desktop Shortcut & Startup** now offers a second option that registers a Task Scheduler entry instead, starting GlassShark elevated with no prompt. It is only changeable while GlassShark is already elevated, it shows you when the registered task points at a different copy of GlassShark than the one you are running, and it says plainly that anything able to overwrite the program file would inherit those privileges. Turning either startup option on clears the other, so GlassShark never launches twice at sign-in.

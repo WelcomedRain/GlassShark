@@ -13,6 +13,8 @@ const { createHistoryStore } = require('./historyStore.cjs');
 const { createSeenAppsStore } = require('./seenAppsStore.cjs');
 const startupTask = require('./startupTask.cjs');
 const { createDecisionNotesStore } = require('./decisionNotesStore.cjs');
+const { createDesktopPrefs } = require('./desktopPrefs.cjs');
+const shortcutAudit = require('./shortcutAudit.cjs');
 const { geoIpResolver } = require('./geoIp.cjs');
 
 if (process.platform === 'win32') {
@@ -59,6 +61,7 @@ let aiAnalyst = null;
 let historyStore = null;
 let seenAppsStore = null;
 let decisionNotesStore = null;
+let desktopPrefs = null;
 const toastDedupeMap = new Map(); // key -> timestampMs
 const fileSha256Cache = new Map(); // "lowerPath|mtimeMs|size" -> hex sha256
 let currentViewMode = 'expanded';
@@ -759,6 +762,35 @@ function showMainWindowFromTray(action) {
   }
 }
 
+/**
+ * Keep the window alive on the taskbar instead of hiding it.
+ *
+ * This is the alternative to hiding, and it exists because GlassShark is
+ * manifested `highestAvailable`. A hidden window leaves the pinned taskbar
+ * button with nothing to activate, so a click on it makes Windows run the
+ * shortcut's target instead -- which for an elevated app means a UAC prompt and
+ * a relaunch every time. A minimised window stays bound to that button, so the
+ * click just restores it.
+ */
+function minimizeMainWindowToTaskbar() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  saveWindowBounds(mainWindow);
+  if (process.platform === 'win32') {
+    mainWindow.setSkipTaskbar(false);
+  }
+  mainWindow.minimize();
+}
+
+/** What the X button does, as the user has set it. Defaults to the tray. */
+function handleWindowCloseRequest() {
+  const action = desktopPrefs ? desktopPrefs.get('closeAction') : 'tray';
+  if (action === 'taskbar') {
+    minimizeMainWindowToTaskbar();
+    return;
+  }
+  hideMainWindowToTray();
+}
+
 function hideMainWindowToTray() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   saveWindowBounds(mainWindow);
@@ -932,11 +964,12 @@ function createMainWindow() {
     setTimeout(applyPersistentAlertBadges, 60);
   });
 
-  // Clicking the window X button hides GlassShark to the right-side system tray instead of exiting
+  // Clicking the window X button never exits GlassShark: it either hides to the
+  // right-side system tray or minimises to the taskbar, per Settings.
   mainWindow.on('close', (event) => {
     if (!isQuitting) {
       event.preventDefault();
-      hideMainWindowToTray();
+      handleWindowCloseRequest();
     }
   });
 
@@ -1365,6 +1398,25 @@ function registerIpcHandlers() {
   // Desktop shortcut & Windows startup integration
   const getDesktopShortcutPath = () => path.join(app.getPath('desktop'), 'GlassShark.lnk');
 
+  /**
+   * Current state of every shortcut that launches GlassShark. Read-only and
+   * never throws: a failed audit must not take the Settings panel down with it.
+   */
+  const readShortcutAudit = () => {
+    if (process.platform !== 'win32') {
+      return { supported: false, shortcuts: [], staleCount: 0, brokenCount: 0 };
+    }
+    try {
+      return shortcutAudit.scan({
+        execPath: process.execPath,
+        desktopDir: app.getPath('desktop'),
+        readShortcut: (p) => shell.readShortcutLink(p),
+      });
+    } catch {
+      return { supported: true, shortcuts: [], staleCount: 0, brokenCount: 0, unavailable: true };
+    }
+  };
+
   ipcMain.handle('glassshark:desktop-integration-status', async (event) => {
     if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
     const shortcutPath = getDesktopShortcutPath();
@@ -1410,7 +1462,52 @@ function registerIpcHandlers() {
       elevatedStartupTaskCommand: elevatedStartup.taskCommand || null,
       elevatedStartupPathMatches: Boolean(elevatedStartup.pathMatches),
       executablePath: process.execPath,
+      closeAction: desktopPrefs ? desktopPrefs.get('closeAction') : 'tray',
+      shortcuts: readShortcutAudit(),
     };
+  });
+
+  // Shortcut health. A shortcut aimed at a build that is no longer installed
+  // reads to the user as GlassShark opening a second instance of itself, so the
+  // app checks its own shortcuts rather than waiting to be blamed.
+  ipcMain.handle('glassshark:audit-shortcuts', async (event) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    return readShortcutAudit();
+  });
+
+  ipcMain.handle('glassshark:repair-shortcuts', async (event) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    if (process.platform !== 'win32') {
+      return { ok: false, repaired: 0, failed: 0, results: [], error: 'Shortcuts are a Windows feature.' };
+    }
+    try {
+      const iconPath = fs.existsSync(ICON_ICO_PATH) ? ICON_ICO_PATH : process.execPath;
+      const res = shortcutAudit.repair({
+        execPath: process.execPath,
+        iconPath,
+        desktopDir: app.getPath('desktop'),
+        readShortcut: (p) => shell.readShortcutLink(p),
+        writeShortcut: (p, op, opts) => shell.writeShortcutLink(p, op, opts),
+      });
+      // Hand back the state afterwards so the panel shows what is true now
+      // rather than what we hoped the repair achieved.
+      return { ...res, shortcuts: readShortcutAudit() };
+    } catch (err) {
+      return {
+        ok: false,
+        repaired: 0,
+        failed: 0,
+        results: [],
+        error: err instanceof Error ? err.message : 'Failed to repair shortcuts.',
+      };
+    }
+  });
+
+  ipcMain.handle('glassshark:set-close-action', async (event, payload) => {
+    if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
+    if (!desktopPrefs) return { ok: false, closeAction: 'tray', error: 'Preferences are not available yet.' };
+    const res = desktopPrefs.set({ closeAction: payload && payload.closeAction });
+    return { ok: res.ok, closeAction: res.prefs.closeAction, error: res.error };
   });
 
   ipcMain.handle('glassshark:create-desktop-shortcut', async (event) => {
@@ -1669,6 +1766,7 @@ if (!gotLock) {
     historyStore = createHistoryStore(app.getPath('userData'));
     seenAppsStore = createSeenAppsStore(app.getPath('userData'));
     decisionNotesStore = createDecisionNotesStore(app.getPath('userData'));
+    desktopPrefs = createDesktopPrefs(app.getPath('userData'));
     bridge.setHistoryStore(historyStore);
     updater = createUpdater({
       app,

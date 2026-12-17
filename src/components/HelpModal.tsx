@@ -1,14 +1,17 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { BookOpen, X } from 'lucide-react';
 import {
   MEASUREMENT_BASIS,
   MEASUREMENT_BASIS_ORDER,
   MEASUREMENT_PRINCIPLES,
 } from '../content/measurementBasis';
+import type { ActiveTab } from '../types/network';
 
 interface HelpModalProps {
   open: boolean;
   onClose: () => void;
+  /** Scroll straight to this page's entry — set when opened from its legend. */
+  focusTab?: ActiveTab | null;
 }
 
 /**
@@ -19,7 +22,27 @@ interface HelpModalProps {
  * cannot drift away from the app — and a page added without an entry there
  * will not compile.
  */
-export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
+export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose, focusTab = null }) => {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open || !focusTab) return;
+    // Wait for the panel to lay out before scrolling, or the target's offset is
+    // still zero and nothing appears to happen.
+    const id = window.requestAnimationFrame(() => {
+      const container = scrollRef.current;
+      const target = container?.querySelector<HTMLElement>(`[data-basis-id="${focusTab}"]`);
+      if (container && target) {
+        // Measure against the container rather than using offsetTop, which is
+        // relative to the nearest positioned ancestor and overshoots here.
+        const delta =
+          target.getBoundingClientRect().top - container.getBoundingClientRect().top;
+        container.scrollTop += delta - 12;
+      }
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [open, focusTab]);
+
   if (!open) return null;
 
   return (
@@ -56,7 +79,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
+        <div ref={scrollRef} className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
           <section className="space-y-3">
             {MEASUREMENT_PRINCIPLES.map((p) => (
               <div
@@ -83,7 +106,12 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
                 return (
                   <div
                     key={id}
-                    className="rounded-lg border border-slate-200 p-3.5 dark:border-white/10"
+                    data-basis-id={id}
+                    className={`rounded-lg border p-3.5 ${
+                      id === focusTab
+                        ? 'border-sky-500/50 bg-sky-500/[0.06]'
+                        : 'border-slate-200 dark:border-white/10'
+                    }`}
                   >
                     <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                       {basis.title}
