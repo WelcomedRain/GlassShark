@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  BookOpen,
   AppWindow,
   BarChart3,
   Bell,
@@ -29,6 +30,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { AboutModal, RouterSyncProvider } from './components/AboutModal';
+import { HelpModal } from './components/HelpModal';
 import { AiSettingsModal } from './components/AiSettingsModal';
 import { AlertsView } from './components/AlertsView';
 import { AppInspectorDrawer } from './components/AppInspectorDrawer';
@@ -125,6 +127,7 @@ export default function App() {
   const [designModalOpen, setDesignModalOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [aboutModalOpen, setAboutModalOpen] = useState(false);
+  const [helpModalOpen, setHelpModalOpen] = useState(false);
   const [aiSettingsModalOpen, setAiSettingsModalOpen] = useState(false);
   const [desktopSetupModalOpen, setDesktopSetupModalOpen] = useState(false);
   const [desktopSetupFirstLaunch, setDesktopSetupFirstLaunch] = useState(false);
@@ -1692,8 +1695,28 @@ export default function App() {
               </div>
             </div>
 
-            {/* Section 4: About GlassShark */}
+            {/* Section 4: How GlassShark measures, then About */}
             <div className="p-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsMenuOpen(false);
+                  setHelpModalOpen(true);
+                }}
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <BookOpen className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+                  <span className="min-w-0">
+                    <span className="block font-medium text-slate-900 dark:text-slate-100">
+                      How GlassShark measures
+                    </span>
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      What each page shows and where the number comes from
+                    </span>
+                  </span>
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -2481,6 +2504,8 @@ export default function App() {
         onDisconnect={monitor.disconnectEero}
         onClearError={monitor.clearEeroError}
       />
+
+      <HelpModal open={helpModalOpen} onClose={() => setHelpModalOpen(false)} />
 
       <AboutModal
         open={aboutModalOpen}
