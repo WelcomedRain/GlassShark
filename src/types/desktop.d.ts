@@ -563,6 +563,51 @@ export interface DesktopIntegrationStatus {
  */
 export type CloseAction = 'tray' | 'taskbar';
 
+/**
+ * Which recorded resolution a read came from. `fine` is one point per 10
+ * seconds over the last week; `coarse` is one per minute over the last 60
+ * days and carries a peak alongside each mean, because a 60-second mean hides
+ * exactly the kind of brief spike that makes a machine feel slow.
+ */
+export type VitalsTier = 'fine' | 'coarse';
+
+/**
+ * One recorded sample of the machine's vital signs.
+ *
+ * Every field may be `null`: GlassShark records what the machine actually
+ * reports and nothing else, so a box with no NVIDIA card has no GPU figures
+ * and a box without LibreHardwareMonitor running has no CPU temperature.
+ */
+export interface VitalsSample {
+  cpuPct: number | null;
+  cpuUserPct: number | null;
+  cpuKernelPct: number | null;
+  cpuClockGHz: number | null;
+  cpuTempC: number | null;
+  ramUsedGB: number | null;
+  ramCachedGB: number | null;
+  swapUsedGB: number | null;
+  diskReadMBs: number | null;
+  diskWriteMBs: number | null;
+  /** Not collected yet: declared now so adding it later keeps the history. */
+  diskBusyPct: number | null;
+  /** Not collected yet: declared now so adding it later keeps the history. */
+  diskQueue: number | null;
+  gpuPct: number | null;
+  gpuTempC: number | null;
+  vramUsedGB: number | null;
+  gpuPowerW: number | null;
+  netInMbps: number | null;
+  netOutMbps: number | null;
+}
+
+/**
+ * A row as read back. Numeric fields are `NaN` where the machine reported
+ * nothing, which `Number.isFinite` separates from a real zero. Coarse rows
+ * additionally carry `<field>Max`, the peak within that minute.
+ */
+export type VitalsRow = { t: number } & Record<string, number>;
+
 export interface ShortcutRecord {
   /** Full path of the .lnk file. */
   path: string;
@@ -723,6 +768,48 @@ export interface GlassSharkDesktopApi {
   setCloseAction: (closeAction: CloseAction) => Promise<{
     ok: boolean;
     closeAction: CloseAction;
+    error?: string;
+  }>;
+
+  /**
+   * Append one sample to the machine's recorded vital signs.
+   *
+   * Every field is optional: one that is absent is stored as absent, not as
+   * zero, so a machine with no GPU reads as "not reported" rather than "stone
+   * cold". Samples are averaged into 10-second and 60-second slots by the
+   * main process, so calling this more often than that costs nothing extra.
+   */
+  recordVitals: (sample: Partial<VitalsSample>) => Promise<{ ok: boolean; error?: string }>;
+  /**
+   * Read recorded history. The tier is chosen from the span asked for unless
+   * one is named; `rows` is oldest-first, and a period when GlassShark was not
+   * running simply has no rows, which a chart must draw as a gap.
+   */
+  readVitals: (
+    fromMs: number,
+    toMs: number,
+    tier?: VitalsTier
+  ) => Promise<{
+    ok: boolean;
+    tier?: VitalsTier;
+    stepMs?: number;
+    rows: VitalsRow[];
+    error?: string;
+  }>;
+  getVitalsStats: () => Promise<{
+    ok: boolean;
+    fields?: string[];
+    tiers?: Record<
+      VitalsTier,
+      {
+        stepMs: number;
+        capacity: number;
+        records: number;
+        /** Null until something has been recorded. */
+        oldestMs: number | null;
+        bytes: number;
+      }
+    >;
     error?: string;
   }>;
 

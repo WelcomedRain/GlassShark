@@ -369,6 +369,43 @@ export function useHardwareMonitor(
             processes,
           };
         });
+
+        // Hand the same sample to the recorder, which averages it into
+        // 10-second and 60-second slots. This is the only place the machine's
+        // vital signs are kept beyond the sixty points the page draws, and it
+        // rides on the poll that was happening anyway rather than adding one.
+        //
+        // Deliberately not awaited: a slow or failed write must never hold up
+        // or break the live view, and a dropped sample is a 10-second gap in a
+        // week of history.
+        const traffic = trafficRef.current;
+        // Guarded rather than optional-chained: if an older preload has no
+        // recorder, calling through would throw on every single poll.
+        void desktopApi.recordVitals?.({
+            cpuPct,
+            cpuUserPct: num(hw.cpuUserPct),
+            cpuKernelPct: num(hw.cpuSysPct),
+            cpuClockGHz: num(hw.cpuClockGhz),
+            cpuTempC: num(hw.cpuTempC),
+            ramUsedGB,
+            ramCachedGB: num(hw.ramCachedGB),
+            swapUsedGB: num(hw.ramSwapGB),
+            diskReadMBs,
+            diskWriteMBs,
+            // Declared in the schema but not collected yet, so they record as
+            // absent. Naming them now means switching the collection on later
+            // does not change the file layout and wipe the history.
+            diskBusyPct: null,
+            diskQueue: null,
+            gpuPct,
+            gpuTempC: num(hw.gpuTempC),
+            vramUsedGB: num(hw.vramUsedGB),
+            gpuPowerW: num(hw.gpuPowerW),
+            netInMbps: traffic ? (traffic.inBps * 8) / 1e6 : null,
+            netOutMbps: traffic ? (traffic.outBps * 8) / 1e6 : null,
+          })?.catch(() => {
+            /* recording is best-effort; the live view does not depend on it */
+          });
       } catch {
         // Ignore transient CIM query timeouts
       } finally {

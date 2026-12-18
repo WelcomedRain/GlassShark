@@ -143,6 +143,15 @@ contextBridge.exposeInMainWorld('glasssharkDesktop', {
   setCloseAction: (closeAction) =>
     ipcRenderer.invoke('glassshark:set-close-action', { closeAction: String(closeAction || '') }),
 
+  recordVitals: (sample) => ipcRenderer.invoke('glassshark:record-vitals', { sample }),
+  readVitals: (fromMs, toMs, tier) =>
+    ipcRenderer.invoke('glassshark:read-vitals', {
+      fromMs: Number(fromMs),
+      toMs: Number(toMs),
+      tier: tier || undefined,
+    }),
+  getVitalsStats: () => ipcRenderer.invoke('glassshark:vitals-stats'),
+
   decisionNotesGetAll: () => ipcRenderer.invoke('glassshark:decision-notes-get-all'),
   decisionNotesSet: (key, note) =>
     ipcRenderer.invoke('glassshark:decision-notes-set', {

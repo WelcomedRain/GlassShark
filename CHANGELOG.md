@@ -7,6 +7,38 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.43] - 2026-12-18
+
+### GlassShark starts remembering how this machine has been behaving
+
+Nothing in this release is visible yet. It exists so that the next one has
+something to show.
+
+GlassShark has always sampled CPU, memory, disk, GPU and network every 2.5
+seconds, whether or not the Hardware page is open, and has always thrown every
+sample away as soon as it was drawn. That is the only reason "why did this feel
+slow twenty minutes ago?" has been unanswerable — not missing instrumentation,
+just missing memory.
+
+It now keeps those samples: one point every 10 seconds for the last 7 days, and
+one point a minute, with the peak as well as the average, for the last 60 days.
+The peak matters because a one-minute average hides exactly the kind of
+15-second spike that makes a machine feel slow.
+
+The two files are created at their full size and never grow — 17 MB in total,
+in GlassShark's own data folder — so a long uptime cannot fill a disk and there
+is no cleanup to go wrong.
+
+Two things it deliberately does not do. It records nothing it did not measure:
+a machine with no NVIDIA card stores its GPU readings as absent rather than as
+zero, so an empty figure can never be mistaken for a cold one. And a period
+when GlassShark was not running leaves no records at all, so those hours will
+be drawn as gaps rather than as a line invented across them.
+
+A diagnostic page that reads this history is being built next. Starting the
+recording now means it will open with real history behind it instead of an
+empty chart.
+
 ## [1.0.42] - 2026-12-17
 
 ### Closing the window no longer breaks the pinned taskbar icon

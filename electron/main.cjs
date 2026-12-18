@@ -14,6 +14,7 @@ const { createSeenAppsStore } = require('./seenAppsStore.cjs');
 const startupTask = require('./startupTask.cjs');
 const { createDecisionNotesStore } = require('./decisionNotesStore.cjs');
 const { createDesktopPrefs, DEFAULTS: DESKTOP_PREF_DEFAULTS } = require('./desktopPrefs.cjs');
+const { createVitalsRecorder } = require('./vitalsRecorder.cjs');
 const shortcutAudit = require('./shortcutAudit.cjs');
 const { geoIpResolver } = require('./geoIp.cjs');
 
@@ -62,6 +63,7 @@ let historyStore = null;
 let seenAppsStore = null;
 let decisionNotesStore = null;
 let desktopPrefs = null;
+let vitalsRecorder = null;
 const toastDedupeMap = new Map(); // key -> timestampMs
 const fileSha256Cache = new Map(); // "lowerPath|mtimeMs|size" -> hex sha256
 let currentViewMode = 'expanded';
@@ -1510,6 +1512,31 @@ function registerIpcHandlers() {
     }
   });
 
+  // The renderer is already polling hardware every 2.5s for the live view, so
+  // it assembles the sample and hands it here rather than main running a
+  // second poll of its own and doubling the cost of the measurement.
+  ipcMain.handle('glassshark:record-vitals', (event, payload) => {
+    if (!isTrustedSender(event)) return { ok: false, error: 'Unauthorized IPC sender.' };
+    if (!vitalsRecorder) return { ok: false, error: 'Recorder is not available.' };
+    return vitalsRecorder.record(payload && payload.sample, Date.now());
+  });
+
+  ipcMain.handle('glassshark:read-vitals', (event, payload) => {
+    if (!isTrustedSender(event)) return { ok: false, error: 'Unauthorized IPC sender.', rows: [] };
+    if (!vitalsRecorder) return { ok: false, error: 'Recorder is not available.', rows: [] };
+    const from = Number(payload && payload.fromMs);
+    const to = Number(payload && payload.toMs);
+    const tier = payload && (payload.tier === 'fine' || payload.tier === 'coarse') ? payload.tier : undefined;
+    return vitalsRecorder.readRange(from, to, tier ? { tier } : {});
+  });
+
+  ipcMain.handle('glassshark:vitals-stats', (event) => {
+    if (!isTrustedSender(event)) return { ok: false, error: 'Unauthorized IPC sender.' };
+    if (!vitalsRecorder) return { ok: false, error: 'Recorder is not available.' };
+    const stats = vitalsRecorder.getStats();
+    return { ...stats, fields: vitalsRecorder.fields };
+  });
+
   ipcMain.handle('glassshark:set-close-action', async (event, payload) => {
     if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
     if (!desktopPrefs) {
@@ -1780,6 +1807,7 @@ if (!gotLock) {
     seenAppsStore = createSeenAppsStore(app.getPath('userData'));
     decisionNotesStore = createDecisionNotesStore(app.getPath('userData'));
     desktopPrefs = createDesktopPrefs(app.getPath('userData'));
+    vitalsRecorder = createVitalsRecorder(app.getPath('userData'));
     bridge.setHistoryStore(historyStore);
     updater = createUpdater({
       app,
@@ -1839,6 +1867,15 @@ if (!gotLock) {
     if (seenAppsStore) {
       try {
         seenAppsStore.flush();
+      } catch {
+        // ignore
+      }
+    }
+    // The slot in progress is up to a minute of history, so it is committed
+    // here rather than discarded with the process.
+    if (vitalsRecorder) {
+      try {
+        vitalsRecorder.close();
       } catch {
         // ignore
       }
