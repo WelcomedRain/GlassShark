@@ -7,6 +7,30 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.42] - 2026-12-17
+
+### Closing the window no longer breaks the pinned taskbar icon
+
+1.0.41 added a choice for what the window's X button does, and left it set to
+the old behaviour — hide to the system tray. That was the wrong way round. The
+hidden window is exactly what makes a pinned taskbar icon appear to open a
+second copy of GlassShark: with no window on the taskbar there is nothing for
+the click to reopen, so Windows starts the program again instead, Administrator
+prompt and all.
+
+Closing the window now minimizes it to the taskbar by default. The button stays
+where it is, clicking it reopens the window immediately, and there is no
+prompt. The tray icon works the same as before, and closing still never quits
+GlassShark.
+
+Hiding to the tray is still available in **Settings → Desktop Shortcut &
+Startup → When you close the window**, and now says plainly what it costs. If
+you already chose one of the two in 1.0.41, your choice is kept.
+
+The title bar's minimize button now takes the same path as the X button, so
+both reliably leave a taskbar button behind and both remember where the window
+was.
+
 ## [1.0.41] - 2026-12-17
 
 ### Why GlassShark sometimes appeared to open twice

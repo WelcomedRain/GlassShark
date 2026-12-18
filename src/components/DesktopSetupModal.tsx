@@ -31,7 +31,7 @@ const EMPTY_STATUS: DesktopIntegrationStatus = {
   elevatedStartupTaskCommand: null,
   elevatedStartupPathMatches: false,
   executablePath: '',
-  closeAction: 'tray',
+  closeAction: 'taskbar',
   shortcuts: EMPTY_SHORTCUT_AUDIT,
 };
 
@@ -41,16 +41,16 @@ const CLOSE_ACTION_OPTIONS: {
   detail: string;
 }[] = [
   {
+    value: 'taskbar',
+    label: 'Minimize to the taskbar (recommended)',
+    detail:
+      'The taskbar button stays, so clicking it just reopens the window with no permission prompt. The tray icon keeps working either way.',
+  },
+  {
     value: 'tray',
     label: 'Hide to the system tray',
     detail:
-      'The taskbar button disappears. Reopen from the tray icon beside the clock. Reopening from a pinned taskbar icon has to launch GlassShark again, which means a Windows permission prompt each time.',
-  },
-  {
-    value: 'taskbar',
-    label: 'Minimize to the taskbar',
-    detail:
-      'The taskbar button stays, so clicking it just reopens the window with no permission prompt. The tray icon keeps working either way.',
+      'The taskbar button disappears. Reopen from the tray icon beside the clock. A pinned taskbar icon then has nothing to reopen, so Windows launches GlassShark again instead — which means a permission prompt every time, and what looks like a second copy starting.',
   },
 ];
 
@@ -261,7 +261,7 @@ export const DesktopSetupModal: React.FC<DesktopSetupModalProps> = ({
   const stalePath = elevatedOn && !status?.elevatedStartupPathMatches;
   const audit = status?.shortcuts || EMPTY_SHORTCUT_AUDIT;
   const staleShortcuts = audit.shortcuts.filter((s) => s.stale);
-  const closeAction: CloseAction = status?.closeAction || 'tray';
+  const closeAction: CloseAction = status?.closeAction || 'taskbar';
 
   return (
     <div

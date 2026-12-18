@@ -26,16 +26,22 @@ const SCHEMA_VERSION = 1;
  *              monitoring; reopening comes from the tray icon.
  * 'taskbar' -- minimise instead, keeping the taskbar button alive.
  *
- * 'taskbar' exists because of elevation. With no window, a click on the pinned
- * taskbar button has nothing to activate, so Windows runs the shortcut's target
- * instead -- and since GlassShark is manifested `highestAvailable`, that means a
- * UAC prompt and a relaunch every single time. Keeping the window alive keeps
- * the button bound to it, so the click activates rather than launches.
+ * 'taskbar' exists because of elevation, and it is the default for the same
+ * reason. With no window, a click on the pinned taskbar button has nothing to
+ * activate, so Windows runs the shortcut's target instead -- and since
+ * GlassShark is manifested `highestAvailable`, that means a UAC prompt and a
+ * relaunch every single time. Keeping the window alive keeps the button bound to
+ * it, so the click activates rather than launches.
+ *
+ * 'tray' was the default through 1.0.41 and was wrong: it made the pinned icon
+ * appear to open a second copy of the app, which is the single most confusing
+ * thing GlassShark did. Anyone who genuinely wants the taskbar button gone can
+ * still choose it, and the tray icon is present either way.
  */
 const CLOSE_ACTIONS = new Set(['tray', 'taskbar']);
 
 const DEFAULTS = Object.freeze({
-  closeAction: 'tray',
+  closeAction: 'taskbar',
 });
 
 /**

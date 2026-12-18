@@ -13,7 +13,7 @@ const { createHistoryStore } = require('./historyStore.cjs');
 const { createSeenAppsStore } = require('./seenAppsStore.cjs');
 const startupTask = require('./startupTask.cjs');
 const { createDecisionNotesStore } = require('./decisionNotesStore.cjs');
-const { createDesktopPrefs } = require('./desktopPrefs.cjs');
+const { createDesktopPrefs, DEFAULTS: DESKTOP_PREF_DEFAULTS } = require('./desktopPrefs.cjs');
 const shortcutAudit = require('./shortcutAudit.cjs');
 const { geoIpResolver } = require('./geoIp.cjs');
 
@@ -781,9 +781,11 @@ function minimizeMainWindowToTaskbar() {
   mainWindow.minimize();
 }
 
-/** What the X button does, as the user has set it. Defaults to the tray. */
+/** What the X button does, as the user has set it. Defaults to the taskbar. */
 function handleWindowCloseRequest() {
-  const action = desktopPrefs ? desktopPrefs.get('closeAction') : 'tray';
+  const action = desktopPrefs
+    ? desktopPrefs.get('closeAction')
+    : DESKTOP_PREF_DEFAULTS.closeAction;
   if (action === 'taskbar') {
     minimizeMainWindowToTaskbar();
     return;
@@ -1066,7 +1068,10 @@ function registerIpcHandlers() {
   ipcMain.handle('glassshark:win-minimize', (event) => {
     if (!isTrustedSender(event)) return false;
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.minimize();
+      // Routed through the helper so the titlebar's minimize button and the X
+      // button agree: both guarantee the taskbar button is present, and both
+      // record the window's position before it goes away.
+      minimizeMainWindowToTaskbar();
       return true;
     }
     return false;
@@ -1462,7 +1467,9 @@ function registerIpcHandlers() {
       elevatedStartupTaskCommand: elevatedStartup.taskCommand || null,
       elevatedStartupPathMatches: Boolean(elevatedStartup.pathMatches),
       executablePath: process.execPath,
-      closeAction: desktopPrefs ? desktopPrefs.get('closeAction') : 'tray',
+      closeAction: desktopPrefs
+        ? desktopPrefs.get('closeAction')
+        : DESKTOP_PREF_DEFAULTS.closeAction,
       shortcuts: readShortcutAudit(),
     };
   });
@@ -1505,7 +1512,13 @@ function registerIpcHandlers() {
 
   ipcMain.handle('glassshark:set-close-action', async (event, payload) => {
     if (!isTrustedSender(event)) throw new Error('Unauthorized IPC sender.');
-    if (!desktopPrefs) return { ok: false, closeAction: 'tray', error: 'Preferences are not available yet.' };
+    if (!desktopPrefs) {
+      return {
+        ok: false,
+        closeAction: DESKTOP_PREF_DEFAULTS.closeAction,
+        error: 'Preferences are not available yet.',
+      };
+    }
     const res = desktopPrefs.set({ closeAction: payload && payload.closeAction });
     return { ok: res.ok, closeAction: res.prefs.closeAction, error: res.error };
   });

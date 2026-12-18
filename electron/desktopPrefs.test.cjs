@@ -26,9 +26,9 @@ function freshDir() {
 
 console.log('desktopPrefs');
 
-test('a fresh install closes to the tray', () => {
+test('a fresh install minimises to the taskbar, so the pinned icon keeps working', () => {
   const store = createDesktopPrefs(freshDir());
-  assert.strictEqual(store.get('closeAction'), 'tray');
+  assert.strictEqual(store.get('closeAction'), 'taskbar');
   assert.strictEqual(store.getLoadError(), null);
 });
 
@@ -81,26 +81,26 @@ test('a failed write leaves memory matching disk', () => {
   const dir = freshDir();
   const store = createDesktopPrefs(dir);
   fs.rmSync(dir, { recursive: true, force: true });
-  const res = store.set({ closeAction: 'taskbar' });
+  const res = store.set({ closeAction: 'tray' });
   assert.strictEqual(res.ok, false);
-  assert.strictEqual(store.get('closeAction'), 'tray', 'rolled back to the persisted value');
+  assert.strictEqual(store.get('closeAction'), 'taskbar', 'rolled back to the persisted value');
 });
 
 test('getAll hands back a copy, not the live object', () => {
   const store = createDesktopPrefs(freshDir());
   const snapshot = store.getAll();
-  snapshot.closeAction = 'taskbar';
-  assert.strictEqual(store.get('closeAction'), 'tray');
+  snapshot.closeAction = 'tray';
+  assert.strictEqual(store.get('closeAction'), 'taskbar');
 });
 
 test('coerce accepts both the wrapped and bare shapes', () => {
   assert.strictEqual(_coerce({ prefs: { closeAction: 'taskbar' } }).closeAction, 'taskbar');
   assert.strictEqual(_coerce({ closeAction: 'taskbar' }).closeAction, 'taskbar');
-  assert.strictEqual(_coerce(null).closeAction, 'tray');
-  assert.strictEqual(_coerce('nonsense').closeAction, 'tray');
+  assert.strictEqual(_coerce(null).closeAction, 'taskbar');
+  assert.strictEqual(_coerce('nonsense').closeAction, 'taskbar');
   // The base is what a rejected value falls back to, so a patch carrying one
   // bad field cannot reset a good one.
-  assert.strictEqual(_coerce({ closeAction: 'bogus' }, { closeAction: 'taskbar' }).closeAction, 'taskbar');
+  assert.strictEqual(_coerce({ closeAction: 'bogus' }, { closeAction: 'tray' }).closeAction, 'tray');
 });
 
 console.log(failures === 0 ? '\nall passed' : `\n${failures} failed`);
