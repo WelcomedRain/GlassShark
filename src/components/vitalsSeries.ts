@@ -1,0 +1,235 @@
+/**
+ * Turning recorded vitals into something drawable.
+ *
+ * Two jobs, both kept out of the component so they can be tested without a
+ * DOM: reducing however many samples fall in a window down to one entry per
+ * pixel column, and turning those columns into SVG paths.
+ *
+ * The one rule that governs both: a stretch of time with no samples is a hole,
+ * never a line. GlassShark only has history for time it was running, and the
+ * hours it was closed are exactly the hours someone is most likely to be
+ * asking about. Drawing a line across them would be inventing the answer.
+ */
+
+export interface VitalsColumnValue {
+  /** Lowest sample in this column. */
+  min: number;
+  /** Highest sample in this column. Spikes survive downsampling because of it. */
+  max: number;
+  /** Mean of the samples in this column. */
+  avg: number;
+  /** How many samples were folded in, for callers that want to weight. */
+  count: number;
+}
+
+export interface LaneSeries {
+  /** One slot per pixel column, oldest first. `null` is a gap. */
+  columns: (VitalsColumnValue | null)[];
+  /** Smallest and largest values present, or null when nothing was usable. */
+  lo: number | null;
+  hi: number | null;
+  /** How many columns held data. */
+  filled: number;
+}
+
+export interface LaneGeometry {
+  /**
+   * One closed min/max envelope per unbroken run of columns. Several paths
+   * rather than one is the whole point: each gap ends a path.
+   */
+  areas: string[];
+  /** The mean, as one polyline per unbroken run. */
+  lines: string[];
+}
+
+/** A row as `readVitals` returns it: a timestamp plus numeric fields. */
+export type VitalsRowLike = { t: number } & Record<string, number>;
+
+/**
+ * Fold rows into `columnCount` time-equal buckets across [fromMs, toMs].
+ *
+ * Values that are not finite are skipped rather than coerced. That is how an
+ * unreported sensor stays unreported: a machine with no NVIDIA card yields a
+ * lane of gaps, which reads as "nothing to show" instead of a convincing flat
+ * line along zero.
+ */
+export function buildLaneSeries(
+  rows: readonly VitalsRowLike[],
+  field: string,
+  fromMs: number,
+  toMs: number,
+  columnCount: number,
+  opts: {
+    /**
+     * A companion field holding the true peak for each row, which the coarse
+     * tier records alongside the mean. Without it a 30-day view would take
+     * its ceiling from the highest per-minute *average*, so a machine pegged
+     * at 100% for forty seconds of every minute would be drawn at 67% and the
+     * reason for storing peaks at all would be thrown away.
+     */
+    maxField?: string;
+  } = {}
+): LaneSeries {
+  const cols = Math.max(1, Math.floor(columnCount));
+  const columns: (VitalsColumnValue | null)[] = new Array(cols).fill(null);
+  const span = toMs - fromMs;
+  if (!Number.isFinite(span) || span <= 0) {
+    return { columns, lo: null, hi: null, filled: 0 };
+  }
+
+  // Accumulate first, finish after, so one pass over the rows is enough.
+  const sums = new Float64Array(cols);
+  const counts = new Int32Array(cols);
+  const mins = new Float64Array(cols).fill(Number.POSITIVE_INFINITY);
+  const maxes = new Float64Array(cols).fill(Number.NEGATIVE_INFINITY);
+
+  for (const row of rows) {
+    if (!row) continue;
+    const t = row.t;
+    if (!Number.isFinite(t) || t < fromMs || t > toMs) continue;
+    const value = row[field];
+    if (!Number.isFinite(value)) continue;
+    // The final instant belongs to the last column rather than off the end.
+    const idx = Math.min(cols - 1, Math.floor(((t - fromMs) / span) * cols));
+    sums[idx] += value;
+    counts[idx] += 1;
+    if (value < mins[idx]) mins[idx] = value;
+    if (value > maxes[idx]) maxes[idx] = value;
+    // The recorded peak, where there is one, raises the top of the envelope
+    // without disturbing the mean drawn through the middle of it.
+    if (opts.maxField) {
+      const peak = row[opts.maxField];
+      if (Number.isFinite(peak) && peak > maxes[idx]) maxes[idx] = peak;
+    }
+  }
+
+  let lo: number | null = null;
+  let hi: number | null = null;
+  let filled = 0;
+  for (let i = 0; i < cols; i += 1) {
+    if (counts[i] === 0) continue;
+    const col: VitalsColumnValue = {
+      min: mins[i],
+      max: maxes[i],
+      avg: sums[i] / counts[i],
+      count: counts[i],
+    };
+    columns[i] = col;
+    filled += 1;
+    if (lo === null || col.min < lo) lo = col.min;
+    if (hi === null || col.max > hi) hi = col.max;
+  }
+
+  return { columns, lo, hi, filled };
+}
+
+/**
+ * Pick the top of a lane's scale.
+ *
+ * `fixedMax` wins where a lane has a natural ceiling, such as a percentage.
+ * Otherwise the scale comes from the data with a little headroom, and
+ * `minimumTop` stops a quiet period being drawn as dramatic peaks: an idle
+ * machine should look idle, not like a lane full of activity.
+ */
+export function laneScaleTop(
+  series: LaneSeries,
+  opts: { fixedMax?: number; minimumTop?: number } = {}
+): number {
+  if (typeof opts.fixedMax === 'number' && Number.isFinite(opts.fixedMax)) return opts.fixedMax;
+  const floor = typeof opts.minimumTop === 'number' && Number.isFinite(opts.minimumTop) ? opts.minimumTop : 1;
+  if (series.hi === null || !Number.isFinite(series.hi)) return floor;
+  return Math.max(floor, series.hi * 1.15);
+}
+
+/**
+ * Build the SVG paths for one lane.
+ *
+ * Coordinates run left to right over `width` and bottom-up over `height`, and
+ * every unbroken run of columns produces its own pair of paths. Values above
+ * `top` are clamped to the lane rather than drawn outside it.
+ */
+export function laneGeometry(
+  series: LaneSeries,
+  opts: { width: number; height: number; top: number; bottom?: number }
+): LaneGeometry {
+  const { columns } = series;
+  const cols = columns.length;
+  const width = Math.max(1, opts.width);
+  const height = Math.max(1, opts.height);
+  const bottom = Number.isFinite(opts.bottom as number) ? (opts.bottom as number) : 0;
+  const top = Number.isFinite(opts.top) && opts.top > bottom ? opts.top : bottom + 1;
+
+  const xAt = (i: number) => (cols === 1 ? width / 2 : (i / (cols - 1)) * width);
+  const yAt = (v: number) => {
+    const clamped = Math.min(top, Math.max(bottom, v));
+    return height - ((clamped - bottom) / (top - bottom)) * height;
+  };
+  // Three decimals is below a pixel at any size this renders at, and keeps the
+  // path strings short enough not to bloat the DOM on a 30-day view.
+  const fmt = (n: number) => (Math.round(n * 1000) / 1000).toString();
+
+  const areas: string[] = [];
+  const lines: string[] = [];
+
+  let run: { i: number; col: VitalsColumnValue }[] = [];
+  const flush = () => {
+    if (run.length === 0) return;
+
+    // A single orphaned column has no width to draw, so it is given a hairline
+    // so that an isolated sample is visible rather than silently dropped.
+    const EPSILON = 0.35;
+    const xs = run.map((entry) => xAt(entry.i));
+    if (run.length === 1) {
+      xs.push(xs[0] + EPSILON);
+    }
+
+    const upper = run.map((entry, k) => `${fmt(xs[k])},${fmt(yAt(entry.col.max))}`);
+    const lower = run.map((entry, k) => `${fmt(xs[k])},${fmt(yAt(entry.col.min))}`);
+    if (run.length === 1) {
+      upper.push(`${fmt(xs[1])},${fmt(yAt(run[0].col.max))}`);
+      lower.push(`${fmt(xs[1])},${fmt(yAt(run[0].col.min))}`);
+    }
+    areas.push(`M${upper.join(' L')} L${lower.reverse().join(' L')} Z`);
+
+    const mids = run.map((entry, k) => `${fmt(xs[k])},${fmt(yAt(entry.col.avg))}`);
+    if (run.length === 1) mids.push(`${fmt(xs[1])},${fmt(yAt(run[0].col.avg))}`);
+    lines.push(`M${mids.join(' L')}`);
+
+    run = [];
+  };
+
+  for (let i = 0; i < cols; i += 1) {
+    const col = columns[i];
+    if (col === null) {
+      flush();
+      continue;
+    }
+    run.push({ i, col });
+  }
+  flush();
+
+  return { areas, lines };
+}
+
+/**
+ * The stretches with no data, as fractions of the width, so a lane can shade
+ * them. Returned rather than inferred from the paths because "we were not
+ * watching" deserves to be drawn deliberately, not left as blank space that
+ * looks the same as a reading of zero.
+ */
+export function gapRuns(series: LaneSeries): { from: number; to: number }[] {
+  const cols = series.columns.length;
+  if (cols === 0) return [];
+  const runs: { from: number; to: number }[] = [];
+  let start = -1;
+  for (let i = 0; i < cols; i += 1) {
+    const missing = series.columns[i] === null;
+    if (missing && start === -1) start = i;
+    if (!missing && start !== -1) {
+      runs.push({ from: start / cols, to: i / cols });
+      start = -1;
+    }
+  }
+  if (start !== -1) runs.push({ from: start / cols, to: 1 });
+  return runs;
+}

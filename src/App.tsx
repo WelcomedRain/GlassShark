@@ -48,6 +48,7 @@ import { LanOffIcon, LanOnIcon } from './components/LanPauseIcons';
 import { PacketInspectorView } from './components/PacketInspectorView';
 import { ResizableDesktopWindow } from './components/ResizableDesktopWindow';
 import { ScannerView } from './components/ScannerView';
+import { PerformanceView } from './components/PerformanceView';
 import { SpeedTestView } from './components/SpeedTestView';
 import { ThreatInterventionPopup } from './components/ThreatInterventionPopup';
 import { UpdateModal } from './components/UpdateModal';
@@ -80,7 +81,7 @@ const NAV_ITEMS: {
   { id: 'graph', label: 'Graph', breadcrumb: 'Real-Time Graph', icon: Activity },
   { id: 'map', label: 'Map', breadcrumb: 'World Connection Map', icon: Globe },
   { id: 'scanner', label: 'Devices', breadcrumb: 'Connected Devices & LAN Scanner', icon: Radar },
-  { id: 'speed', label: 'Speed', breadcrumb: 'Internet Speed Test', icon: Gauge },
+  { id: 'performance', label: 'Performance', breadcrumb: 'Performance Diagnostic', icon: Gauge },
   { id: 'inspect', label: 'Inspect', breadcrumb: 'Live Stream & DNS Inspector', icon: Layers },
   { id: 'firewall', label: 'Firewall', breadcrumb: 'Host Firewall', icon: Shield },
   { id: 'usage', label: 'Usage', breadcrumb: 'Bandwidth Usage', icon: BarChart3 },
@@ -467,7 +468,8 @@ export default function App() {
     { id: 'graph', key: 'graph', label: 'Graph', icon: Activity },
     { id: 'map', key: 'map', label: 'Map', icon: Globe },
     { id: 'scanner', key: 'devices', label: 'Devices', icon: Radar },
-    { id: 'speed', key: 'speed', label: 'Speed', icon: Gauge },
+    // The focus-window key stays 'speed': window bounds are persisted under it.
+    { id: 'performance', key: 'speed', label: 'Performance', icon: Gauge },
     { id: 'usage', key: 'usage', label: 'Usage', icon: BarChart3 },
     { id: 'hardware', key: 'hardware', label: 'Hardware', icon: Cpu },
   ];
@@ -534,13 +536,15 @@ export default function App() {
         const mappedTab: ActiveTab =
           target === 'devices'
             ? 'scanner'
-            : target === 'map' ||
-                target === 'speed' ||
-                target === 'usage' ||
-                target === 'hardware' ||
-                target === 'alerts'
-              ? (target as ActiveTab)
-              : 'graph';
+            : // The saved widget id predates the page's rename.
+              target === 'speed'
+              ? 'performance'
+              : target === 'map' ||
+                  target === 'usage' ||
+                  target === 'hardware' ||
+                  target === 'alerts'
+                ? (target as ActiveTab)
+                : 'graph';
         setIsMinimized(false);
         setActiveTab(mappedTab);
         setViewDensity('expanded');
@@ -1999,8 +2003,8 @@ export default function App() {
         />
       )}
 
-      {activeTab === 'speed' && (
-        <SpeedTestView
+      {activeTab === 'performance' && (
+        <PerformanceView
           devices={monitor.devices}
           tokens={tokens}
           isWindowsDesktop={monitor.isWindowsDesktop}

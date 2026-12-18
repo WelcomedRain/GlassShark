@@ -93,7 +93,9 @@ const WIDGET_META: {
   { id: 'graph', tab: 'graph', label: 'Graph', icon: Activity },
   { id: 'map', tab: 'map', label: 'Map', icon: Globe },
   { id: 'devices', tab: 'scanner', label: 'Devices', icon: Radar },
-  { id: 'speed', tab: 'speed', label: 'Speed', icon: Gauge },
+  // The widget is the speed test and its id is saved in user dashboards, so
+  // only the tab it expands to changed.
+  { id: 'speed', tab: 'performance', label: 'Speed', icon: Gauge },
   { id: 'usage', tab: 'usage', label: 'Usage', icon: BarChart3 },
   { id: 'hardware', tab: 'hardware', label: 'Hardware', icon: Cpu },
 ];

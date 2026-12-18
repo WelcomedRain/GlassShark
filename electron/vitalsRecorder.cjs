@@ -57,6 +57,9 @@ const FIELDS = Object.freeze([
   'cpuClockGHz',
   'cpuTempC',
   'ramUsedGB',
+  // Near-constant, and four bytes well spent: without it no stored memory
+  // figure can be turned into a percentage, and a RAM upgrade is handled.
+  'ramTotalGB',
   'ramCachedGB',
   'swapUsedGB',
   'diskReadMBs',

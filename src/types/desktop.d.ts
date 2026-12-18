@@ -585,6 +585,8 @@ export interface VitalsSample {
   cpuClockGHz: number | null;
   cpuTempC: number | null;
   ramUsedGB: number | null;
+  /** Near-constant, but recorded so a stored figure can become a percentage. */
+  ramTotalGB: number | null;
   ramCachedGB: number | null;
   swapUsedGB: number | null;
   diskReadMBs: number | null;

@@ -4,7 +4,7 @@ export type ActiveTab =
   | 'firewall'
   | 'usage'
   | 'scanner'
-  | 'speed'
+  | 'performance'
   | 'inspect'
   | 'hardware'
   | 'alerts';

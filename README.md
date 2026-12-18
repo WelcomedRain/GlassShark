@@ -47,8 +47,11 @@ And GlassShark isn't only for threat response. Blocking something safe is just a
 * **Optional eero Mesh integration:** Sync your eero gateway and mesh nodes (credentials encrypted locally with Windows DPAPI) to see exactly which node and Wi-Fi band each device connects through.
 * Built-in LAN & subnet scanner with custom device naming, trust posture, and quick isolation.
 
-### Sequential Single-Stream → Multi-Stream Speed Test
+### Performance Diagnostic: Recorded History + Speed Test
 ![GlassShark Internet Speed Test](docs/screenshots/speed-test.png)
+* **A timeline of how this machine has actually behaved.** Network, CPU, memory, disk, GPU and temperature on one shared clock, from an hour back to thirty days. Drag across the lanes to mark out a window. The alignment is usually the answer: throughput dropping at the moment the disk pegged says something neither lane says alone.
+* Up to six hours is drawn from 10-second samples; longer views use the per-minute history and carry the **peak** within each minute as well as the average, so a brief spike stays visible in a month-long view.
+* **It reports, it does not diagnose.** GlassShark never measured "slow", so it will not name a culprit. Hours when it was not running are hatched rather than drawn as a flat line, and a reading your machine does not report — GPU load with no NVIDIA card, CPU temperature without LibreHardwareMonitor — leaves its lane empty with a note saying why, never a convincing zero.
 * One-click **Start Test** runs **Ping → Single-Stream (1 connection) → Multi-Stream (parallel saturation)** automatically via Cloudflare Global Edge.
 * Docks your Single-Stream result cleanly into the upper-left corner while Multi-Stream completes on the main dial—revealing per-connection throttling, bufferbloat grade, and a full-width **Throughput Stability Curve**.
 * Persistent Speed Test History with visual run comparison and CSV export.

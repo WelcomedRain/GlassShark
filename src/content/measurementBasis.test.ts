@@ -90,7 +90,7 @@ test('a page that cannot measure everything says so', () => {
     'graph',
     'map',
     'scanner',
-    'speed',
+    'performance',
     'inspect',
     'firewall',
     'usage',

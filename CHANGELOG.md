@@ -7,6 +7,40 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.44] - 2026-12-18
+
+### The Speed page is now Performance, and shows how this machine has behaved
+
+The old Speed page did one thing, on demand, and sat idle the rest of the
+time. It is now the page you go to when something feels wrong — which is
+where most people were already going.
+
+Above the speed test there is a timeline of what GlassShark recorded: network,
+CPU, memory, disk, GPU and temperature, stacked on one shared clock. Stacking
+them is the point. A drop in throughput at the same moment the disk pegged
+says something that neither lane says alone, and that alignment is usually
+where the answer is.
+
+Pick how far back to look — an hour through thirty days — and drag across the
+lanes to mark out a window. Up to six hours is drawn from the 10-second
+history; longer views come from the per-minute history and show the peak
+within each minute as well as the average, so a brief spike is still visible
+in a month-long view instead of being averaged into nothing.
+
+Three things the page will not do. It does not tell you what was wrong: it
+never measured "slow", and a verdict assembled from whichever numbers happen
+to be collectable would be a guess dressed as a measurement. It does not draw
+a line across hours when GlassShark was not running — those are hatched, so
+"we were not watching" never looks like "it was quiet". And a reading this
+machine does not report, such as GPU load with no NVIDIA card, leaves its lane
+empty with a note saying why, rather than showing a convincing zero.
+
+The Hardware page is unchanged and stays where it is. It answers what is
+happening now; this one answers what happened.
+
+If you have just updated, the lanes will be empty and say so. Recording began
+in 1.0.43, and the page fills in from the moment GlassShark is running.
+
 ## [1.0.43] - 2026-12-18
 
 ### GlassShark starts remembering how this machine has been behaving

@@ -61,14 +61,17 @@ export const MEASUREMENT_BASIS: Record<ActiveTab, PageBasis> = {
     limits:
       'A device that is powered down, asleep, or on a different subnet will not appear. Manufacturer names are inferred from the MAC address prefix.',
   },
-  speed: {
-    title: 'Internet Speed Test',
-    legend: 'An active test: GlassShark transfers real data and times it',
-    measures: 'Achievable download and upload throughput, run sequentially then in parallel.',
-    source: 'Data transferred against a public test endpoint and timed.',
-    cadence: 'Only when you start it. Nothing here is passive.',
+  performance: {
+    title: 'Performance Diagnostic',
+    legend: 'This machine\u2019s own recorded history, plus an active speed test you start',
+    measures:
+      'CPU, memory, disk, GPU and network as they were recorded over time, and on demand, achievable download and upload throughput.',
+    source:
+      'The same Windows counters the Hardware page reads, sampled every 2.5 seconds and kept as one point per 10 seconds for 7 days and one point a minute for 60 days. Speed figures come from data transferred against a public test endpoint and timed.',
+    cadence:
+      'Recorded continuously while GlassShark is running, whichever page is open. The speed test runs only when you start it.',
     limits:
-      'A speed test consumes real bandwidth and competes with whatever else is running. It measures this moment, over this path, to that one endpoint.',
+      'History exists only for time GlassShark was running: hours when it was closed are gaps, not flat lines, and are drawn as gaps. A reading the machine does not report \u2014 GPU figures with no NVIDIA card, temperatures without LibreHardwareMonitor \u2014 is stored as absent rather than as zero. Nothing here says what made the machine feel slow; it shows what was happening and what was unusual for this machine, and leaves the conclusion to you.',
   },
   inspect: {
     title: 'Live Stream & DNS Inspector',
@@ -128,7 +131,7 @@ export const MEASUREMENT_BASIS_ORDER: ActiveTab[] = [
   'graph',
   'map',
   'scanner',
-  'speed',
+  'performance',
   'inspect',
   'firewall',
   'usage',

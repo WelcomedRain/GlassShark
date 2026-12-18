@@ -388,6 +388,7 @@ export function useHardwareMonitor(
             cpuClockGHz: num(hw.cpuClockGhz),
             cpuTempC: num(hw.cpuTempC),
             ramUsedGB,
+            ramTotalGB,
             ramCachedGB: num(hw.ramCachedGB),
             swapUsedGB: num(hw.ramSwapGB),
             diskReadMBs,
