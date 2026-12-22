@@ -12,6 +12,10 @@ import {
   memoryPercentRows,
   niceCeiling,
   timeTicks,
+  withoutSpeedTests,
+  logPosition,
+  logTicks,
+  toLogSeries,
   type VitalsRowLike,
 } from './vitalsSeries';
 
@@ -313,6 +317,35 @@ test('time ticks land on round local times', () => {
 test('daily ticks stay on midnight across a clock change', () => {
   const from = new Date(2026, 9, 20).getTime();
   assert.ok(timeTicks(from, from + 30 * 86400000).every((t) => new Date(t).getHours() === 0));
+});
+
+test('a speed test is left out of network readings and nothing else', () => {
+  const rows = [0, 10000, 20000, 30000, 40000].map((t) => ({ t, cpuPct: 7, netInMbps: 900, netInMbpsMax: 950 })) as VitalsRowLike[];
+  const out = withoutSpeedTests(rows, [{ fromMs: 12000, toMs: 21000 }], 10000);
+  assert.deepStrictEqual(out.map((r) => Number.isFinite(r.netInMbps)), [true, false, false, true, true]);
+  assert.ok(Number.isNaN(out[1].netInMbpsMax));
+  assert.ok(out.every((r) => r.cpuPct === 7));
+  assert.strictEqual(rows[1].netInMbps, 900, 'the rows passed in are untouched');
+});
+
+test('the reading that lands just after a test is left out with it', () => {
+  const rows = [{ t: 30000, netInMbps: 900 }] as VitalsRowLike[];
+  assert.ok(Number.isNaN(withoutSpeedTests(rows, [{ fromMs: 0, toMs: 25000 }], 10000)[0].netInMbps));
+});
+
+test('a tenfold scale keeps zero at the bottom and ordinary traffic visible', () => {
+  assert.strictEqual(logPosition(0), 0);
+  // On an even scale 10 of 1000 is 1% of the height, which is invisible.
+  assert.ok(logPosition(10) / logPosition(1000) > 0.3);
+  assert.deepStrictEqual(logTicks(1000), [0, 10, 100, 1000]);
+  assert.deepStrictEqual(logTicks(1200), [0, 10, 100, 1000]);
+  assert.deepStrictEqual(logTicks(10), [0, 1, 10]);
+});
+
+test('repositioning for a tenfold scale leaves gaps as gaps', () => {
+  const s = toLogSeries(buildLaneSeries([{ t: 0, a: 9 }] as VitalsRowLike[], 'a', 0, 1000, 2));
+  assert.strictEqual(s.columns[0]!.avg, 1);
+  assert.strictEqual(s.columns[1], null);
 });
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`);

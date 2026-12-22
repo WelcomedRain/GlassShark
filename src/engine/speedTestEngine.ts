@@ -268,7 +268,8 @@ export async function runBrowserSpeedTest(
           city: typeof d.city === 'string' ? d.city : '',
           region: typeof d.region === 'string' ? d.region : '',
           country: typeof d.country === 'string' ? d.country : '',
-          serverColo: typeof d.colo === 'string' ? d.colo.toUpperCase() : '',
+          // Once the airport code itself, now an object holding it.
+          serverColo: String((typeof d.colo === 'string' ? d.colo : d.colo?.iata) ?? '').toUpperCase(),
           provider: 'Cloudflare Global Edge',
         };
       }

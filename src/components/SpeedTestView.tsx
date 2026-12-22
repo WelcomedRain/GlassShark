@@ -37,6 +37,7 @@ import {
   SpeedTestRecord,
   SpeedTestSample,
 } from '../engine/speedTestEngine';
+import { beginTestWindow } from '../engine/speedTestWindows';
 import { NetworkDevice } from '../types/network';
 import { ThemeTokens } from '../types/theme';
 
@@ -158,8 +159,10 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
 }) => {
   const inRail = !!leftPanel && !isFocusMode;
   const [history, setHistory] = useState<SpeedTestRecord[]>(() => loadHistory());
-  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(() =>
-    isFocusMode ? (loadHistory()[0]?.id ?? null) : null
+  // The last result stays up until another test replaces it, including across
+  // visits to other pages, so there is always something to compare against.
+  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(
+    () => loadHistory()[0]?.id ?? null
   );
   const [activeStage, setActiveStage] = useState<'single' | 'multi'>('single');
   const [phase, setPhase] = useState<SpeedTestPhase>('idle');
@@ -374,6 +377,15 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
 
   const handleStartTest = async () => {
     if (isRunning) return;
+    const endWindow = beginTestWindow();
+    try {
+      await runFullTest();
+    } finally {
+      endWindow();
+    }
+  };
+
+  const runFullTest = async () => {
     runCancelledRef.current = false;
     activeStageRef.current = 'single';
     setActiveStage('single');
@@ -519,6 +531,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     setPhase('idle');
     setProgressPct(0);
     setLiveSingleResult(null);
+    setSelectedRecordId(history[0]?.id ?? null);
   };
 
   const handleResetMeter = () => {
@@ -645,6 +658,14 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     ? liveSingleResult
     : inspectedRecord?.singleStream ?? null;
 
+  // What to compare against: the last result while a test runs, and otherwise
+  // whichever run came before the one on show.
+  const previousRecord: SpeedTestRecord | null = isRunning
+    ? (history[0] ?? null)
+    : inspectedRecord
+      ? (history[history.indexOf(inspectedRecord) + 1] ?? null)
+      : null;
+
   const isIdle = !isRunning && !inspectedRecord && phase !== 'error';
 
   const bufferbloat = useMemo(() => {
@@ -688,7 +709,9 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
     : inspectedRecord
       ? inspectedRecord.mode === 'single'
         ? `Single-Stream · ${formatRunDate(inspectedRecord.timestamp)}`
-        : `Multi-Stream (${multiStreamSpec}) · ${formatRunDate(inspectedRecord.timestamp)}`
+        : inRail
+          ? `Multi-Stream · ${formatRunDate(inspectedRecord.timestamp)}`
+          : `Multi-Stream (${multiStreamSpec}) · ${formatRunDate(inspectedRecord.timestamp)}`
       : 'Full Diagnostic · Single → Multi';
 
   // Stepper states: 1. Ping -> 2. Single-Stream -> 3. Multi-Stream
@@ -1125,13 +1148,20 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
           </div>
 
           {/* Upper-Left Docked Compact Single-Stream Box (glides into upper-left corner without shifting Hero Meter) */}
-          {!inRail && (
+          <div className={inRail ? 'relative mt-2 [container-type:inline-size]' : 'contents'}>
           <div
             aria-hidden={!dockedSingle}
-            className={`sm:absolute sm:top-5 sm:left-5 z-10 w-full sm:w-[146px] rounded-xl border px-3 py-3 flex flex-col items-center text-center backdrop-blur-xs transition-all duration-500 ease-out ${tokens.surfaceSubtle} ${
+            className={`${
+              inRail
+                ? 'absolute left-0 top-0 w-[100px] px-2 py-2 duration-700'
+                : 'sm:absolute sm:top-5 sm:left-5 w-full sm:w-[146px] px-3 py-3 duration-500'
+            } z-10 rounded-xl border flex flex-col items-center text-center backdrop-blur-xs transition-all ease-out ${tokens.surfaceSubtle} ${
               dockedSingle
-                ? 'mt-3 sm:mt-0 opacity-100 translate-x-0 translate-y-0 scale-100 shadow-xs'
-                : 'max-h-0 overflow-hidden border-0 py-0 my-0 sm:max-h-none sm:overflow-visible sm:py-3 opacity-0 translate-x-10 translate-y-10 scale-90 pointer-events-none'
+                ? `${inRail ? '' : 'mt-3 sm:mt-0'} opacity-100 translate-x-0 translate-y-0 scale-100 shadow-xs`
+                : inRail
+                  ? // Waiting on the main dial, so it lifts off it toward the corner.
+                    'opacity-0 translate-x-32 translate-y-10 scale-125 pointer-events-none'
+                  : 'max-h-0 overflow-hidden border-0 py-0 my-0 sm:max-h-none sm:overflow-visible sm:py-3 opacity-0 translate-x-10 translate-y-10 scale-90 pointer-events-none'
             }`}
           >
             <span className="text-xs font-semibold leading-tight">Single-Stream</span>
@@ -1142,7 +1172,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             {/* Icon-sized 240° mini-meter */}
             <svg
               viewBox="0 0 120 88"
-              className="mt-2 w-[78px] select-none overflow-visible"
+              className={`${inRail ? 'mt-1 w-[68px]' : 'mt-2 w-[78px]'} select-none overflow-visible`}
               role="img"
               aria-label={
                 dockedSingle
@@ -1194,7 +1224,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
 
             {/* Big, easy-to-read Single-Stream details */}
             <div className="-mt-1 flex items-baseline gap-1">
-              <span className="font-mono text-2xl font-bold tracking-tight tabular-nums">
+              <span className={`font-mono ${inRail ? 'text-xl' : 'text-2xl'} font-bold tracking-tight tabular-nums`}>
                 {dockedSingle ? dockedSingle.downloadMbps.toFixed(1) : '0.0'}
               </span>
             </div>
@@ -1204,13 +1234,13 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
 
             <div className={`mt-2 w-full border-t pt-2 space-y-1 font-mono text-xs tabular-nums ${tokens.border}`}>
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-sky-600 dark:text-sky-400">↓ Down</span>
+                <span className="font-semibold text-sky-600 dark:text-sky-400">{inRail ? '↓' : '↓ Down'}</span>
                 <span className="font-semibold">
                   {dockedSingle ? dockedSingle.downloadMbps.toFixed(1) : '—'}
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-violet-600 dark:text-violet-400">↑ Up</span>
+                <span className="font-semibold text-violet-600 dark:text-violet-400">{inRail ? '↑' : '↑ Up'}</span>
                 <span className="font-semibold">
                   {dockedSingle ? dockedSingle.uploadMbps.toFixed(1) : '—'}
                 </span>
@@ -1218,10 +1248,13 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             </div>
           </div>
 
-          )}
-
           {/* Stationary Centered Hero Meter Stage (position never shifts across states) */}
-          <div className={`${inRail ? 'my-2' : 'my-4'} flex flex-col items-center justify-center min-h-[305px]`}>
+          <div
+            className={`${inRail ? 'mb-2 transition-[padding] duration-700 ease-out' : 'my-4'} flex flex-col items-center justify-center min-h-[305px]`}
+            // The dial stays put wherever the docked box fits beside it, and
+            // yields only as much as it must in a narrower window.
+            style={inRail ? { paddingLeft: dockedSingle ? 'clamp(0px, calc(472px - 100cqw), 108px)' : '0px' } : undefined}
+          >
             <div className="relative flex flex-col items-center">
               {/* Mode Pill */}
               <div
@@ -1239,7 +1272,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
               <div className="relative flex items-center justify-center">
                 <svg
                   viewBox={`0 0 ${gaugeSize} 246`}
-                  className={`${inRail ? 'w-[264px]' : 'w-[280px] sm:w-[308px]'} select-none overflow-visible`}
+                  className={`${inRail ? 'w-[264px] max-w-full' : 'w-[280px] sm:w-[308px]'} select-none overflow-visible`}
                   role="img"
                   aria-label={`Speedometer showing ${formattedCenterSpeed.value} ${formattedCenterSpeed.unit}`}
                 >
@@ -1400,7 +1433,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                 ) : (
                   <>
                     <div className="flex items-baseline gap-2">
-                      <span className="font-mono text-5xl sm:text-6xl font-bold tracking-tight tabular-nums">
+                      <span className={`font-mono text-5xl ${inRail ? '' : 'sm:text-6xl'} font-bold tracking-tight tabular-nums`}>
                         {formattedCenterSpeed.value}
                       </span>
                       <span className="font-mono text-base font-semibold text-slate-500 dark:text-slate-400">
@@ -1438,18 +1471,22 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             </div>
           </div>
 
-          {/* The docked box has no corner to sit in at this width, so its figures take a row. */}
-          {inRail && dockedSingle && (
+          </div>
+
+          {!isFocusMode && previousRecord && (
             <div className={`mb-3 flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs ${tokens.surfaceSubtle}`}>
-              <span className="font-medium">
-                Single-Stream <span className="font-normal text-slate-500 dark:text-slate-400">· 1 connection</span>
+              <span className="min-w-0 truncate font-medium">
+                {isRunning ? 'Last test' : 'Previous'}{' '}
+                <span className="font-normal text-slate-500 dark:text-slate-400">
+                  · {formatRunDate(previousRecord.timestamp)}
+                </span>
               </span>
-              <span className="flex items-center gap-3 font-mono font-semibold tabular-nums">
+              <span className="flex shrink-0 items-center gap-3 font-mono font-semibold tabular-nums">
                 <span>
-                  <span className="text-sky-600 dark:text-sky-400">↓</span> {dockedSingle.downloadMbps.toFixed(1)}
+                  <span className="text-sky-600 dark:text-sky-400">↓</span> {previousRecord.downloadMbps.toFixed(1)}
                 </span>
                 <span>
-                  <span className="text-violet-600 dark:text-violet-400">↑</span> {dockedSingle.uploadMbps.toFixed(1)}
+                  <span className="text-violet-600 dark:text-violet-400">↑</span> {previousRecord.uploadMbps.toFixed(1)}
                 </span>
               </span>
             </div>
@@ -1711,7 +1748,12 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
               </div>
             </div>
 
-            <dl className={`mt-3 divide-y text-xs ${tokens.divider}`}>
+            <p className="mt-2 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+              The time in ms is a round trip: how long a small request takes to reach the test server and come
+              back. Lower is better.
+            </p>
+
+            <dl className={`mt-2 divide-y text-xs ${tokens.divider}`}>
               <div className="flex items-center justify-between gap-3 py-2.5">
                 <dt className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
                   <Globe className="h-3.5 w-3.5 shrink-0" />
@@ -1730,7 +1772,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
               <div className="flex items-center justify-between gap-3 py-2.5">
                 <dt className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
                   <Server className="h-3.5 w-3.5 shrink-0" />
-                  Edge Test Node
+                  Test Server
                 </dt>
                 <dd className="font-medium text-right truncate">
                   {shownMeta?.serverColo
@@ -1742,12 +1784,12 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
               <div className="flex items-center justify-between gap-3 py-2.5">
                 <dt className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
                   <Layers className="h-3.5 w-3.5 shrink-0" />
-                  Single Efficiency
+                  One Connection vs. Many
                 </dt>
                 <dd className="font-mono font-medium text-right tabular-nums">
                   {singleDownEfficiency !== null && dockedSingle && shownDownload
                     ? `${singleDownEfficiency}% (${dockedSingle.downloadMbps.toFixed(0)} / ${shownDownload.toFixed(0)})`
-                    : 'Single (1/1) → Multi'}
+                    : '—'}
                 </dd>
               </div>
 
@@ -1758,7 +1800,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                   ) : (
                     <Cable className="h-3.5 w-3.5 shrink-0" />
                   )}
-                  Local Interface
+                  This PC Connects By
                 </dt>
                 <dd className="font-medium text-right">
                   {inspectedRecord?.localLinkLabel || localLinkLabel}
@@ -1776,7 +1818,9 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                       ? showPublicIp
                         ? shownMeta.clientIp
                         : maskIpAddress(shownMeta.clientIp)
-                      : '—'}
+                      : inspectedRecord
+                        ? 'Not saved with this test'
+                        : '—'}
                   </span>
                   {shownMeta?.clientIp && (
                     <button

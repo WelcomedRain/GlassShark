@@ -67,7 +67,7 @@ export const MEASUREMENT_BASIS: Record<ActiveTab, PageBasis> = {
     measures:
       'CPU, memory, GPU, disk, network and temperature as they were recorded over time, and on demand, achievable download and upload throughput.',
     source:
-      'The same Windows counters the Hardware page reads, sampled every 2.5 seconds and kept as one point per 10 seconds for 7 days and one point a minute for 60 days. Disk busy is the share of time the busiest single drive was not idle, because Windows\u2019 own total averages every drive together and hides one that is flat out. Speed figures come from data transferred against a public test endpoint and timed.',
+      'The same Windows counters the Hardware page reads, sampled every 2.5 seconds and kept as one point per 10 seconds for 7 days and one point a minute for 60 days. Disk busy is the share of time the busiest single drive was not idle, because Windows\u2019 own total averages every drive together and hides one that is flat out. A speed test\u2019s own traffic is left out of the network chart and its figures, and marked where it ran. Speed figures come from data transferred against a public test endpoint and timed.',
     cadence:
       'Recorded while GlassShark is running, whichever page is open, and paused while it is snoozed. The speed test runs only when you start it.',
     limits:

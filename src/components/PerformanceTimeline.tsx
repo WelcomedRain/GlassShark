@@ -7,13 +7,18 @@ import {
   columnsForWindow,
   laneGeometry,
   laneScaleTop,
+  logPosition,
+  logTicks,
   memoryPercentRows,
   niceCeiling,
   timeTicks,
+  toLogSeries,
   unrecordedRuns,
   windowStats,
+  withoutSpeedTests,
   type LaneSeries,
 } from './vitalsSeries';
+import type { SpeedTestWindow } from '../engine/speedTestWindows';
 
 /**
  * This machine's recorded vitals: one large chart of how full everything was,
@@ -52,10 +57,10 @@ export const TIMELINE_RANGES: TimelineRange[] = [
  * component wherever it appears: CPU temperature is CPU blue.
  */
 const COLORS = {
-  cpu: { light: '#1b64be', dark: '#338ced' },
-  memory: { light: '#d99400', dark: '#d28e05' },
-  gpu: { light: '#00a88a', dark: '#12b39a' },
-  disk: { light: '#c92a5f', dark: '#d43d6f' },
+  cpu: { light: '#1b64be', dark: '#338ced', ink: { light: '#ffffff', dark: '#06121f' } },
+  memory: { light: '#d99400', dark: '#d28e05', ink: { light: '#1f1500', dark: '#1f1500' } },
+  gpu: { light: '#00a88a', dark: '#12b39a', ink: { light: '#00201a', dark: '#00201a' } },
+  disk: { light: '#c92a5f', dark: '#d43d6f', ink: { light: '#ffffff', dark: '#ffffff' } },
   // The same blue and violet the speed test beside it uses for these.
   down: { light: '#0284c7', dark: '#38a5e0' },
   up: { light: '#7c3aed', dark: '#8b5cf6' },
@@ -65,7 +70,8 @@ const COLORS = {
 interface SeriesDef {
   field: string;
   name: string;
-  color: { light: string; dark: string };
+  /** `ink` is the text colour that stays readable on a solid fill of it. */
+  color: { light: string; dark: string; ink?: { light: string; dark: string } };
   /** Said on hover when this machine has no such reading. */
   absent: string;
   /** Shown as a figure only, for a reading in a different unit to its chart. */
@@ -82,6 +88,8 @@ interface ChartDef {
   fixedMax?: number;
   minimumTop?: number;
   gridSteps: number;
+  /** Gridlines each ten times the last, for readings that burst a thousandfold. */
+  tenfold?: boolean;
   emptyNote: string;
   format: (v: number) => string;
   axisFormat: (v: number) => string;
@@ -93,7 +101,7 @@ const oneDp = (v: number) => (v >= 100 ? Math.round(v).toString() : v.toFixed(1)
 const LOAD_CHART: ChartDef = {
   id: 'load',
   label: 'Load',
-  hint: 'how close each part was to its limit',
+  hint: 'how close each part was to its limit. Disk is whichever of your drives was working hardest.',
   fixedMax: 100,
   gridSteps: 4,
   series: [
@@ -107,7 +115,7 @@ const LOAD_CHART: ChartDef = {
     },
     {
       field: 'diskBusyPct',
-      name: 'Busiest disk',
+      name: 'Disk',
       color: COLORS.disk,
       absent: 'Recorded from version 1.0.45 onward, so earlier history has none.',
     },
@@ -121,8 +129,9 @@ const DETAIL_CHARTS: ChartDef[] = [
   {
     id: 'network',
     label: 'Network',
-    hint: 'Mbps',
-    minimumTop: 5,
+    hint: 'Mbps, each line ten times the one below',
+    minimumTop: 10,
+    tenfold: true,
     gridSteps: 2,
     series: [
       { field: 'netInMbps', name: 'Down', color: COLORS.down, absent: 'Not recorded in this window.' },
@@ -135,8 +144,9 @@ const DETAIL_CHARTS: ChartDef[] = [
   {
     id: 'disk',
     label: 'Disk',
-    hint: 'MB/s, all drives',
-    minimumTop: 5,
+    hint: 'MB/s across all drives, each line ten times the one below',
+    minimumTop: 10,
+    tenfold: true,
     gridSteps: 2,
     series: [
       { field: 'diskReadMBs', name: 'Read', color: COLORS.disk, absent: 'Not recorded in this window.' },
@@ -214,7 +224,10 @@ interface BuiltSeries {
 
 interface BuiltChart {
   def: ChartDef;
+  /** The highest drawable value, in the reading's own unit. */
   top: number;
+  /** Gridlines from the bottom up, as a value and its height from 0 to 1. */
+  grid: { value: number; at: number }[];
   built: BuiltSeries[];
   hasData: boolean;
 }
@@ -259,12 +272,19 @@ const PlotMarks = React.memo(function PlotMarks({
         role="img"
         aria-label={`${chart.def.label} over time`}
       >
-        {Array.from({ length: chart.def.gridSteps - 1 }, (_, i) => {
-          const y = ((i + 1) / chart.def.gridSteps) * VIEW_H;
-          return (
-            <line key={`h${i}`} x1={0} x2={VIEW_W} y1={y} y2={y} stroke={grid} vectorEffect="non-scaling-stroke" />
-          );
-        })}
+        {chart.grid
+          .filter((g) => g.at > 0 && g.at < 1)
+          .map((g) => (
+            <line
+              key={`h${g.value}`}
+              x1={0}
+              x2={VIEW_W}
+              y1={(1 - g.at) * VIEW_H}
+              y2={(1 - g.at) * VIEW_H}
+              stroke={grid}
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
         {tickFractions.map((f, i) => (
           <line
             key={`v${i}`}
@@ -312,6 +332,8 @@ interface PerformanceTimelineProps {
   loading: boolean;
   error: string | null;
   coverageFromMs: number | null;
+  /** Speed tests, whose traffic is left out of the network chart. */
+  speedTests: SpeedTestWindow[];
   rangeId: string;
   onRangeChange: (id: string) => void;
   selection: { fromMs: number; toMs: number } | null;
@@ -329,6 +351,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
   loading,
   error,
   coverageFromMs,
+  speedTests,
   rangeId,
   onRangeChange,
   selection,
@@ -343,6 +366,13 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
   const span = Math.max(1, toMs - fromMs);
   const columnCount = columnsForWindow(span, stepMs, MAX_COLUMNS);
   const memRows = useMemo(() => memoryPercentRows(rows), [rows]);
+  const testsShown = useMemo(
+    () => speedTests.filter((w) => w.toMs > fromMs && w.fromMs < toMs),
+    [speedTests, fromMs, toMs]
+  );
+  const netRows = useMemo(() => withoutSpeedTests(rows, testsShown, stepMs), [rows, testsShown, stepMs]);
+  const rowsFor = (field: string) =>
+    field === 'memPct' ? memRows : field.startsWith('net') ? netRows : rows;
 
   // The figures describe the marked-out window when there is one, which is
   // what marking one out is for.
@@ -355,7 +385,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         def: s,
         color: isDark ? s.color.dark : s.color.light,
         series: buildLaneSeries(
-          s.field === 'memPct' ? memRows : rows,
+          rowsFor(s.field),
           s.field,
           fromMs,
           toMs,
@@ -375,18 +405,29 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         niceCeiling(
           laneScaleTop({ columns: [], lo: null, hi: highest, filled: 0 }, { minimumTop: def.minimumTop })
         );
+      const grid = def.tenfold
+        ? logTicks(top).map((value) => ({ value, at: logPosition(value) / logPosition(top) }))
+        : Array.from({ length: def.gridSteps + 1 }, (_, i) => ({
+            value: (top * i) / def.gridSteps,
+            at: i / def.gridSteps,
+          }));
       return {
         def,
         top,
+        grid,
         hasData: plotted.some((f) => f.series.filled > 0),
         built: folded.map((f) => ({
           ...f,
-          ...laneGeometry(f.series, { width: VIEW_W, height: VIEW_H, top }),
+          ...laneGeometry(def.tenfold ? toLogSeries(f.series) : f.series, {
+            width: VIEW_W,
+            height: VIEW_H,
+            top: def.tenfold ? logPosition(top) : top,
+          }),
         })),
       };
     };
     return [LOAD_CHART, ...DETAIL_CHARTS].map(build);
-  }, [rows, memRows, fromMs, toMs, tier, columnCount, isDark]);
+  }, [rows, memRows, netRows, fromMs, toMs, tier, columnCount, isDark]);
 
   const charts = useMemo<BuiltChart[]>(
     () =>
@@ -395,7 +436,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         built: c.built.map((b) => ({
           ...b,
           stats: windowStats(
-            b.def.field === 'memPct' ? memRows : rows,
+            rowsFor(b.def.field),
             b.def.field,
             statsFrom,
             statsTo,
@@ -403,7 +444,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
           ),
         })),
       })),
-    [drawn, rows, memRows, statsFrom, statsTo, tier]
+    [drawn, rows, memRows, netRows, statsFrom, statsTo, tier]
   );
 
   const gaps = useMemo(
@@ -455,6 +496,11 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
   const hoverColumn = hover === null ? null : Math.min(columnCount - 1, Math.floor(hover * columnCount));
   const valueAt = (b: BuiltSeries): number | null =>
     hoverColumn === null ? null : (b.series.columns[hoverColumn]?.avg ?? null);
+  const hoverMs = hover === null ? null : fromMs + hover * span;
+  // Within a column's width, so the marker can be hit on a long view.
+  const hoverTest =
+    hoverMs !== null &&
+    testsShown.some((w) => hoverMs >= w.fromMs - span / columnCount && hoverMs <= w.toMs + span / columnCount);
   const hoverUnrecorded = hover !== null && gaps.some((g) => hover >= g.from && hover < g.to);
 
   const toggle = (field: string) =>
@@ -467,7 +513,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
   const rangeLabel = TIMELINE_RANGES.find((r) => r.id === rangeId)?.label ?? '';
   const describing =
     hover !== null
-      ? `${formatMoment(fromMs + hover * span, span)}${hoverUnrecorded ? ' · not recorded' : ''}`
+      ? `${formatMoment(fromMs + hover * span, span)}${hoverUnrecorded ? ' · not recorded' : hoverTest ? ' · speed test running' : ''}`
       : selection
         ? `Average and peak, ${formatMoment(selection.fromMs, span)} to ${formatMoment(selection.toMs, span)}`
         : `Average and peak over the last ${rangeLabel}`;
@@ -478,17 +524,17 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         className="relative w-9 shrink-0 text-right text-[10px] tabular-nums text-slate-400 dark:text-slate-500"
         aria-hidden="true"
       >
-        {Array.from({ length: chart.def.gridSteps + 1 }, (_, i) => (
+        {chart.grid.map((g) => (
           <span
-            key={i}
+            key={g.value}
             className="absolute right-0 leading-none"
             style={{
-              top: `${(i / chart.def.gridSteps) * 100}%`,
+              top: `${(1 - g.at) * 100}%`,
               // The outermost labels stay inside the chart's own height.
-              transform: `translateY(${i === 0 ? 0 : i === chart.def.gridSteps ? -100 : -50}%)`,
+              transform: `translateY(${g.at > 0.97 ? 0 : g.at === 0 ? -100 : -50}%)`,
             }}
           >
-            {chart.def.axisFormat(chart.top * (1 - i / chart.def.gridSteps))}
+            {chart.def.axisFormat(g.value)}
           </span>
         ))}
       </div>
@@ -497,6 +543,19 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         className={`relative min-w-0 flex-1 overflow-hidden rounded-md border ${tokens.surfaceSubtle}`}
       >
         <PlotMarks chart={chart} gaps={gaps} hidden={hidden} tickFractions={tickFractions} isDark={isDark} />
+        {chart.def.id === 'network' &&
+          testsShown.map((w) => {
+            const from = Math.max(0, (w.fromMs - fromMs) / span);
+            const to = Math.min(1, (w.toMs - fromMs) / span);
+            return (
+              <div
+                key={w.id}
+                className="absolute inset-y-0 min-w-[3px] bg-slate-500/35 dark:bg-slate-300/35"
+                style={{ left: `${from * 100}%`, width: `${(to - from) * 100}%` }}
+                aria-hidden="true"
+              />
+            );
+          })}
         {!chart.hasData && anyData && (
           <div className="absolute inset-0 flex items-center justify-center px-4 text-center text-[11px] text-slate-500 dark:text-slate-400">
             {chart.def.emptyNote}
@@ -525,7 +584,16 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                   className="absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-white dark:ring-[#0B0F17]"
                   style={{
                     left: `${hover * 100}%`,
-                    top: `${100 - Math.min(100, Math.max(0, (v / chart.top) * 100))}%`,
+                    top: `${
+                      100 -
+                      Math.min(
+                        100,
+                        Math.max(
+                          0,
+                          (chart.def.tenfold ? logPosition(v) / logPosition(chart.top) : v / chart.top) * 100
+                        )
+                      )
+                    }%`,
                     background: b.color,
                   }}
                   aria-hidden="true"
@@ -619,6 +687,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
           const main = hover !== null ? now : (b.stats?.avg ?? null);
           const name =
             b.def.field === 'memPct' && installedGB ? `Memory of ${Math.round(installedGB)} GB` : b.def.name;
+          const ink = b.def.color.ink?.[isDark ? 'dark' : 'light'];
           return (
             <button
               key={b.def.field}
@@ -626,16 +695,15 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
               onClick={() => toggle(b.def.field)}
               aria-pressed={!off}
               title={b.stats ? `${off ? 'Show' : 'Hide'} ${b.def.name} on the chart` : b.def.absent}
-              className={`rounded-lg border px-3 py-2 text-left transition-opacity ${tokens.surfaceSubtle} ${off ? 'opacity-45' : ''}`}
+              // Filled in the line's own colour, and only outlined in it when hidden.
+              className={`rounded-lg border-2 px-3 py-2 text-left transition-colors ${off ? 'text-slate-500 dark:text-slate-400' : ''}`}
+              style={off ? { borderColor: b.color } : { borderColor: b.color, background: b.color, color: ink }}
             >
-              <span className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                <span className="h-0.5 w-3 shrink-0 rounded-full" style={{ background: b.color }} aria-hidden="true" />
-                <span className="truncate">{name}</span>
-              </span>
+              <span className="block truncate text-xs font-semibold">{name}</span>
               <span className="mt-0.5 block text-2xl font-semibold leading-tight tabular-nums">
                 {main === null ? '—' : b.def.format?.(main) ?? load.def.format(main)}
               </span>
-              <span className="block truncate text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+              <span className="block truncate text-[11px] font-medium tabular-nums">
                 {b.stats
                   ? `${hover !== null ? `avg ${pct(b.stats.avg)}` : 'average'} · peak ${pct(b.stats.peak)}`
                   : 'no readings here'}
@@ -760,6 +828,12 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
               aria-hidden="true"
             />
             Not recorded: GlassShark closed or snoozed, or the PC asleep
+          </span>
+        )}
+        {testsShown.length > 0 && (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-3 w-1 bg-slate-500/50 dark:bg-slate-300/50" aria-hidden="true" />
+            Speed test, left out of the network figures
           </span>
         )}
         <span>Drag across a chart to measure part of it.</span>

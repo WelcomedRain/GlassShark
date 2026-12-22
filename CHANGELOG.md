@@ -7,6 +7,39 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.46] - 2026-12-22
+
+### Performance page
+
+- **The CPU, memory, GPU and disk boxes are filled with their line's colour**,
+  so the chart can be read at a glance. Click one to hide its line; the box
+  turns to an outline.
+- **"Busiest disk" is now just "Disk"**, with the chart saying what it means:
+  whichever of your drives was working hardest.
+- **Speed tests no longer flatten the network chart.** Their traffic is left
+  out of the lines, averages and peaks, and a grey marker shows when each ran.
+  Results saved before this version are recognised too.
+- **Network and disk now use a scale where each line is ten times the one
+  below.** Any large transfer did what a speed test did, squashing a day of
+  ordinary traffic against the floor. Now both are visible at once.
+
+### Speed test
+
+- **The Single-Stream meter is back**, lifting off the main dial into the
+  corner when Multi-Stream begins.
+- **The last result stays up** until another test replaces it, including after
+  visiting other pages. While a new test runs, and afterwards, the one before
+  it is shown alongside. Stopping a test returns to the last result.
+
+### Fixed
+
+- **Public IP was always blank**, and so were the internet provider and test
+  server, which showed placeholders. Cloudflare had begun refusing the request
+  and had changed the shape of its answer. Tests saved earlier never had these
+  details, so they appear from the next test on.
+- The test server named is now the one the ping was measured against.
+  Connections are routed separately and do not all reach the same city.
+
 ## [1.0.45] - 2026-12-22
 
 ### The Performance page has one large chart, and room to read it

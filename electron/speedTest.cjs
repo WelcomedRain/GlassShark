@@ -98,6 +98,8 @@ function fetchJson(hostname, pathName, timeoutMs, signal) {
         timeout: timeoutMs,
         headers: {
           'User-Agent': 'GlassShark-SpeedTest/1.1',
+          // Without this Cloudflare answers 403 and every connection detail is lost.
+          Referer: 'https://speed.cloudflare.com/',
           'Cache-Control': 'no-store',
         },
       },
@@ -137,7 +139,26 @@ function fetchJson(hostname, pathName, timeoutMs, signal) {
   });
 }
 
-function singlePingProbe(agent, signal, timeoutMs = 2500) {
+/**
+ * Which Cloudflare city answered, from the suffix of its `cf-ray` header.
+ *
+ * Read from the probes themselves and not from /meta, because each connection
+ * is routed on its own: from one machine, eight at once landed in Newark and
+ * Chicago. The name shown has to belong to the server that was timed.
+ */
+function coloFromRay(ray) {
+  const m = /-([A-Za-z]{3})$/.exec(typeof ray === 'string' ? ray.trim() : '');
+  return m ? m[1].toUpperCase() : '';
+}
+
+/** `colo` used to be the airport code itself and is now an object holding it. */
+function coloFromMeta(colo) {
+  if (typeof colo === 'string') return colo.toUpperCase();
+  if (colo && typeof colo.iata === 'string') return colo.iata.toUpperCase();
+  return '';
+}
+
+function singlePingProbe(agent, signal, timeoutMs = 2500, onColo = null) {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(new Error('Cancelled'));
     const start = performance.now();
@@ -156,6 +177,7 @@ function singlePingProbe(agent, signal, timeoutMs = 2500) {
       },
       (res) => {
         const ttfbMs = performance.now() - start;
+        if (typeof onColo === 'function') onColo(coloFromRay(res.headers['cf-ray']));
         res.resume();
         res.on('end', () => resolve(ttfbMs));
         res.on('error', reject);
@@ -190,7 +212,7 @@ async function fetchConnectionMeta(signal) {
       city: typeof data.city === 'string' ? data.city : '',
       region: typeof data.region === 'string' ? data.region : '',
       country: typeof data.country === 'string' ? data.country : '',
-      serverColo: typeof data.colo === 'string' ? data.colo.toUpperCase() : '',
+      serverColo: coloFromMeta(data.colo),
       provider: 'Cloudflare Global Edge',
     };
   } catch {
@@ -211,6 +233,7 @@ async function runPingPhase(signal, mode, onProgress) {
   const agent = new https.Agent({ keepAlive: true, maxSockets: 2 });
   const rtts = [];
   let failures = 0;
+  let serverColo = '';
 
   try {
     // Warm up TLS connection so handshake overhead isn't counted as latency
@@ -223,7 +246,9 @@ async function runPingPhase(signal, mode, onProgress) {
     for (let i = 0; i < PING_PROBES; i++) {
       if (signal.aborted) throw new Error('Cancelled');
       try {
-        const ms = await singlePingProbe(agent, signal, 2500);
+        const ms = await singlePingProbe(agent, signal, 2500, (colo) => {
+          if (colo) serverColo = colo;
+        });
         rtts.push(ms);
       } catch (err) {
         if (signal.aborted) throw err;
@@ -249,6 +274,7 @@ async function runPingPhase(signal, mode, onProgress) {
   }
 
   return {
+    serverColo,
     pingMs: round1(median(rtts)),
     minPingMs: round1(Math.min(...rtts)),
     maxPingMs: round1(Math.max(...rtts)),
@@ -724,7 +750,7 @@ async function runSpeedTest(emitProgress, options = {}) {
       liveMbps: 0,
     });
 
-    const meta = await fetchConnectionMeta(signal);
+    let meta = await fetchConnectionMeta(signal);
     safeEmit({
       phase: 'ping',
       mode,
@@ -736,6 +762,7 @@ async function runSpeedTest(emitProgress, options = {}) {
     const pingRes = await runPingPhase(signal, mode, (p) => {
       safeEmit({ ...p, meta });
     });
+    if (pingRes.serverColo) meta = { ...meta, serverColo: pingRes.serverColo };
 
     const downRes = await runDownloadPhase(signal, mode, (p) => {
       safeEmit({
@@ -813,6 +840,7 @@ async function runSpeedTest(emitProgress, options = {}) {
 }
 
 module.exports = {
+  _internals: { coloFromRay, coloFromMeta, fetchConnectionMeta },
   runSpeedTest,
   cancelSpeedTest,
 };

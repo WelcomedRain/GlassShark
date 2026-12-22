@@ -344,3 +344,62 @@ export function timeTicks(fromMs: number, toMs: number, maxTicks = 8): number[] 
   }
   return ticks;
 }
+
+/** Readings a speed test drives by itself. */
+const NETWORK_FIELDS = ['netInMbps', 'netOutMbps', 'netInMbpsMax', 'netOutMbpsMax'];
+
+/**
+ * Blank the network readings of every row that overlaps a speed test.
+ *
+ * A row covers `stepMs` from its timestamp. The window is widened a little at
+ * the end because a throughput reading describes the seconds before it, so the
+ * last of a test arrives just after it finishes.
+ */
+export function withoutSpeedTests(
+  rows: VitalsRowLike[],
+  tests: { fromMs: number; toMs: number }[],
+  stepMs: number | null
+): VitalsRowLike[] {
+  if (tests.length === 0) return rows;
+  const step = stepMs ?? 0;
+  return rows.map((row) => {
+    if (!tests.some((w) => row.t < w.toMs + 6000 && row.t + step > w.fromMs)) return row;
+    const copy = { ...row };
+    for (const f of NETWORK_FIELDS) if (f in copy) copy[f] = NaN;
+    return copy;
+  });
+}
+
+/**
+ * Where a value sits on a scale whose gridlines each mean ten times the last.
+ *
+ * Traffic spends most of its time under 1 Mbps and now and then touches 1,000.
+ * On an even scale one such moment flattens everything else to the floor.
+ * Adding one before taking the logarithm keeps zero at the bottom, where a
+ * plain logarithm has no zero at all.
+ */
+export function logPosition(value: number): number {
+  return Math.log10(1 + Math.max(0, value));
+}
+
+/** The same columns, repositioned for a tenfold scale. */
+export function toLogSeries(series: LaneSeries): LaneSeries {
+  return {
+    ...series,
+    lo: series.lo === null ? null : logPosition(series.lo),
+    hi: series.hi === null ? null : logPosition(series.hi),
+    columns: series.columns.map((c) =>
+      c === null
+        ? null
+        : { ...c, min: logPosition(c.min), avg: logPosition(c.avg), max: logPosition(c.max) }
+    ),
+  };
+}
+
+/** Labelled gridlines for a tenfold scale: zero, then each power of ten that fits. */
+export function logTicks(top: number): number[] {
+  const ticks = [0];
+  for (let v = 1; v <= top * (1 + 1e-9); v *= 10) ticks.push(v);
+  // Zero and one sit almost on top of each other once the scale is tall.
+  return top >= 100 ? ticks.filter((t) => t !== 1) : ticks;
+}

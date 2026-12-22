@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import type { NetworkDevice } from '../types/network';
 import type { ThemeTokens } from '../types/theme';
+import { loadTestWindows } from '../engine/speedTestWindows';
 import { useVitalsHistory } from '../engine/useVitalsHistory';
 import { PerformanceTimeline, TIMELINE_RANGES } from './PerformanceTimeline';
 import { SpeedTestView } from './SpeedTestView';
@@ -52,6 +53,9 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
     refreshMs: 30000,
     enabled: showHistory,
   });
+  // Re-read along with the history, so a test just run is recognised by the
+  // same refresh that brings its traffic in.
+  const speedTests = useMemo(() => loadTestWindows(), [history.rows]);
 
   return (
     <SpeedTestView
@@ -71,6 +75,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
             loading={history.loading}
             error={history.error}
             coverageFromMs={history.coverageFromMs}
+            speedTests={speedTests}
             rangeId={rangeId}
             onRangeChange={(id) => {
               setRangeId(id);
