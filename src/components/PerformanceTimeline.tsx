@@ -201,6 +201,15 @@ const DETAIL_CHARTS: ChartDef[] = [
   },
 ];
 
+/**
+ * One graph with everything that belongs to it. Tinted, with the graph itself
+ * left white, so where one section ends and the next begins is plain.
+ */
+const PANEL =
+  'flex shrink-0 basis-auto flex-col rounded-lg border border-slate-300 bg-[#e9eef5] p-2.5 dark:border-white/15 dark:bg-white/[0.05]';
+const CONTROL =
+  'border-slate-400/70 bg-white text-slate-700 enabled:hover:bg-slate-100 dark:border-white/20 dark:bg-white/[0.06] dark:text-slate-200 dark:enabled:hover:bg-white/15';
+
 const MAX_COLUMNS = 480;
 const VIEW_W = 1000;
 const VIEW_H = 100;
@@ -557,9 +566,9 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         : `Average and peak over the last ${rangeLabel}`;
 
   const renderPlot = (chart: BuiltChart, sizing: string, isFirst: boolean) => (
-    <div className={`flex min-h-0 gap-2 ${sizing}`}>
+    <div className={`flex flex-1 gap-2 ${sizing}`}>
       <div
-        className="relative w-9 shrink-0 text-right text-[10px] tabular-nums text-slate-400 dark:text-slate-500"
+        className="relative w-9 shrink-0 text-right text-[10px] tabular-nums text-slate-600 dark:text-slate-400"
         aria-hidden="true"
       >
         {chart.grid.map((g) => (
@@ -578,7 +587,8 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
       </div>
       <div
         ref={isFirst ? trackRef : undefined}
-        className={`relative min-w-0 flex-1 overflow-hidden rounded-md border ${tokens.surfaceSubtle}`}
+        data-plot
+        className="relative min-w-0 flex-1 cursor-crosshair overflow-hidden rounded-md border border-slate-400/70 bg-white dark:border-white/20 dark:bg-[#05080f]"
       >
         <PlotMarks chart={chart} gaps={gaps} hidden={hidden} tickFractions={tickFractions} isDark={isDark} />
         {chart.def.id === 'network' &&
@@ -655,7 +665,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
   const renderAxis = () => (
     <div className="flex gap-2" aria-hidden="true">
       <div className="w-9 shrink-0" />
-      <div className="relative h-4 min-w-0 flex-1 text-[10px] tabular-nums text-slate-400 dark:text-slate-500">
+      <div className="relative h-4 min-w-0 flex-1 text-[10px] tabular-nums text-slate-600 dark:text-slate-400">
         {ticks
           // A label centred this close to an edge would hang off the chart.
           .filter((t) => t.at > 0.03 && t.at < 0.97)
@@ -725,41 +735,8 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         </div>
       )}
 
-      {/* The four headline figures double as the big chart's legend. */}
-      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {load.built.map((b) => {
-          const off = hidden.has(b.def.field);
-          const now = valueAt(b);
-          const main = hover !== null ? now : (b.stats?.avg ?? null);
-          const name =
-            b.def.field === 'memPct' && installedGB ? `Memory of ${Math.round(installedGB)} GB` : b.def.name;
-          return (
-            <button
-              key={b.def.field}
-              type="button"
-              onClick={() => toggle(b.def.field)}
-              aria-pressed={!off}
-              title={b.stats ? `${off ? 'Show' : 'Hide'} ${b.def.name} on the chart` : b.def.absent}
-              // Filled with a pastel of the line's colour, and only outlined when hidden.
-              className={`rounded-lg border-2 px-3 py-2 text-left transition-colors ${off ? 'text-slate-500 dark:text-slate-400' : ''}`}
-              style={off ? { borderColor: b.color } : { borderColor: b.color, background: b.def.color.box, color: '#0b0f17' }}
-            >
-              <span className="block truncate text-xs font-semibold">{name}</span>
-              <span className="mt-0.5 block text-2xl font-semibold leading-tight tabular-nums">
-                {main === null ? '—' : b.def.format?.(main) ?? load.def.format(main)}
-              </span>
-              <span className="block truncate text-[11px] font-medium tabular-nums">
-                {b.stats
-                  ? `${hover !== null ? `avg ${pct(b.stats.avg)}` : 'average'} · peak ${pct(b.stats.peak)}`
-                  : 'no readings here'}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
       <div
-        className="mt-3 flex min-h-0 flex-1 cursor-crosshair select-none flex-col rounded outline-none focus-visible:ring-2 focus-visible:ring-sky-500/50"
+        className="mt-3 flex min-h-0 flex-1 select-none flex-col gap-2.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-sky-500/50"
         tabIndex={0}
         role="group"
         aria-label="Recorded history charts. Left and right arrows read each moment; Escape stops."
@@ -778,12 +755,19 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
           if (!drag) setHover(null);
         }}
         onPointerDown={(e) => {
-          if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
+          const el = e.target as HTMLElement;
+          if (e.button !== 0 || el.closest('button') || !el.closest('[data-plot]')) return;
           const at = fractionAt(e.clientX);
           e.currentTarget.setPointerCapture(e.pointerId);
           setDrag({ from: at, to: at });
         }}
         onPointerMove={(e) => {
+          // Only over a graph: a legend whose figures changed as the pointer
+          // crossed it could not be read or clicked in peace.
+          if (!drag && !(e.target as HTMLElement).closest('[data-plot]')) {
+            setHover(null);
+            return;
+          }
           const at = fractionAt(e.clientX);
           setHover(at);
           if (drag) setDrag({ from: drag.from, to: at });
@@ -795,19 +779,58 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         }}
         onPointerCancel={() => setDrag(null)}
       >
-        <div className="mb-1.5 flex items-baseline gap-2 pl-11 text-xs">
-          <span className="font-medium text-slate-700 dark:text-slate-200">{load.def.label}</span>
-          <span className="text-[11px] text-slate-500 dark:text-slate-400">{load.def.hint}</span>
+        <div className={`${PANEL} grow-[2.2]`} role="group" aria-label={load.def.label}>
+          <div className="mb-2 flex flex-wrap items-baseline gap-x-2 pl-11 text-xs">
+            <span className="text-[13px] font-semibold text-slate-800 dark:text-slate-100">{load.def.label}</span>
+            <span className="text-[11px] text-slate-600 dark:text-slate-400">{load.def.hint}</span>
+          </div>
+          {/* The four headline figures double as the big chart's legend. */}
+          <div className="mb-2.5 grid grid-cols-2 gap-2 pl-11 sm:grid-cols-4">
+            {load.built.map((b) => {
+              const off = hidden.has(b.def.field);
+              const now = valueAt(b);
+              const main = hover !== null ? now : (b.stats?.avg ?? null);
+              const name =
+                b.def.field === 'memPct' && installedGB ? `Memory of ${Math.round(installedGB)} GB` : b.def.name;
+              return (
+                <button
+                  key={b.def.field}
+                  type="button"
+                  onClick={() => toggle(b.def.field)}
+                  aria-pressed={!off}
+                  title={b.stats ? `${off ? 'Show' : 'Hide'} ${b.def.name} on the chart` : b.def.absent}
+                  // Filled with a pastel of the line's colour, and only outlined when hidden.
+                  className={`rounded-lg border-2 px-2.5 py-1.5 text-left transition-colors ${off ? 'text-slate-500 dark:text-slate-400' : ''}`}
+                  style={off ? { borderColor: b.color } : { borderColor: b.color, background: b.def.color.box, color: '#0b0f17' }}
+                >
+                  <span className="block truncate text-xs font-semibold">{name}</span>
+                  <span className="mt-0.5 block text-2xl font-semibold leading-tight tabular-nums">
+                    {main === null ? '—' : b.def.format?.(main) ?? load.def.format(main)}
+                  </span>
+                  <span className="block truncate text-[11px] font-medium tabular-nums">
+                    {b.stats
+                      ? `${hover !== null ? `avg ${pct(b.stats.avg)}` : 'average'} · peak ${pct(b.stats.peak)}`
+                      : 'no readings here'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {renderPlot(load, 'min-h-[230px]', true)}
+          {renderAxis()}
         </div>
-        {renderPlot(load, 'min-h-[230px] flex-[2.2]', true)}
-        {renderAxis()}
 
         {details.map((chart) => (
-          <React.Fragment key={chart.def.id}>
-            <div className="mb-1.5 mt-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 pl-11 text-xs">
+          <div
+            key={chart.def.id}
+            className={`${PANEL} ${chart.def.zoomable ? 'grow-[1.3]' : 'grow-[0.7]'}`}
+            role="group"
+            aria-label={chart.def.label}
+          >
+            <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 pl-11 text-xs">
               <span className="flex items-baseline gap-2">
-                <span className="font-medium text-slate-700 dark:text-slate-200">{chart.def.label}</span>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">{chart.def.hint}</span>
+                <span className="text-[13px] font-semibold text-slate-800 dark:text-slate-100">{chart.def.label}</span>
+                <span className="text-[11px] text-slate-600 dark:text-slate-400">{chart.def.hint}</span>
                 {chart.def.zoomable && chart.hasData && (
                   <span className="inline-flex items-center gap-1 text-[11px]">
                     {(
@@ -828,7 +851,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                             return { ...z, [chart.def.id]: (now === 'full' ? chart.fullSteps : now) + by };
                           })
                         }
-                        className={`h-[18px] w-[18px] rounded border leading-none disabled:opacity-35 ${tokens.border} enabled:hover:bg-slate-100 dark:enabled:hover:bg-white/10`}
+                        className={`h-[18px] w-[18px] rounded border leading-none disabled:opacity-40 ${CONTROL}`}
                       >
                         {sign}
                       </button>
@@ -838,7 +861,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                       onClick={() =>
                         setZoom((z) => ({ ...z, [chart.def.id]: (z[chart.def.id] ?? 0) === 0 ? 'full' : 0 }))
                       }
-                      className={`h-[18px] rounded border px-1.5 leading-none ${tokens.border} hover:bg-slate-100 dark:hover:bg-white/10`}
+                      className={`h-[18px] rounded border px-1.5 leading-none ${CONTROL}`}
                     >
                       {(zoom[chart.def.id] ?? 0) === 0 ? 'Show full range' : 'Back to normal range'}
                     </button>
@@ -854,7 +877,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                       {!b.def.figureOnly && (
                         <span className="h-0.5 w-3 shrink-0 self-center rounded-full" style={{ background: b.color }} aria-hidden="true" />
                       )}
-                      <span className="text-slate-500 dark:text-slate-400">{b.def.name}</span>
+                      <span className="text-slate-600 dark:text-slate-400">{b.def.name}</span>
                       <span className="font-medium tabular-nums text-slate-700 dark:text-slate-200">
                         {!b.stats
                           ? '—'
@@ -886,13 +909,13 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                 })}
               </span>
             </div>
-            {renderPlot(chart, chart.def.zoomable ? 'min-h-[124px] flex-[1.3]' : 'min-h-[84px] flex-[0.7]', false)}
-          </React.Fragment>
+            {renderPlot(chart, chart.def.zoomable ? 'min-h-[118px]' : 'min-h-[76px]', false)}
+            {renderAxis()}
+          </div>
         ))}
-        {renderAxis()}
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 pl-11 text-[11px] text-slate-500 dark:text-slate-400">
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 pl-[55px] text-[11px] text-slate-600 dark:text-slate-400">
         <span>
           Lines are averages. Each line's peak, and anything past a chart's normal range, is drawn at the highest
           reading.

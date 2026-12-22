@@ -7,6 +7,20 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.49] - 2026-12-22
+
+### Performance page
+
+- **Each graph now has its own section**, holding its title, legend, controls
+  and time scale. The CPU, memory, GPU and disk boxes sit inside the Load
+  section, in line with its title, where before they looked like a legend for
+  the whole page.
+- **Graphs stand out from their surroundings**: white on a tinted section with
+  a darker outline, and darker axis labels. The speed test's stability curve
+  matches.
+- Figures follow the pointer only while it is over a graph, so a legend no
+  longer changes as you reach for it.
+
 ## [1.0.48] - 2026-12-22
 
 ### Performance page

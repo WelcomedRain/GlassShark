@@ -1531,7 +1531,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
 
             <div
               ref={curveContainerRef}
-              className={`w-full rounded-lg border px-2 py-1.5 ${tokens.surfaceSubtle}`}
+              className={`w-full rounded-lg border px-2 py-1.5 border-slate-400/70 bg-white dark:border-white/20 dark:bg-[#05080f]`}
             >
               <svg
                 viewBox={`0 0 ${waveform.W} ${waveform.H}`}
@@ -1615,7 +1615,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                     className="text-xs"
                     fill={tokens.graphColors.label}
                   >
-                    Real-time Mbps curve will plot here during the speed test
+                    {waveform.innerW < 340 ? 'Plots here during a test' : 'Real-time Mbps curve will plot here during the speed test'}
                   </text>
                 )}
 
