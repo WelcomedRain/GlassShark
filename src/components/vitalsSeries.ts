@@ -146,11 +146,19 @@ export function laneScaleTop(
  *
  * Coordinates run left to right over `width` and bottom-up over `height`, and
  * every unbroken run of columns produces its own pair of paths. Values above
- * `top` are clamped to the lane rather than drawn outside it.
+ * `top` are clamped to the lane unless `runOff` asks for them to leave it, in
+ * which case the caller must clip.
  */
 export function laneGeometry(
   series: LaneSeries,
-  opts: { width: number; height: number; top: number; bottom?: number }
+  opts: {
+    width: number;
+    height: number;
+    top: number;
+    bottom?: number;
+    /** Let values above `top` leave the chart instead of flattening along its edge. */
+    runOff?: boolean;
+  }
 ): LaneGeometry {
   const { columns } = series;
   const cols = columns.length;
@@ -161,7 +169,7 @@ export function laneGeometry(
 
   const xAt = (i: number) => (cols === 1 ? width / 2 : (i / (cols - 1)) * width);
   const yAt = (v: number) => {
-    const clamped = Math.min(top, Math.max(bottom, v));
+    const clamped = Math.max(bottom, opts.runOff ? v : Math.min(top, v));
     return height - ((clamped - bottom) / (top - bottom)) * height;
   };
   // Three decimals is below a pixel at any size this renders at, and keeps the
@@ -345,61 +353,68 @@ export function timeTicks(fromMs: number, toMs: number, maxTicks = 8): number[] 
   return ticks;
 }
 
-/** Readings a speed test drives by itself. */
-const NETWORK_FIELDS = ['netInMbps', 'netOutMbps', 'netInMbpsMax', 'netOutMbpsMax'];
+/**
+ * The top of a scale that shows ordinary use and lets rare bursts run off it.
+ *
+ * Taken from the machine's own window: the level its line stays under 95% of
+ * the time, with room above. A nightly backup at 950 Mbps would otherwise set
+ * the scale for a day spent under 3, and flatten all of it.
+ *
+ * `ignore` marks columns that say nothing about ordinary use, such as a speed
+ * test. They are still drawn; they just do not get a vote on what is normal.
+ */
+export function normalTop(
+  series: LaneSeries[],
+  minimumTop: number,
+  ignore: (column: number) => boolean = () => false
+): number {
+  const highs: number[] = [];
+  const count = series.length ? series[0].columns.length : 0;
+  for (let i = 0; i < count; i += 1) {
+    if (ignore(i)) continue;
+    let high = -1;
+    for (const s of series) high = Math.max(high, s.columns[i]?.avg ?? -1);
+    if (high >= 0) highs.push(high);
+  }
+  if (highs.length === 0) return minimumTop;
+  highs.sort((a, b) => a - b);
+  const p95 = highs[Math.min(highs.length - 1, Math.floor(highs.length * 0.95))];
+  return Math.max(minimumTop, niceCeiling(p95 * 1.5));
+}
+
+export interface Overflow {
+  /** The column that went highest, which is where the note belongs. */
+  column: number;
+  /** The highest value reached. */
+  peak: number;
+}
 
 /**
- * Blank the network readings of every row that overlaps a speed test.
+ * Where a line leaves the top of its chart, and how high it went.
  *
- * A row covers `stepMs` from its timestamp. The window is widened a little at
- * the end because a throughput reading describes the seconds before it, so the
- * last of a test arrives just after it finishes.
+ * Neighbours closer than `minGap` columns share one note, carrying the highest
+ * of them, so a busy stretch reads as one event and not a pile of labels.
  */
-export function withoutSpeedTests(
-  rows: VitalsRowLike[],
-  tests: { fromMs: number; toMs: number }[],
-  stepMs: number | null
-): VitalsRowLike[] {
-  if (tests.length === 0) return rows;
-  const step = stepMs ?? 0;
-  return rows.map((row) => {
-    if (!tests.some((w) => row.t < w.toMs + 6000 && row.t + step > w.fromMs)) return row;
-    const copy = { ...row };
-    for (const f of NETWORK_FIELDS) if (f in copy) copy[f] = NaN;
-    return copy;
-  });
-}
-
-/**
- * Where a value sits on a scale whose gridlines each mean ten times the last.
- *
- * Traffic spends most of its time under 1 Mbps and now and then touches 1,000.
- * On an even scale one such moment flattens everything else to the floor.
- * Adding one before taking the logarithm keeps zero at the bottom, where a
- * plain logarithm has no zero at all.
- */
-export function logPosition(value: number): number {
-  return Math.log10(1 + Math.max(0, value));
-}
-
-/** The same columns, repositioned for a tenfold scale. */
-export function toLogSeries(series: LaneSeries): LaneSeries {
-  return {
-    ...series,
-    lo: series.lo === null ? null : logPosition(series.lo),
-    hi: series.hi === null ? null : logPosition(series.hi),
-    columns: series.columns.map((c) =>
-      c === null
-        ? null
-        : { ...c, min: logPosition(c.min), avg: logPosition(c.avg), max: logPosition(c.max) }
-    ),
-  };
-}
-
-/** Labelled gridlines for a tenfold scale: zero, then each power of ten that fits. */
-export function logTicks(top: number): number[] {
-  const ticks = [0];
-  for (let v = 1; v <= top * (1 + 1e-9); v *= 10) ticks.push(v);
-  // Zero and one sit almost on top of each other once the scale is tall.
-  return top >= 100 ? ticks.filter((t) => t !== 1) : ticks;
+export function overflows(series: LaneSeries[], top: number, minGap: number): Overflow[] {
+  const found: Overflow[] = [];
+  const count = series.length ? series[0].columns.length : 0;
+  for (let i = 0; i < count; i += 1) {
+    let peak = -1;
+    for (const s of series) {
+      const c = s.columns[i];
+      if (c && c.avg > top) peak = Math.max(peak, c.max);
+    }
+    if (peak < 0) continue;
+    const last = found[found.length - 1];
+    if (last && i - last.column < minGap) {
+      if (peak > last.peak) {
+        last.peak = peak;
+        last.column = i;
+      }
+    } else {
+      found.push({ column: i, peak });
+    }
+  }
+  // Moving a note to a later, higher neighbour can bring it close to the next.
+  return found.filter((o, k) => k === 0 || o.column - found[k - 1].column >= minGap || o.peak > found[k - 1].peak);
 }

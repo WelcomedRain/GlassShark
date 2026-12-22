@@ -7,6 +7,21 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.47] - 2026-12-22
+
+### Performance page
+
+- **Network and disk now open on your PC's normal range**, worked out from the
+  period you are looking at. Something far bigger, such as a nightly backup or
+  a speed test, runs off the top of the chart and back, with a note of how high
+  it went.
+- **Zoom each chart on its own.** The - and + buttons step out and in, **Show
+  full range** fits everything, and clicking a note does the same.
+- This replaces the tenfold scale from 1.0.46, so evenly spaced lines are even
+  amounts again.
+- **Speed tests are back in the network chart**, its averages and its peaks.
+  They are still marked, and do not count toward what is normal.
+
 ## [1.0.46] - 2026-12-22
 
 ### Performance page

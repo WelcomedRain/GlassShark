@@ -7,15 +7,13 @@ import {
   columnsForWindow,
   laneGeometry,
   laneScaleTop,
-  logPosition,
-  logTicks,
+  normalTop,
+  overflows,
   memoryPercentRows,
   niceCeiling,
   timeTicks,
-  toLogSeries,
   unrecordedRuns,
   windowStats,
-  withoutSpeedTests,
   type LaneSeries,
 } from './vitalsSeries';
 import type { SpeedTestWindow } from '../engine/speedTestWindows';
@@ -88,8 +86,11 @@ interface ChartDef {
   fixedMax?: number;
   minimumTop?: number;
   gridSteps: number;
-  /** Gridlines each ten times the last, for readings that burst a thousandfold. */
-  tenfold?: boolean;
+  /**
+   * Opens on the ordinary range, with bursts running off the top and noted.
+   * For readings that idle near nothing and now and then jump a thousandfold.
+   */
+  zoomable?: boolean;
   emptyNote: string;
   format: (v: number) => string;
   axisFormat: (v: number) => string;
@@ -129,9 +130,9 @@ const DETAIL_CHARTS: ChartDef[] = [
   {
     id: 'network',
     label: 'Network',
-    hint: 'Mbps, each line ten times the one below',
-    minimumTop: 10,
-    tenfold: true,
+    hint: 'Mbps',
+    minimumTop: 1,
+    zoomable: true,
     gridSteps: 2,
     series: [
       { field: 'netInMbps', name: 'Down', color: COLORS.down, absent: 'Not recorded in this window.' },
@@ -144,9 +145,9 @@ const DETAIL_CHARTS: ChartDef[] = [
   {
     id: 'disk',
     label: 'Disk',
-    hint: 'MB/s across all drives, each line ten times the one below',
-    minimumTop: 10,
-    tenfold: true,
+    hint: 'MB/s across all drives',
+    minimumTop: 1,
+    zoomable: true,
     gridSteps: 2,
     series: [
       { field: 'diskReadMBs', name: 'Read', color: COLORS.disk, absent: 'Not recorded in this window.' },
@@ -228,6 +229,13 @@ interface BuiltChart {
   top: number;
   /** Gridlines from the bottom up, as a value and its height from 0 to 1. */
   grid: { value: number; at: number }[];
+  /** Where a line runs off the top, as a fraction across, with how high it went. */
+  offChart: { at: number; peak: number; duringTest: boolean }[];
+  /** Whether each direction of zoom has anywhere left to go. */
+  canZoomIn: boolean;
+  canZoomOut: boolean;
+  /** How many zoom steps the full range sits above the ordinary one. */
+  fullSteps: number;
   built: BuiltSeries[];
   hasData: boolean;
 }
@@ -301,7 +309,7 @@ const PlotMarks = React.memo(function PlotMarks({
           .map((b) => (
             <g key={b.def.field}>
               {b.areas.map((d, i) => (
-                <path key={`a${i}`} d={d} fill={b.color} fillOpacity={isDark ? 0.24 : 0.18} />
+                <path key={`a${i}`} d={d} fill={b.color} fillOpacity={(isDark ? 0.24 : 0.18) * (chart.def.zoomable ? 0.45 : 1)} />
               ))}
               {b.lines.map((d, i) => (
                 <path
@@ -332,7 +340,7 @@ interface PerformanceTimelineProps {
   loading: boolean;
   error: string | null;
   coverageFromMs: number | null;
-  /** Speed tests, whose traffic is left out of the network chart. */
+  /** Speed tests, marked on the network chart and not counted as ordinary use. */
   speedTests: SpeedTestWindow[];
   rangeId: string;
   onRangeChange: (id: string) => void;
@@ -360,6 +368,8 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
   const [hover, setHover] = useState<number | null>(null);
+  /** Steps from the ordinary range per chart: up shows more, 'full' everything. */
+  const [zoom, setZoom] = useState<Record<string, number | 'full'>>({});
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
 
   const isDark = tokens.isDark;
@@ -370,9 +380,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
     () => speedTests.filter((w) => w.toMs > fromMs && w.fromMs < toMs),
     [speedTests, fromMs, toMs]
   );
-  const netRows = useMemo(() => withoutSpeedTests(rows, testsShown, stepMs), [rows, testsShown, stepMs]);
-  const rowsFor = (field: string) =>
-    field === 'memPct' ? memRows : field.startsWith('net') ? netRows : rows;
+  const rowsFor = (field: string) => (field === 'memPct' ? memRows : rows);
 
   // The figures describe the marked-out window when there is one, which is
   // what marking one out is for.
@@ -400,34 +408,56 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         (acc, f) => (f.series.hi === null ? acc : Math.max(acc ?? f.series.hi, f.series.hi)),
         null
       );
-      const top =
+      const fullTop =
         def.fixedMax ??
         niceCeiling(
           laneScaleTop({ columns: [], lo: null, hi: highest, filled: 0 }, { minimumTop: def.minimumTop })
         );
-      const grid = def.tenfold
-        ? logTicks(top).map((value) => ({ value, at: logPosition(value) / logPosition(top) }))
-        : Array.from({ length: def.gridSteps + 1 }, (_, i) => ({
-            value: (top * i) / def.gridSteps,
-            at: i / def.gridSteps,
-          }));
+      // A column counts as a test if any part of it was one, plus the reading
+      // that lands just after and still describes it.
+      const inTest = (column: number) => {
+        const from = fromMs + (column / columnCount) * span;
+        return testsShown.some((w) => from < w.toMs + 6000 && from + span / columnCount > w.fromMs);
+      };
+      const isNetwork = def.id === 'network';
+      const usual = def.zoomable
+        ? normalTop(plotted.map((f) => f.series), def.minimumTop ?? 1, isNetwork ? inTest : undefined)
+        : fullTop;
+      const level = zoom[def.id] ?? 0;
+      const wanted = level === 'full' ? fullTop : niceCeiling(usual * 4 ** level);
+      const top = def.zoomable ? Math.min(fullTop, wanted) : fullTop;
+      const grid = Array.from({ length: def.gridSteps + 1 }, (_, i) => ({
+        value: Number(((top * i) / def.gridSteps).toPrecision(3)),
+        at: i / def.gridSteps,
+      }));
+      const offChart = def.zoomable
+        ? overflows(
+            plotted.filter((f) => !hidden.has(f.def.field)).map((f) => f.series),
+            top,
+            columnCount * 0.12
+          ).map((o) => ({
+            at: (o.column + 0.5) / columnCount,
+            peak: o.peak,
+            duringTest: isNetwork && inTest(o.column),
+          }))
+        : [];
       return {
         def,
         top,
         grid,
+        offChart,
+        fullSteps: Math.max(0, Math.ceil(Math.log(fullTop / usual) / Math.log(4) - 1e-9)),
+        canZoomIn: !!def.zoomable && (level === 'full' || level > -2),
+        canZoomOut: !!def.zoomable && top < fullTop,
         hasData: plotted.some((f) => f.series.filled > 0),
         built: folded.map((f) => ({
           ...f,
-          ...laneGeometry(def.tenfold ? toLogSeries(f.series) : f.series, {
-            width: VIEW_W,
-            height: VIEW_H,
-            top: def.tenfold ? logPosition(top) : top,
-          }),
+          ...laneGeometry(f.series, { width: VIEW_W, height: VIEW_H, top, runOff: def.zoomable }),
         })),
       };
     };
     return [LOAD_CHART, ...DETAIL_CHARTS].map(build);
-  }, [rows, memRows, netRows, fromMs, toMs, tier, columnCount, isDark]);
+  }, [rows, memRows, testsShown, zoom, hidden, fromMs, toMs, span, tier, columnCount, isDark]);
 
   const charts = useMemo<BuiltChart[]>(
     () =>
@@ -444,7 +474,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
           ),
         })),
       })),
-    [drawn, rows, memRows, netRows, statsFrom, statsTo, tier]
+    [drawn, rows, memRows, statsFrom, statsTo, tier]
   );
 
   const gaps = useMemo(
@@ -556,6 +586,23 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
               />
             );
           })}
+        {chart.offChart.map((o) => (
+          <button
+            key={o.at}
+            type="button"
+            onClick={() => setZoom((z) => ({ ...z, [chart.def.id]: 'full' }))}
+            title="Off the top of this range. Click to show the full range."
+            className="absolute top-0.5 z-10 whitespace-nowrap rounded bg-white/90 px-1 text-[10px] font-medium leading-4 tabular-nums text-slate-700 shadow-xs ring-1 ring-slate-300/70 hover:text-sky-700 dark:bg-slate-900/90 dark:text-slate-200 dark:ring-white/15 dark:hover:text-sky-300"
+            style={{
+              left: `${o.at * 100}%`,
+              // Beside the line, never over the point where it leaves.
+              transform: o.at > 0.85 ? 'translateX(calc(-100% - 5px))' : 'translateX(5px)',
+            }}
+          >
+            ↑ {chart.def.format(o.peak)}
+            {o.duringTest ? ' speed test' : ''}
+          </button>
+        ))}
         {!chart.hasData && anyData && (
           <div className="absolute inset-0 flex items-center justify-center px-4 text-center text-[11px] text-slate-500 dark:text-slate-400">
             {chart.def.emptyNote}
@@ -584,16 +631,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                   className="absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-white dark:ring-[#0B0F17]"
                   style={{
                     left: `${hover * 100}%`,
-                    top: `${
-                      100 -
-                      Math.min(
-                        100,
-                        Math.max(
-                          0,
-                          (chart.def.tenfold ? logPosition(v) / logPosition(chart.top) : v / chart.top) * 100
-                        )
-                      )
-                    }%`,
+                    top: `${100 - Math.min(100, Math.max(0, (v / chart.top) * 100))}%`,
                     background: b.color,
                   }}
                   aria-hidden="true"
@@ -763,6 +801,42 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
               <span className="flex items-baseline gap-2">
                 <span className="font-medium text-slate-700 dark:text-slate-200">{chart.def.label}</span>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">{chart.def.hint}</span>
+                {chart.def.zoomable && chart.hasData && (
+                  <span className="inline-flex items-center gap-1 text-[11px]">
+                    {(
+                      [
+                        ['−', 'Zoom out, to show higher values', chart.canZoomOut, 1],
+                        ['+', 'Zoom in, to show smaller values', chart.canZoomIn, -1],
+                      ] as const
+                    ).map(([sign, label, can, by]) => (
+                      <button
+                        key={sign}
+                        type="button"
+                        disabled={!can}
+                        aria-label={`${chart.def.label}: ${label}`}
+                        title={label}
+                        onClick={() =>
+                          setZoom((z) => {
+                            const now = z[chart.def.id] ?? 0;
+                            return { ...z, [chart.def.id]: (now === 'full' ? chart.fullSteps : now) + by };
+                          })
+                        }
+                        className={`h-[18px] w-[18px] rounded border leading-none disabled:opacity-35 ${tokens.border} enabled:hover:bg-slate-100 dark:enabled:hover:bg-white/10`}
+                      >
+                        {sign}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setZoom((z) => ({ ...z, [chart.def.id]: (z[chart.def.id] ?? 0) === 0 ? 'full' : 0 }))
+                      }
+                      className={`h-[18px] rounded border px-1.5 leading-none ${tokens.border} hover:bg-slate-100 dark:hover:bg-white/10`}
+                    >
+                      {(zoom[chart.def.id] ?? 0) === 0 ? 'Show full range' : 'Back to normal range'}
+                    </button>
+                  </span>
+                )}
               </span>
               <span className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                 {chart.built.map((b) => {
@@ -833,9 +907,10 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         {testsShown.length > 0 && (
           <span className="inline-flex items-center gap-1.5">
             <span className="inline-block h-3 w-1 bg-slate-500/50 dark:bg-slate-300/50" aria-hidden="true" />
-            Speed test, left out of the network figures
+            Speed test
           </span>
         )}
+        {charts.some((c) => c.offChart.length > 0) && <span>↑ Went off the top, to the figure shown.</span>}
         <span>Drag across a chart to measure part of it.</span>
       </div>
     </section>

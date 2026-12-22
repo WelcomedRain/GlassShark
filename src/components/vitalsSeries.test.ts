@@ -12,10 +12,8 @@ import {
   memoryPercentRows,
   niceCeiling,
   timeTicks,
-  withoutSpeedTests,
-  logPosition,
-  logTicks,
-  toLogSeries,
+  normalTop,
+  overflows,
   type VitalsRowLike,
 } from './vitalsSeries';
 
@@ -319,33 +317,50 @@ test('daily ticks stay on midnight across a clock change', () => {
   assert.ok(timeTicks(from, from + 30 * 86400000).every((t) => new Date(t).getHours() === 0));
 });
 
-test('a speed test is left out of network readings and nothing else', () => {
-  const rows = [0, 10000, 20000, 30000, 40000].map((t) => ({ t, cpuPct: 7, netInMbps: 900, netInMbpsMax: 950 })) as VitalsRowLike[];
-  const out = withoutSpeedTests(rows, [{ fromMs: 12000, toMs: 21000 }], 10000);
-  assert.deepStrictEqual(out.map((r) => Number.isFinite(r.netInMbps)), [true, false, false, true, true]);
-  assert.ok(Number.isNaN(out[1].netInMbpsMax));
-  assert.ok(out.every((r) => r.cpuPct === 7));
-  assert.strictEqual(rows[1].netInMbps, 900, 'the rows passed in are untouched');
+/** One column per value, each value being both the line and its peak. */
+const seriesOf = (values: number[]) =>
+  buildLaneSeries(
+    values.map((v, i) => ({ t: i * 10 + 5, a: v })) as VitalsRowLike[],
+    'a',
+    0,
+    values.length * 10,
+    values.length
+  );
+
+test('a rare burst does not set the normal range', () => {
+  const values = Array.from({ length: 100 }, (_, i) => (i === 50 ? 950 : 2));
+  assert.strictEqual(normalTop([seriesOf(values)], 1), 3);
 });
 
-test('the reading that lands just after a test is left out with it', () => {
-  const rows = [{ t: 30000, netInMbps: 900 }] as VitalsRowLike[];
-  assert.ok(Number.isNaN(withoutSpeedTests(rows, [{ fromMs: 0, toMs: 25000 }], 10000)[0].netInMbps));
+test('steady heavy use is normal, not a burst', () => {
+  assert.ok(normalTop([seriesOf(Array.from({ length: 100 }, () => 400))], 1) >= 400);
 });
 
-test('a tenfold scale keeps zero at the bottom and ordinary traffic visible', () => {
-  assert.strictEqual(logPosition(0), 0);
-  // On an even scale 10 of 1000 is 1% of the height, which is invisible.
-  assert.ok(logPosition(10) / logPosition(1000) > 0.3);
-  assert.deepStrictEqual(logTicks(1000), [0, 10, 100, 1000]);
-  assert.deepStrictEqual(logTicks(1200), [0, 10, 100, 1000]);
-  assert.deepStrictEqual(logTicks(10), [0, 1, 10]);
+test('speed tests get no vote on what is normal, however many were run', () => {
+  const values = Array.from({ length: 100 }, (_, i) => (i < 20 ? 900 : 2));
+  assert.ok(normalTop([seriesOf(values)], 1) > 100);
+  assert.strictEqual(normalTop([seriesOf(values)], 1, (c) => c < 20), 3);
 });
 
-test('repositioning for a tenfold scale leaves gaps as gaps', () => {
-  const s = toLogSeries(buildLaneSeries([{ t: 0, a: 9 }] as VitalsRowLike[], 'a', 0, 1000, 2));
-  assert.strictEqual(s.columns[0]!.avg, 1);
-  assert.strictEqual(s.columns[1], null);
+test('an empty or idle chart keeps its smallest scale', () => {
+  assert.strictEqual(normalTop([], 1), 1);
+  assert.strictEqual(normalTop([seriesOf([0, 0, 0])], 1), 1);
+});
+
+test('a line leaving the chart is noted once, where it went highest', () => {
+  const values = Array.from({ length: 100 }, (_, i) => (i === 40 ? 200 : i === 41 ? 950 : i === 90 ? 300 : 2));
+  assert.deepStrictEqual(overflows([seriesOf(values)], 3, 10), [
+    { column: 41, peak: 950 },
+    { column: 90, peak: 300 },
+  ]);
+  assert.deepStrictEqual(overflows([seriesOf(values)], 1000, 10), []);
+});
+
+test('a value past the top leaves the chart only when asked to', () => {
+  const y = (runOff: boolean) =>
+    Number(laneGeometry(seriesOf([1, 100]), { width: 10, height: 10, top: 10, runOff }).lines[0].split(',').pop());
+  assert.strictEqual(y(false), 0);
+  assert.strictEqual(y(true), -90);
 });
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`);
