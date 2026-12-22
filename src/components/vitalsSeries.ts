@@ -34,11 +34,9 @@ export interface LaneSeries {
 
 export interface LaneGeometry {
   /**
-   * One closed min/max envelope per unbroken run of columns. Several paths
-   * rather than one is the whole point: each gap ends a path.
+   * One polyline per unbroken run of columns. Several paths rather than one is
+   * the whole point: each gap ends a path.
    */
-  areas: string[];
-  /** The mean, as one polyline per unbroken run. */
   lines: string[];
 }
 
@@ -124,28 +122,10 @@ export function buildLaneSeries(
 }
 
 /**
- * Pick the top of a lane's scale.
- *
- * `fixedMax` wins where a lane has a natural ceiling, such as a percentage.
- * Otherwise the scale comes from the data with a little headroom, and
- * `minimumTop` stops a quiet period being drawn as dramatic peaks: an idle
- * machine should look idle, not like a lane full of activity.
- */
-export function laneScaleTop(
-  series: LaneSeries,
-  opts: { fixedMax?: number; minimumTop?: number } = {}
-): number {
-  if (typeof opts.fixedMax === 'number' && Number.isFinite(opts.fixedMax)) return opts.fixedMax;
-  const floor = typeof opts.minimumTop === 'number' && Number.isFinite(opts.minimumTop) ? opts.minimumTop : 1;
-  if (series.hi === null || !Number.isFinite(series.hi)) return floor;
-  return Math.max(floor, series.hi * 1.15);
-}
-
-/**
  * Build the SVG paths for one lane.
  *
  * Coordinates run left to right over `width` and bottom-up over `height`, and
- * every unbroken run of columns produces its own pair of paths. Values above
+ * every unbroken run of columns produces its own path. Values above
  * `top` are clamped to the lane unless `runOff` asks for them to leave it, in
  * which case the caller must clip.
  */
@@ -176,7 +156,6 @@ export function laneGeometry(
   // path strings short enough not to bloat the DOM on a 30-day view.
   const fmt = (n: number) => (Math.round(n * 1000) / 1000).toString();
 
-  const areas: string[] = [];
   const lines: string[] = [];
 
   let run: { i: number; col: VitalsColumnValue }[] = [];
@@ -190,14 +169,6 @@ export function laneGeometry(
     if (run.length === 1) {
       xs.push(xs[0] + EPSILON);
     }
-
-    const upper = run.map((entry, k) => `${fmt(xs[k])},${fmt(yAt(entry.col.max))}`);
-    const lower = run.map((entry, k) => `${fmt(xs[k])},${fmt(yAt(entry.col.min))}`);
-    if (run.length === 1) {
-      upper.push(`${fmt(xs[1])},${fmt(yAt(run[0].col.max))}`);
-      lower.push(`${fmt(xs[1])},${fmt(yAt(run[0].col.min))}`);
-    }
-    areas.push(`M${upper.join(' L')} L${lower.reverse().join(' L')} Z`);
 
     const mids = run.map((entry, k) => `${fmt(xs[k])},${fmt(yAt(entry.col.avg))}`);
     if (run.length === 1) mids.push(`${fmt(xs[1])},${fmt(yAt(run[0].col.avg))}`);
@@ -216,7 +187,37 @@ export function laneGeometry(
   }
   flush();
 
-  return { areas, lines };
+  return { lines };
+}
+
+/**
+ * The line to draw: averages, with spikes at the height they really reached.
+ *
+ * A column covers from seconds to hours, so averaging one shrinks a short
+ * burst. A speed test that hit 946 Mbps drew as 307, on a scale made for 946.
+ * Bursts take their highest reading instead, and so does the column holding the
+ * window's peak. Every line then reaches the peak quoted beside it, and a scale
+ * fitted to the line fits the figures too.
+ *
+ * A burst is a column averaging past `usual`, the top of the ordinary range, or
+ * one averaging half of it because of something ten times larger. Over a week a
+ * column is 21 minutes, which waters the same nightly backup down to just over
+ * the line one night and just under it the next.
+ */
+export function withTruePeaks(series: LaneSeries, usual = Number.POSITIVE_INFINITY): LaneSeries {
+  const isBurst = (c: VitalsColumnValue) => c.avg > usual || (c.avg > usual / 2 && c.max > usual * 10);
+  const peakAt = series.columns.findIndex((c) => c !== null && c.max === series.hi);
+  return {
+    ...series,
+    columns: series.columns.map((c, i) => (c && (i === peakAt || isBurst(c)) ? { ...c, avg: c.max } : c)),
+  };
+}
+
+/** The highest point any of these lines reaches, or 0 when nothing is drawn. */
+export function highestDrawn(series: LaneSeries[]): number {
+  let high = 0;
+  for (const s of series) for (const c of s.columns) if (c && c.avg > high) high = c.avg;
+  return high;
 }
 
 /**
@@ -402,7 +403,7 @@ export function overflows(series: LaneSeries[], top: number, minGap: number): Ov
     let peak = -1;
     for (const s of series) {
       const c = s.columns[i];
-      if (c && c.avg > top) peak = Math.max(peak, c.max);
+      if (c && c.avg > top) peak = Math.max(peak, c.avg);
     }
     if (peak < 0) continue;
     const last = found[found.length - 1];

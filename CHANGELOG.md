@@ -7,6 +7,24 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.48] - 2026-12-22
+
+### Performance page
+
+- **Spikes are drawn at the height they really reached.** A line is an average,
+  so over 6 hours a speed test that hit 946 Mbps drew as 307, on a chart scaled
+  for a figure nothing on it showed. Lines, scales, notes and peak figures now
+  agree.
+- **The pale shading behind the lines is gone.** It marked the lowest and
+  highest readings behind each average, and mostly looked like something
+  unexplained.
+- **The Load chart fits its height to what happened**, topping out at 25, 50,
+  75 or 100%. Temperature does the same.
+- **Network and disk are taller**, using the room that frees up.
+- **The CPU, memory, GPU and disk boxes are pastel with black text**, since
+  white was too faint on two of them.
+- Hiding a line refits the chart to the ones still showing.
+
 ## [1.0.47] - 2026-12-22
 
 ### Performance page

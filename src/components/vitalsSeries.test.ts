@@ -3,7 +3,8 @@
 import assert from 'assert';
 import {
   buildLaneSeries,
-  laneScaleTop,
+  withTruePeaks,
+  highestDrawn,
   laneGeometry,
   gapRuns,
   columnsForWindow,
@@ -160,7 +161,6 @@ test('a gap breaks the path instead of bridging it', () => {
   );
   const g = laneGeometry(s, { width: 100, height: 20, top: 100 });
   assert.strictEqual(g.lines.length, 2, 'two runs, so two polylines');
-  assert.strictEqual(g.areas.length, 2);
   assert.ok(
     g.lines.every((d) => d.startsWith('M')),
     'each run starts its own path'
@@ -171,7 +171,6 @@ test('continuous data makes exactly one path', () => {
   const s = buildLaneSeries(rowsOf(0, 100, 100, 'cpuPct', (i) => i), 'cpuPct', 0, 10000, 20);
   const g = laneGeometry(s, { width: 200, height: 40, top: 100 });
   assert.strictEqual(g.lines.length, 1);
-  assert.strictEqual(g.areas.length, 1);
 });
 
 test('a lone sample is still drawn', () => {
@@ -185,7 +184,6 @@ test('no data produces no paths rather than a flat line', () => {
   const s = buildLaneSeries([], 'cpuPct', 0, 1000, 20);
   const g = laneGeometry(s, { width: 200, height: 40, top: 100 });
   assert.deepStrictEqual(g.lines, []);
-  assert.deepStrictEqual(g.areas, []);
   assert.deepStrictEqual(gapRuns(s), [{ from: 0, to: 1 }], 'the whole lane is a gap');
 });
 
@@ -216,23 +214,43 @@ test('a value above the scale is clamped into the lane', () => {
   );
 });
 
-test('a percentage lane keeps its ceiling, so idle looks idle', () => {
-  const quiet = buildLaneSeries(rowsOf(0, 1000, 10, 'cpuPct', () => 2), 'cpuPct', 0, 10000, 5);
-  assert.strictEqual(laneScaleTop(quiet, { fixedMax: 100 }), 100);
-  // Without a fixed ceiling the same data would fill the lane.
-  assert.ok(laneScaleTop(quiet) < 10);
+test('a line reaches the peak quoted beside it', () => {
+  // Ten readings to a column; one of them is a brief 946.
+  const s = buildLaneSeries(rowsOf(0, 1000, 100, 'net', (i) => (i === 45 ? 946 : 2)), 'net', 0, 100000, 10);
+  assert.ok(highestDrawn([s]) < 100, 'averaging alone hides it');
+  const drawn = withTruePeaks(s);
+  assert.strictEqual(highestDrawn([drawn]), 946);
+  assert.strictEqual(drawn.columns.filter((c) => c!.avg === 2).length, 9, 'the rest stay averages');
 });
 
-test('an open-ended lane scales to its data with headroom', () => {
-  const s = buildLaneSeries(rowsOf(0, 1000, 10, 'netInMbps', () => 200), 'netInMbps', 0, 10000, 5);
-  const topOf = laneScaleTop(s, { minimumTop: 1 });
-  assert.ok(topOf > 200 && topOf < 250, `expected headroom above 200, got ${topOf}`);
+test('every burst past the normal range is drawn at full height, not only the highest', () => {
+  const s = buildLaneSeries(
+    rowsOf(0, 1000, 100, 'net', (i) => (i === 45 ? 946 : i === 85 ? 400 : 2)),
+    'net',
+    0,
+    100000,
+    10
+  );
+  assert.deepStrictEqual(withTruePeaks(s, 10).columns.map((c) => c!.avg), [2, 2, 2, 2, 946, 2, 2, 2, 400, 2]);
 });
 
-test('an empty lane still has a usable scale', () => {
-  const s = buildLaneSeries([], 'cpuPct', 0, 1000, 5);
-  assert.strictEqual(laneScaleTop(s, { minimumTop: 4 }), 4);
-  assert.ok(laneScaleTop(s) > 0, 'never zero, which would divide by zero when drawing');
+test('a backup diluted to just under the range is still a burst; busy use is not', () => {
+  // Column 1 averages 15 on the strength of one 141; column 3 is a steady 15.
+  const s = buildLaneSeries(
+    rowsOf(0, 1000, 50, 'net', (i) => (i === 15 ? 141 : i >= 30 && i < 40 ? 15 : i >= 40 ? 160 * Number(i === 45) : 1)),
+    'net',
+    0,
+    50000,
+    5
+  );
+  assert.deepStrictEqual(withTruePeaks(s, 14).columns.map((c) => c!.avg), [1, 141, 1, 15, 160]);
+  assert.deepStrictEqual(withTruePeaks(s, 20).columns.map((c) => c!.avg), [1, 15, 1, 15, 160]);
+});
+
+test('drawing peaks keeps gaps as gaps and an empty lane empty', () => {
+  const empty = buildLaneSeries([], 'net', 0, 1000, 5);
+  assert.deepStrictEqual(withTruePeaks(empty, 1).columns, [null, null, null, null, null]);
+  assert.strictEqual(highestDrawn([empty]), 0);
 });
 
 test('a nonsense window is refused rather than drawn', () => {

@@ -6,7 +6,7 @@ import {
   buildLaneSeries,
   columnsForWindow,
   laneGeometry,
-  laneScaleTop,
+  highestDrawn,
   normalTop,
   overflows,
   memoryPercentRows,
@@ -14,6 +14,7 @@ import {
   timeTicks,
   unrecordedRuns,
   windowStats,
+  withTruePeaks,
   type LaneSeries,
 } from './vitalsSeries';
 import type { SpeedTestWindow } from '../engine/speedTestWindows';
@@ -53,12 +54,14 @@ export const TIMELINE_RANGES: TimelineRange[] = [
  * Checked for colour-blind separation across every pair, not just neighbours,
  * because any of these lines can cross any other. A colour belongs to a
  * component wherever it appears: CPU temperature is CPU blue.
+ *
+ * `box` is a pastel of the same colour, pale enough for black text.
  */
 const COLORS = {
-  cpu: { light: '#1b64be', dark: '#338ced', ink: { light: '#ffffff', dark: '#06121f' } },
-  memory: { light: '#d99400', dark: '#d28e05', ink: { light: '#1f1500', dark: '#1f1500' } },
-  gpu: { light: '#00a88a', dark: '#12b39a', ink: { light: '#00201a', dark: '#00201a' } },
-  disk: { light: '#c92a5f', dark: '#d43d6f', ink: { light: '#ffffff', dark: '#ffffff' } },
+  cpu: { light: '#1b64be', dark: '#338ced', box: '#a8c8f3' },
+  memory: { light: '#d99400', dark: '#d28e05', box: '#f8d587' },
+  gpu: { light: '#00a88a', dark: '#12b39a', box: '#92dfcc' },
+  disk: { light: '#c92a5f', dark: '#d43d6f', box: '#f5b0c6' },
   // The same blue and violet the speed test beside it uses for these.
   down: { light: '#0284c7', dark: '#38a5e0' },
   up: { light: '#7c3aed', dark: '#8b5cf6' },
@@ -68,8 +71,7 @@ const COLORS = {
 interface SeriesDef {
   field: string;
   name: string;
-  /** `ink` is the text colour that stays readable on a solid fill of it. */
-  color: { light: string; dark: string; ink?: { light: string; dark: string } };
+  color: { light: string; dark: string; box?: string };
   /** Said on hover when this machine has no such reading. */
   absent: string;
   /** Shown as a figure only, for a reading in a different unit to its chart. */
@@ -82,10 +84,12 @@ interface ChartDef {
   label: string;
   hint: string;
   series: SeriesDef[];
-  /** A natural ceiling, where one exists. */
-  fixedMax?: number;
+  /**
+   * Tops to choose from, lowest first, each with its gridline count. The first
+   * that clears the lines is used, so no height goes to values nothing reached.
+   */
+  tops?: { top: number; steps: number }[];
   minimumTop?: number;
-  gridSteps: number;
   /**
    * Opens on the ordinary range, with bursts running off the top and noted.
    * For readings that idle near nothing and now and then jump a thousandfold.
@@ -103,8 +107,12 @@ const LOAD_CHART: ChartDef = {
   id: 'load',
   label: 'Load',
   hint: 'how close each part was to its limit. Disk is whichever of your drives was working hardest.',
-  fixedMax: 100,
-  gridSteps: 4,
+  tops: [
+    { top: 25, steps: 5 },
+    { top: 50, steps: 5 },
+    { top: 75, steps: 3 },
+    { top: 100, steps: 4 },
+  ],
   series: [
     { field: 'cpuPct', name: 'CPU', color: COLORS.cpu, absent: 'Not recorded in this window.' },
     { field: 'memPct', name: 'Memory', color: COLORS.memory, absent: 'Not recorded in this window.' },
@@ -133,7 +141,6 @@ const DETAIL_CHARTS: ChartDef[] = [
     hint: 'Mbps',
     minimumTop: 1,
     zoomable: true,
-    gridSteps: 2,
     series: [
       { field: 'netInMbps', name: 'Down', color: COLORS.down, absent: 'Not recorded in this window.' },
       { field: 'netOutMbps', name: 'Up', color: COLORS.up, absent: 'Not recorded in this window.' },
@@ -148,7 +155,6 @@ const DETAIL_CHARTS: ChartDef[] = [
     hint: 'MB/s across all drives',
     minimumTop: 1,
     zoomable: true,
-    gridSteps: 2,
     series: [
       { field: 'diskReadMBs', name: 'Read', color: COLORS.disk, absent: 'Not recorded in this window.' },
       { field: 'diskWriteMBs', name: 'Write', color: COLORS.diskWrite, absent: 'Not recorded in this window.' },
@@ -168,8 +174,12 @@ const DETAIL_CHARTS: ChartDef[] = [
     id: 'temps',
     label: 'Temperature',
     hint: '°C',
-    fixedMax: 100,
-    gridSteps: 2,
+    tops: [
+      { top: 50, steps: 2 },
+      { top: 75, steps: 3 },
+      { top: 100, steps: 2 },
+      { top: 150, steps: 3 },
+    ],
     series: [
       {
         field: 'cpuTempC',
@@ -219,7 +229,6 @@ interface BuiltSeries {
   color: string;
   series: LaneSeries;
   stats: { avg: number; peak: number } | null;
-  areas: string[];
   lines: string[];
 }
 
@@ -308,9 +317,6 @@ const PlotMarks = React.memo(function PlotMarks({
           .filter((b) => !b.def.figureOnly && !hidden.has(b.def.field))
           .map((b) => (
             <g key={b.def.field}>
-              {b.areas.map((d, i) => (
-                <path key={`a${i}`} d={d} fill={b.color} fillOpacity={(isDark ? 0.24 : 0.18) * (chart.def.zoomable ? 0.45 : 1)} />
-              ))}
               {b.lines.map((d, i) => (
                 <path
                   key={`l${i}`}
@@ -404,15 +410,9 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         ),
       }));
       const plotted = folded.filter((f) => !f.def.figureOnly);
-      const highest = plotted.reduce<number | null>(
-        (acc, f) => (f.series.hi === null ? acc : Math.max(acc ?? f.series.hi, f.series.hi)),
-        null
-      );
-      const fullTop =
-        def.fixedMax ??
-        niceCeiling(
-          laneScaleTop({ columns: [], lo: null, hi: highest, filled: 0 }, { minimumTop: def.minimumTop })
-        );
+      // Only what is on show sets the scale, so hiding a line refits the rest.
+      const shown = plotted.filter((f) => !hidden.has(f.def.field)).map((f) => f.series);
+      const scaledBy = shown.length > 0 ? shown : plotted.map((f) => f.series);
       // A column counts as a test if any part of it was one, plus the reading
       // that lands just after and still describes it.
       const inTest = (column: number) => {
@@ -421,18 +421,22 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
       };
       const isNetwork = def.id === 'network';
       const usual = def.zoomable
-        ? normalTop(plotted.map((f) => f.series), def.minimumTop ?? 1, isNetwork ? inTest : undefined)
-        : fullTop;
+        ? normalTop(scaledBy, def.minimumTop ?? 1, isNetwork ? inTest : undefined)
+        : Number.POSITIVE_INFINITY;
+      const highest = highestDrawn(scaledBy.map((s) => withTruePeaks(s, usual)));
+      const fitted = def.tops?.find((t) => highest <= t.top) ?? def.tops?.[def.tops.length - 1];
+      const fullTop = fitted?.top ?? Math.max(def.minimumTop ?? 1, niceCeiling(highest));
+      const gridSteps = fitted?.steps ?? 2;
       const level = zoom[def.id] ?? 0;
       const wanted = level === 'full' ? fullTop : niceCeiling(usual * 4 ** level);
       const top = def.zoomable ? Math.min(fullTop, wanted) : fullTop;
-      const grid = Array.from({ length: def.gridSteps + 1 }, (_, i) => ({
-        value: Number(((top * i) / def.gridSteps).toPrecision(3)),
-        at: i / def.gridSteps,
+      const grid = Array.from({ length: gridSteps + 1 }, (_, i) => ({
+        value: Number(((top * i) / gridSteps).toPrecision(3)),
+        at: i / gridSteps,
       }));
       const offChart = def.zoomable
         ? overflows(
-            plotted.filter((f) => !hidden.has(f.def.field)).map((f) => f.series),
+            shown.map((s) => withTruePeaks(s, usual)),
             top,
             columnCount * 0.12
           ).map((o) => ({
@@ -450,10 +454,14 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         canZoomIn: !!def.zoomable && (level === 'full' || level > -2),
         canZoomOut: !!def.zoomable && top < fullTop,
         hasData: plotted.some((f) => f.series.filled > 0),
-        built: folded.map((f) => ({
-          ...f,
-          ...laneGeometry(f.series, { width: VIEW_W, height: VIEW_H, top, runOff: def.zoomable }),
-        })),
+        built: folded.map((f) => {
+          const series = withTruePeaks(f.series, usual);
+          return {
+            ...f,
+            series,
+            ...laneGeometry(series, { width: VIEW_W, height: VIEW_H, top, runOff: def.zoomable }),
+          };
+        }),
       };
     };
     return [LOAD_CHART, ...DETAIL_CHARTS].map(build);
@@ -725,7 +733,6 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
           const main = hover !== null ? now : (b.stats?.avg ?? null);
           const name =
             b.def.field === 'memPct' && installedGB ? `Memory of ${Math.round(installedGB)} GB` : b.def.name;
-          const ink = b.def.color.ink?.[isDark ? 'dark' : 'light'];
           return (
             <button
               key={b.def.field}
@@ -733,9 +740,9 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
               onClick={() => toggle(b.def.field)}
               aria-pressed={!off}
               title={b.stats ? `${off ? 'Show' : 'Hide'} ${b.def.name} on the chart` : b.def.absent}
-              // Filled in the line's own colour, and only outlined in it when hidden.
+              // Filled with a pastel of the line's colour, and only outlined when hidden.
               className={`rounded-lg border-2 px-3 py-2 text-left transition-colors ${off ? 'text-slate-500 dark:text-slate-400' : ''}`}
-              style={off ? { borderColor: b.color } : { borderColor: b.color, background: b.color, color: ink }}
+              style={off ? { borderColor: b.color } : { borderColor: b.color, background: b.def.color.box, color: '#0b0f17' }}
             >
               <span className="block truncate text-xs font-semibold">{name}</span>
               <span className="mt-0.5 block text-2xl font-semibold leading-tight tabular-nums">
@@ -792,7 +799,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
           <span className="font-medium text-slate-700 dark:text-slate-200">{load.def.label}</span>
           <span className="text-[11px] text-slate-500 dark:text-slate-400">{load.def.hint}</span>
         </div>
-        {renderPlot(load, 'min-h-[260px] flex-[3]', true)}
+        {renderPlot(load, 'min-h-[230px] flex-[2.2]', true)}
         {renderAxis()}
 
         {details.map((chart) => (
@@ -879,7 +886,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                 })}
               </span>
             </div>
-            {renderPlot(chart, 'min-h-[92px] flex-1', false)}
+            {renderPlot(chart, chart.def.zoomable ? 'min-h-[124px] flex-[1.3]' : 'min-h-[84px] flex-[0.7]', false)}
           </React.Fragment>
         ))}
         {renderAxis()}
@@ -887,9 +894,8 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
 
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 pl-11 text-[11px] text-slate-500 dark:text-slate-400">
         <span>
-          {tier === 'coarse'
-            ? 'Line: average. Shading: up to the peak within each minute.'
-            : 'Line: average. Shading: lowest to highest.'}
+          Lines are averages. Each line's peak, and anything past a chart's normal range, is drawn at the highest
+          reading.
         </span>
         {gaps.length > 0 && anyData && (
           <span className="inline-flex items-center gap-1.5">
