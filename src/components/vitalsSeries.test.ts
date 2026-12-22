@@ -6,6 +6,12 @@ import {
   laneScaleTop,
   laneGeometry,
   gapRuns,
+  columnsForWindow,
+  unrecordedRuns,
+  windowStats,
+  memoryPercentRows,
+  niceCeiling,
+  timeTicks,
   type VitalsRowLike,
 } from './vitalsSeries';
 
@@ -239,6 +245,74 @@ test('gap runs cover the start and the end of a lane', () => {
   const runs = gapRuns(s);
   assert.ok(runs.some((r) => r.from === 0), 'the empty beginning is a gap');
   assert.ok(runs.some((r) => r.to === 1), 'the empty end is a gap');
+});
+
+test('a sensor this machine lacks does not make the time look unrecorded', () => {
+  // The bug this guards: CPU temperature is absent on most machines, and the
+  // whole temperature chart was hatched because of it, under a real GPU line.
+  const rows = rowsOf(0, 1000, 100, 'gpuTempC', () => 36).map((r) => ({ ...r, cpuTempC: NaN }));
+  assert.deepStrictEqual(unrecordedRuns(rows, 0, 100000, 20), []);
+});
+
+test('time with no rows at all is unrecorded', () => {
+  const rows = [...rowsOf(0, 1000, 25, 'cpuPct', () => 1), ...rowsOf(75000, 1000, 25, 'cpuPct', () => 1)];
+  assert.deepStrictEqual(unrecordedRuns(rows, 0, 100000, 4), [{ from: 0.25, to: 0.75 }]);
+});
+
+test('an unbroken recording has no holes, wherever the window happens to start', () => {
+  const span = 3600 * 1000;
+  for (const offset of [0, 1, 4999, 9999]) {
+    const rows = rowsOf(0, 10000, 720, 'cpuPct', () => 1);
+    const cols = columnsForWindow(span, 10000, 480);
+    assert.deepStrictEqual(unrecordedRuns(rows, 100000 + offset, 100000 + offset + span, cols), []);
+  }
+});
+
+test('long windows are capped at the column limit', () => {
+  assert.strictEqual(columnsForWindow(30 * 86400000, 60000, 480), 480);
+  assert.strictEqual(columnsForWindow(3600000, 10000, 480), 180);
+  assert.strictEqual(columnsForWindow(3600000, null, 480), 480);
+});
+
+test('window figures cover only the window, and take stored peaks', () => {
+  const rows = rowsOf(0, 1000, 10, 'cpuPct', (i) => i).map((r) => ({ ...r, cpuPctMax: r.cpuPct + 50 }));
+  assert.deepStrictEqual(windowStats(rows, 'cpuPct', 2000, 4000), { avg: 3, peak: 4 });
+  assert.deepStrictEqual(windowStats(rows, 'cpuPct', 2000, 4000, 'cpuPctMax'), { avg: 3, peak: 54 });
+  assert.strictEqual(windowStats(rows, 'cpuPct', 90000, 99000), null);
+  assert.strictEqual(windowStats(rows, 'gpuPct', 0, 9000), null);
+});
+
+test('memory becomes a share of what is installed, and stays absent without a total', () => {
+  const [a, b] = memoryPercentRows([
+    { t: 0, ramUsedGB: 16, ramTotalGB: 64, ramUsedGBMax: 32 },
+    { t: 1, ramUsedGB: 16, ramTotalGB: NaN },
+  ] as VitalsRowLike[]);
+  assert.strictEqual(a.memPct, 25);
+  assert.strictEqual(a.memPctMax, 50);
+  assert.ok(Number.isNaN(b.memPct));
+});
+
+test('scale tops are round numbers at or above the data', () => {
+  assert.strictEqual(niceCeiling(5), 5);
+  assert.strictEqual(niceCeiling(28.8), 30);
+  assert.strictEqual(niceCeiling(220), 250);
+  assert.strictEqual(niceCeiling(1000), 1000);
+  assert.strictEqual(niceCeiling(0), 1);
+});
+
+test('time ticks land on round local times', () => {
+  const from = new Date(2026, 11, 22, 6, 9).getTime();
+  const six = timeTicks(from, from + 6 * 3600000);
+  assert.strictEqual(six.length, 6);
+  assert.ok(six.every((t) => new Date(t).getMinutes() === 0));
+  const week = timeTicks(from, from + 7 * 86400000);
+  assert.strictEqual(week.length, 7);
+  assert.ok(week.every((t) => new Date(t).getHours() === 0));
+});
+
+test('daily ticks stay on midnight across a clock change', () => {
+  const from = new Date(2026, 9, 20).getTime();
+  assert.ok(timeTicks(from, from + 30 * 86400000).every((t) => new Date(t).getHours() === 0));
 });
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`);

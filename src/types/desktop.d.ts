@@ -239,6 +239,10 @@ export interface WindowsHardwareSnapshot {
   /** Null on the first poll, which has no previous sample to delta against. */
   diskReadMBs?: number | null;
   diskWriteMBs?: number | null;
+  /** Time not idle on the busiest single drive, not an average across drives. */
+  diskBusyPct?: number | null;
+  /** Average requests outstanding since the last poll, on the longest-queued drive. */
+  diskQueue?: number | null;
   diskUsedGB?: number;
   diskTotalGB?: number;
   disks?: {
@@ -591,9 +595,9 @@ export interface VitalsSample {
   swapUsedGB: number | null;
   diskReadMBs: number | null;
   diskWriteMBs: number | null;
-  /** Not collected yet: declared now so adding it later keeps the history. */
+  /** Busiest single drive. Absent in history recorded before 1.0.45. */
   diskBusyPct: number | null;
-  /** Not collected yet: declared now so adding it later keeps the history. */
+  /** Longest-queued drive. Absent in history recorded before 1.0.45. */
   diskQueue: number | null;
   gpuPct: number | null;
   gpuTempC: number | null;

@@ -65,13 +65,13 @@ export const MEASUREMENT_BASIS: Record<ActiveTab, PageBasis> = {
     title: 'Performance Diagnostic',
     legend: 'This machine\u2019s own recorded history, plus an active speed test you start',
     measures:
-      'CPU, memory, disk, GPU and network as they were recorded over time, and on demand, achievable download and upload throughput.',
+      'CPU, memory, GPU, disk, network and temperature as they were recorded over time, and on demand, achievable download and upload throughput.',
     source:
-      'The same Windows counters the Hardware page reads, sampled every 2.5 seconds and kept as one point per 10 seconds for 7 days and one point a minute for 60 days. Speed figures come from data transferred against a public test endpoint and timed.',
+      'The same Windows counters the Hardware page reads, sampled every 2.5 seconds and kept as one point per 10 seconds for 7 days and one point a minute for 60 days. Disk busy is the share of time the busiest single drive was not idle, because Windows\u2019 own total averages every drive together and hides one that is flat out. Speed figures come from data transferred against a public test endpoint and timed.',
     cadence:
-      'Recorded continuously while GlassShark is running, whichever page is open. The speed test runs only when you start it.',
+      'Recorded while GlassShark is running, whichever page is open, and paused while it is snoozed. The speed test runs only when you start it.',
     limits:
-      'History exists only for time GlassShark was running: hours when it was closed are gaps, not flat lines, and are drawn as gaps. A reading the machine does not report \u2014 GPU figures with no NVIDIA card, temperatures without LibreHardwareMonitor \u2014 is stored as absent rather than as zero. Nothing here says what made the machine feel slow; it shows what was happening and what was unusual for this machine, and leaves the conclusion to you.',
+      'History exists only for time GlassShark was watching: hours when it was closed or snoozed, or the PC was asleep, are gaps, not flat lines, and are drawn as gaps. A reading the machine does not report \u2014 GPU figures with no NVIDIA card, temperatures without LibreHardwareMonitor \u2014 is stored as absent rather than as zero. Nothing here says what made the machine feel slow; it shows what was happening and what was unusual for this machine, and leaves the conclusion to you.',
   },
   inspect: {
     title: 'Live Stream & DNS Inspector',

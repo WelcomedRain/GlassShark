@@ -393,11 +393,8 @@ export function useHardwareMonitor(
             swapUsedGB: num(hw.ramSwapGB),
             diskReadMBs,
             diskWriteMBs,
-            // Declared in the schema but not collected yet, so they record as
-            // absent. Naming them now means switching the collection on later
-            // does not change the file layout and wipe the history.
-            diskBusyPct: null,
-            diskQueue: null,
+            diskBusyPct: num(hw.diskBusyPct),
+            diskQueue: num(hw.diskQueue),
             gpuPct,
             gpuTempC: num(hw.gpuTempC),
             vramUsedGB: num(hw.vramUsedGB),

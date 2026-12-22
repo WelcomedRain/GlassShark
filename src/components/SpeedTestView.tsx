@@ -45,6 +45,12 @@ interface SpeedTestViewProps {
   tokens: ThemeTokens;
   isWindowsDesktop: boolean;
   isFocusMode?: boolean;
+  /**
+   * Something to stand beside the test. When given, it takes the left two
+   * thirds and the meter, connection and readiness boxes stack in the right
+   * third next to it.
+   */
+  leftPanel?: React.ReactNode;
 }
 
 const HISTORY_STORAGE_KEY = 'glassshark_speedtest_history_v1';
@@ -148,7 +154,9 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
   tokens,
   isWindowsDesktop,
   isFocusMode = false,
+  leftPanel,
 }) => {
+  const inRail = !!leftPanel && !isFocusMode;
   const [history, setHistory] = useState<SpeedTestRecord[]>(() => loadHistory());
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(() =>
     isFocusMode ? (loadHistory()[0]?.id ?? null) : null
@@ -921,7 +929,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
   return (
     <div className={isFocusMode ? 'flex flex-1 min-h-0 h-full flex-col overflow-y-auto p-3' : 'space-y-5'}>
       {/* Clean Minimalist Section Header */}
-      {!isFocusMode && (
+      {!isFocusMode && !inRail && (
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-semibold tracking-tight">Internet Speed Test</h2>
@@ -987,14 +995,60 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             : 'grid grid-cols-1 gap-5 lg:grid-cols-12 items-stretch'
         }
       >
+        {inRail && <div className="min-w-0 lg:col-span-8 lg:row-span-2">{leftPanel}</div>}
+
         {/* Left Main Instrument Panel */}
         <section
           className={`relative ${
-            isFocusMode ? 'flex-1' : 'lg:col-span-8'
+            isFocusMode ? 'flex-1' : inRail ? 'lg:col-span-4' : 'lg:col-span-8'
           } flex flex-col justify-between rounded-xl border p-4 sm:p-5 ${tokens.surface}`}
         >
+          {inRail && (
+            <div className="mb-2 flex min-h-[26px] items-center justify-between gap-2">
+              <h3
+                className="text-sm font-semibold"
+                title="Sequential single-stream and multi-stream throughput, latency, jitter and bufferbloat, against Cloudflare's nearest edge"
+              >
+                Internet Speed Test
+              </h3>
+              <div className="flex items-center gap-1.5">
+                {!isRunning && (selectedRecordId || phase === 'error') && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleResetMeter}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${tokens.border} hover:bg-slate-100 dark:hover:bg-white/5`}
+                    >
+                      <RotateCcw className="h-3 w-3 text-slate-500" />
+                      Reset
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleStartTest}
+                      className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2 py-1 text-xs font-semibold text-white transition-colors hover:bg-sky-500 whitespace-nowrap"
+                    >
+                      <Play className="h-3 w-3 fill-current" />
+                      Test Again
+                    </button>
+                  </>
+                )}
+                {isRunning && (
+                  <button
+                    type="button"
+                    onClick={handleCancelTest}
+                    className="inline-flex items-center gap-1 rounded-md bg-red-600 px-2 py-1 text-xs font-semibold text-white transition-colors hover:bg-red-500 whitespace-nowrap"
+                  >
+                    <Square className="h-3 w-3 fill-current" />
+                    Stop Test
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Top Bar: Focus replaces 3-step caption with Run Test / Stop button in upper-right */}
           <div className="flex flex-wrap items-center justify-between gap-2 min-h-[24px]">
+            {!inRail && (
             <div
               className={`text-xs font-medium text-slate-500 dark:text-slate-400 transition-opacity duration-200 ${
                 isIdle ? 'opacity-100' : 'opacity-0 pointer-events-none select-none'
@@ -1002,6 +1056,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             >
               Ready to test your connection
             </div>
+            )}
             {isFocusMode ? (
               <div className="ml-auto flex items-center gap-2">
                 {isRunning ? (
@@ -1025,7 +1080,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                 )}
               </div>
             ) : (
-            <div className="ml-auto flex items-center gap-2 text-xs font-medium">
+            <div className={`${inRail ? 'mx-auto' : 'ml-auto'} flex items-center gap-2 text-xs font-medium`}>
               <span
                 className={
                   pingStepState === 'done'
@@ -1070,6 +1125,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
           </div>
 
           {/* Upper-Left Docked Compact Single-Stream Box (glides into upper-left corner without shifting Hero Meter) */}
+          {!inRail && (
           <div
             aria-hidden={!dockedSingle}
             className={`sm:absolute sm:top-5 sm:left-5 z-10 w-full sm:w-[146px] rounded-xl border px-3 py-3 flex flex-col items-center text-center backdrop-blur-xs transition-all duration-500 ease-out ${tokens.surfaceSubtle} ${
@@ -1162,12 +1218,14 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             </div>
           </div>
 
+          )}
+
           {/* Stationary Centered Hero Meter Stage (position never shifts across states) */}
-          <div className="my-4 flex flex-col items-center justify-center min-h-[305px]">
+          <div className={`${inRail ? 'my-2' : 'my-4'} flex flex-col items-center justify-center min-h-[305px]`}>
             <div className="relative flex flex-col items-center">
               {/* Mode Pill */}
               <div
-                className={`mb-1 inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-xs font-medium text-slate-600 dark:text-slate-300 ${tokens.surfaceSubtle}`}
+                className={`mb-1 inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 ${inRail ? 'whitespace-nowrap text-[11px]' : 'text-xs'} font-medium text-slate-600 dark:text-slate-300 ${tokens.surfaceSubtle}`}
               >
                 <span
                   className={`h-2 w-2 rounded-full ${
@@ -1181,7 +1239,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
               <div className="relative flex items-center justify-center">
                 <svg
                   viewBox={`0 0 ${gaugeSize} 246`}
-                  className="w-[280px] sm:w-[308px] select-none overflow-visible"
+                  className={`${inRail ? 'w-[264px]' : 'w-[280px] sm:w-[308px]'} select-none overflow-visible`}
                   role="img"
                   aria-label={`Speedometer showing ${formattedCenterSpeed.value} ${formattedCenterSpeed.unit}`}
                 >
@@ -1323,11 +1381,11 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                   <button
                     type="button"
                     onClick={handleStartTest}
-                    className="group absolute top-[148px] -translate-y-1/2 flex h-24 w-24 flex-col items-center justify-center rounded-full bg-sky-600 text-white shadow-lg ring-4 ring-sky-500/20 transition-all hover:bg-sky-500 hover:ring-sky-500/35 active:scale-95 cursor-pointer"
+                    className={`group absolute -translate-y-1/2 flex ${inRail ? 'top-[127px] h-[76px] w-[76px]' : 'top-[148px] h-24 w-24'} flex-col items-center justify-center rounded-full bg-sky-600 text-white shadow-lg ring-4 ring-sky-500/20 transition-all hover:bg-sky-500 hover:ring-sky-500/35 active:scale-95 cursor-pointer`}
                     aria-label="Start Speed Test"
                   >
-                    <span className="text-lg font-bold tracking-wide leading-tight">Start</span>
-                    <span className="text-lg font-bold tracking-wide leading-tight">Test</span>
+                    <span className={`${inRail ? 'text-base' : 'text-lg'} font-bold tracking-wide leading-tight`}>Start</span>
+                    <span className={`${inRail ? 'text-base' : 'text-lg'} font-bold tracking-wide leading-tight`}>Test</span>
                   </button>
                 )}
               </div>
@@ -1380,6 +1438,23 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             </div>
           </div>
 
+          {/* The docked box has no corner to sit in at this width, so its figures take a row. */}
+          {inRail && dockedSingle && (
+            <div className={`mb-3 flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs ${tokens.surfaceSubtle}`}>
+              <span className="font-medium">
+                Single-Stream <span className="font-normal text-slate-500 dark:text-slate-400">· 1 connection</span>
+              </span>
+              <span className="flex items-center gap-3 font-mono font-semibold tabular-nums">
+                <span>
+                  <span className="text-sky-600 dark:text-sky-400">↓</span> {dockedSingle.downloadMbps.toFixed(1)}
+                </span>
+                <span>
+                  <span className="text-violet-600 dark:text-violet-400">↑</span> {dockedSingle.uploadMbps.toFixed(1)}
+                </span>
+              </span>
+            </div>
+          )}
+
           {/* Slim Linear Progress Bar */}
           <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/[0.08]">
             <div
@@ -1399,7 +1474,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                 <span className="font-medium text-slate-600 dark:text-slate-300">
                   Throughput Stability Curve
                 </span>
-                {waveform.splitX !== null && (
+                {waveform.splitX !== null && !inRail && (
                   <span className="text-[11px] text-slate-400 dark:text-slate-500">
                     · Single → Multi ramp
                   </span>

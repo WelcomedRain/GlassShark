@@ -7,6 +7,47 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.45] - 2026-12-22
+
+### The Performance page has one large chart, and room to read it
+
+Six thin strips are now one large chart with three smaller ones under it. What
+shares the large chart is whatever shares a scale: CPU, memory, GPU and the
+busiest disk are all a percentage of a real limit, so a higher line means
+closer to full. Network, disk throughput and temperature have no such limit,
+so they keep their own charts below, on the same clock.
+
+- **Point anywhere to read everything at that moment.** Every chart answers
+  together, with the exact time shown at the top.
+- **Drag to measure part of it.** The figures become the average and peak of
+  the stretch you marked. Before this, marking one out did nothing further.
+- **Click a name to hide its line** when the chart is busier than you want.
+- The speed test now stacks beside the history, meter first, instead of taking
+  a full row of its own.
+
+### New: how busy the disks are
+
+GlassShark now records how busy the busiest drive was and how many requests
+were waiting on it. It is the busiest drive and not Windows' own total,
+because that total averages every drive together: with six drives, one running
+flat out reads as about 17%. These readings begin with this version, so
+history recorded earlier shows none.
+
+### Fixed
+
+- **Peaks in the 24-hour, 7-day and 30-day views were wrong** in 1.0.43 and
+  1.0.44. Every minute was shown with the first minute's peak. Only the
+  reading was at fault: the correct peaks were recorded all along, so existing
+  history is now shown properly and nothing was lost.
+- **Temperature was hatched as "not recorded" while showing a reading.** The
+  chart took a missing CPU sensor to mean GlassShark had not been running.
+- The one-hour view could show hairline gaps in an unbroken recording.
+- The page said recording never pauses. It pauses while GlassShark is snoozed,
+  and now says so.
+
+Swap use has left the page, since it belongs on neither scale. It is still
+recorded, and the Hardware page still shows it.
+
 ## [1.0.44] - 2026-12-18
 
 ### The Speed page is now Performance, and shows how this machine has behaved

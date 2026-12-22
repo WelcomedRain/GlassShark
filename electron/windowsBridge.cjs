@@ -10,6 +10,7 @@ const { geoIpResolver } = require('./geoIp.cjs');
 const etwHelper = require('./etwHelper.cjs');
 const nvidiaSensors = require('./nvidiaSensors.cjs');
 const lhmSensors = require('./lhmSensors.cjs');
+const { diskActivity } = require('./diskActivity.cjs');
 
 const VPN_ADAPTER_PATTERNS = [
   { re: /nordlynx|nordvpn/i, provider: 'NordVPN' },
@@ -328,7 +329,19 @@ $osObj = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1
 # same way adapter bytes already are. The formatted PerfDisk class reads zero on
 # a one-shot query and Get-Counter costs about a second per counter, so neither
 # is usable inside a 2500 ms poll.
-$diskPerf = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter "Name='_Total'"
+# Every drive is fetched, not just _Total: _Total averages across drives, which
+# hides one pegged disk among idle ones. See diskActivity.cjs.
+$diskRaw = @(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk)
+$diskPerf = $diskRaw | Where-Object { $_.Name -eq '_Total' } | Select-Object -First 1
+$diskActivity = @($diskRaw | Where-Object { $_.Name -ne '_Total' } | ForEach-Object {
+  [PSCustomObject]@{
+    name = $_.Name
+    idle = [double]$_.PercentIdleTime
+    base = [double]$_.PercentIdleTime_Base
+    queue = [double]$_.AvgDiskQueueLength
+    ts = [double]$_.Timestamp_Sys100NS
+  }
+})
 
 # Standby + modified is what Task Manager calls "Cached".
 $memPerf = Get-CimInstance Win32_PerfRawData_PerfOS_Memory
@@ -444,6 +457,7 @@ $result = [PSCustomObject]@{
   diskWriteBytesTotal = if ($diskPerf) { [double]$diskPerf.DiskWriteBytesPersec } else { $null }
   diskPerfTimestamp = if ($diskPerf) { [double]$diskPerf.Timestamp_PerfTime } else { $null }
   diskPerfFrequency = if ($diskPerf) { [double]$diskPerf.Frequency_PerfTime } else { $null }
+  diskActivity = $diskActivity
   nicName = if ($nicObj.InterfaceDescription) { $nicObj.InterfaceDescription } else { 'Windows Network Adapter' }
   nicLinkMbps = $linkMbps
   uptimeSeconds = $uptimeSec
@@ -567,6 +581,7 @@ const ELEVATE_SELF_B64 = encodePsCommand(ELEVATE_SELF_PS);
 let prevAdapterSample = null; // { timestamp, rxBytes, txBytes, rxPackets, txPackets }
 let prevProcCpuSample = new Map(); // pid -> { timestamp, cpuSec }
 let prevDiskSample = null; // { perfTs, readTotal, writeTotal } -- cumulative disk bytes
+let prevDiskActivity = null; // Map from diskActivity.cjs -- cumulative idle and queue, per drive
 let historyStoreRef = null;
 const signatureCache = new Map(); // exePath -> { signed: boolean, publisher: string, checkedAt: number }
 
@@ -1039,6 +1054,9 @@ async function pollHardwareSnapshotInternal() {
     prevDiskSample = { perfTs, readTotal, writeTotal };
   }
 
+  const activity = diskActivity(prevDiskActivity, asArray(raw.diskActivity));
+  prevDiskActivity = activity.next;
+
   const coreList = asArray(raw.cores)
     .map((c) => Math.min(100, Math.max(0, Number(c) || 0)))
     .slice(0, 128);
@@ -1110,6 +1128,8 @@ async function pollHardwareSnapshotInternal() {
     systemDriveName: lhm.systemDriveName,
     diskReadMBs,
     diskWriteMBs,
+    diskBusyPct: activity.busyPct,
+    diskQueue: activity.queue,
     diskUsedGB: Number(raw.diskUsedGB) || 0,
     diskTotalGB: Number(raw.diskTotalGB) || 512,
     disks: asArray(raw.disks)

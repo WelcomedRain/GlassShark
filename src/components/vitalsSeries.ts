@@ -233,3 +233,114 @@ export function gapRuns(series: LaneSeries): { from: number; to: number }[] {
   if (start !== -1) runs.push({ from: start / cols, to: 1 });
   return runs;
 }
+
+/**
+ * How many columns to fold a window into.
+ *
+ * At least two recorded slots go into every column. With one, the smallest
+ * drift between when a sample landed and where its column begins leaves empty
+ * columns in a period that was recorded without a break, and the chart draws
+ * holes that never happened.
+ */
+export function columnsForWindow(spanMs: number, stepMs: number | null, maxColumns: number): number {
+  if (!stepMs || !Number.isFinite(stepMs) || stepMs <= 0) return Math.max(1, maxColumns);
+  return Math.max(1, Math.min(maxColumns, Math.floor(spanMs / (stepMs * 2))));
+}
+
+/**
+ * The stretches when GlassShark recorded nothing at all.
+ *
+ * Asked of the rows themselves rather than of any one reading. A sensor this
+ * machine does not have is missing from every row, and taking that for "we
+ * were not watching" marks a whole chart as unrecorded while another reading
+ * is plainly drawn across it.
+ */
+export function unrecordedRuns(
+  rows: VitalsRowLike[],
+  fromMs: number,
+  toMs: number,
+  columnCount: number
+): { from: number; to: number }[] {
+  const present = rows.map((r) => ({ t: r.t, present: 1 })) as VitalsRowLike[];
+  return gapRuns(buildLaneSeries(present, 'present', fromMs, toMs, columnCount));
+}
+
+/** Mean and peak of one reading across a window, or null if it has none there. */
+export function windowStats(
+  rows: VitalsRowLike[],
+  field: string,
+  fromMs: number,
+  toMs: number,
+  maxField?: string
+): { avg: number; peak: number } | null {
+  let sum = 0;
+  let count = 0;
+  let peak = Number.NEGATIVE_INFINITY;
+  for (const row of rows) {
+    if (row.t < fromMs || row.t > toMs) continue;
+    const v = row[field];
+    if (!Number.isFinite(v)) continue;
+    sum += v;
+    count += 1;
+    if (v > peak) peak = v;
+    if (maxField) {
+      const p = row[maxField];
+      if (Number.isFinite(p) && p > peak) peak = p;
+    }
+  }
+  return count === 0 ? null : { avg: sum / count, peak };
+}
+
+/** Memory in use as a share of what is installed, so it can sit on a 0–100 scale. */
+export function memoryPercentRows(rows: VitalsRowLike[]): VitalsRowLike[] {
+  return rows.map((r) => {
+    const total = r.ramTotalGB;
+    const usable = Number.isFinite(total) && total > 0;
+    return {
+      t: r.t,
+      memPct: usable ? (r.ramUsedGB / total) * 100 : NaN,
+      memPctMax: usable ? (r.ramUsedGBMax / total) * 100 : NaN,
+    } as VitalsRowLike;
+  });
+}
+
+/** Round a scale's top up to a figure worth printing beside a gridline. */
+export function niceCeiling(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 1;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(value)));
+  for (const step of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) {
+    // The sliver of tolerance is for 0.30000000000000004 and its relatives.
+    if (value <= step * magnitude * (1 + 1e-9)) return Number((step * magnitude).toPrecision(3));
+  }
+  return 10 * magnitude;
+}
+
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/**
+ * Time ticks at round local times: on the hour, or at midnight.
+ *
+ * Stepped through the calendar rather than by adding milliseconds, so a
+ * month-long axis stays on midnight across a daylight-saving change.
+ */
+export function timeTicks(fromMs: number, toMs: number, maxTicks = 8): number[] {
+  const span = toMs - fromMs;
+  if (!Number.isFinite(span) || span <= 0) return [];
+  const steps = [
+    MINUTE, 5 * MINUTE, 10 * MINUTE, 15 * MINUTE, 30 * MINUTE,
+    HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR,
+    DAY, 2 * DAY, 5 * DAY, 10 * DAY,
+  ];
+  const step = steps.find((s) => span / s <= maxTicks) ?? steps[steps.length - 1];
+  const cursor = new Date(fromMs);
+  cursor.setHours(0, 0, 0, 0);
+  const ticks: number[] = [];
+  for (let guard = 0; guard < 5000 && cursor.getTime() <= toMs; guard += 1) {
+    if (cursor.getTime() >= fromMs) ticks.push(cursor.getTime());
+    if (step >= DAY) cursor.setDate(cursor.getDate() + step / DAY);
+    else cursor.setMinutes(cursor.getMinutes() + step / MINUTE);
+  }
+  return ticks;
+}

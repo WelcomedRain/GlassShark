@@ -98,6 +98,22 @@ test('the coarse tier keeps the peak as well as the mean', () => {
   r.close();
 });
 
+test('each minute reads back its own peak, not the first one', () => {
+  // Shipped broken in 1.0.43 and 1.0.44: the reader dropped the row offset, so
+  // every minute came back carrying the first minute's peaks. The test above
+  // could not see it, because it only ever reads one row.
+  const r = createVitalsRecorder(freshDir());
+  const t0 = Math.floor(1700000000000 / MIN) * MIN;
+  [30, 90, 60].forEach((peak, i) => {
+    r.record(sampleAt(10), t0 + i * MIN);
+    r.record(sampleAt(peak), t0 + i * MIN + 20000);
+  });
+  r.record(sampleAt(10), t0 + 3 * MIN); // closes the last minute
+  const res = r.readRange(t0 - MIN, t0 + 5 * MIN, { tier: 'coarse' });
+  assert.deepStrictEqual(res.rows.map((x) => Math.round(x.cpuPctMax)), [30, 90, 60]);
+  r.close();
+});
+
 test('a missing sensor is stored as absent, not as zero', () => {
   const dir = freshDir();
   const r = createVitalsRecorder(dir);

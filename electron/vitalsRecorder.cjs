@@ -14,9 +14,9 @@
  *   fine    one sample per 10s, 7 days   -- "it started five minutes ago"
  *   coarse  one sample per 60s, 60 days  -- "it has been off for a fortnight"
  *
- * Measured on 2026-12-18: the fine tier is 4.6 MB, the coarse tier 12.5 MB,
- * appending a record takes ~3 microseconds and scanning the whole fine tier
- * takes ~2 ms. Both files are allocated once at their final size and never
+ * The fine tier is 5.1 MB and the coarse tier 13.8 MB. Measured on 2026-12-22,
+ * recording a sample takes ~6 microseconds, and reading back every one of a
+ * full fine tier's 60,480 records takes 75 to 120 ms. Both files are allocated once at their final size and never
  * grow, so there is no retention sweep to get wrong and no way for a long
  * uptime to fill a disk.
  *
@@ -255,9 +255,9 @@ function openRing(dir, tier) {
     /**
      * Every record whose timestamp falls in [fromMs, toMs], oldest first.
      *
-     * The whole live region is read in one go and filtered in memory. Measured
-     * at 2.1 ms for the fine tier's 60,480 records, which is far below the cost
-     * of being clever about it.
+     * The whole live region is read in one go and filtered in memory. Even
+     * a full tier returned whole takes about a tenth of a second, and the one
+     * page that asks does so every 30 seconds.
      */
     readRange(fromMs, toMs) {
       const live = wrapped ? capacity : writeIndex;
@@ -280,7 +280,7 @@ function openRing(dir, tier) {
           rec[FIELDS[f]] = buf.readFloatLE(off + 8 + f * 4);
         }
         if (tier.withPeaks) {
-          const base = 8 + FIELDS.length * 4;
+          const base = off + 8 + FIELDS.length * 4;
           for (let f = 0; f < FIELDS.length; f += 1) {
             rec[`${FIELDS[f]}Max`] = buf.readFloatLE(base + f * 4);
           }
