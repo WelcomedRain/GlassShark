@@ -1151,19 +1151,6 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             )}
           </div>
 
-          {/* Standalone Last Test / Selected Test timestamp covering both Single-Stream and Multi-Stream */}
-          {!isRunning && inspectedRecord && (
-            <div className="mt-1.5 flex items-center justify-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-              <span className="font-semibold text-slate-700 dark:text-slate-200">
-                {isViewingLatestRecord ? 'Last Test' : 'Selected Test'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">
-                {formatRunDate(inspectedRecord.timestamp)}
-              </span>
-            </div>
-          )}
-
           {/* Upper-Left Docked Compact Single-Stream Box (glides into upper-left corner without shifting Hero Meter) */}
           <div className={inRail ? 'relative mt-2 [container-type:inline-size]' : 'contents'}>
           <div
@@ -1490,22 +1477,44 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
 
           </div>
 
-          {!isFocusMode && previousRecord && (
-            <div className={`mb-3 flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs ${tokens.surfaceSubtle}`}>
-              <span className="min-w-0 truncate font-medium">
-                {isRunning ? 'Last test' : 'Previous'}{' '}
-                <span className="font-normal text-slate-500 dark:text-slate-400">
-                  · {formatRunDate(previousRecord.timestamp)}
-                </span>
-              </span>
-              <span className="flex shrink-0 items-center gap-3 font-mono font-semibold tabular-nums">
-                <span>
-                  <span className="text-sky-600 dark:text-sky-400">↓</span> {previousRecord.downloadMbps.toFixed(1)}
-                </span>
-                <span>
-                  <span className="text-violet-600 dark:text-violet-400">↑</span> {previousRecord.uploadMbps.toFixed(1)}
-                </span>
-              </span>
+          {!isFocusMode && ((!isRunning && inspectedRecord) || previousRecord) && (
+            <div className="mb-3 space-y-1.5">
+              {!isRunning && inspectedRecord && (
+                <div className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs ${tokens.surfaceSubtle}`}>
+                  <span className="min-w-0 truncate font-medium">
+                    {isViewingLatestRecord ? 'Last test' : 'Selected test'}{' '}
+                    <span className="font-normal text-slate-500 dark:text-slate-400">
+                      · {formatRunDate(inspectedRecord.timestamp)}
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-3 font-mono font-semibold tabular-nums">
+                    <span>
+                      <span className="text-sky-600 dark:text-sky-400">↓</span> {inspectedRecord.downloadMbps.toFixed(1)}
+                    </span>
+                    <span>
+                      <span className="text-violet-600 dark:text-violet-400">↑</span> {inspectedRecord.uploadMbps.toFixed(1)}
+                    </span>
+                  </span>
+                </div>
+              )}
+              {previousRecord && (
+                <div className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs ${tokens.surfaceSubtle}`}>
+                  <span className="min-w-0 truncate font-medium">
+                    Previous{' '}
+                    <span className="font-normal text-slate-500 dark:text-slate-400">
+                      · {formatRunDate(previousRecord.timestamp)}
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-3 font-mono font-semibold tabular-nums">
+                    <span>
+                      <span className="text-sky-600 dark:text-sky-400">↓</span> {previousRecord.downloadMbps.toFixed(1)}
+                    </span>
+                    <span>
+                      <span className="text-violet-600 dark:text-violet-400">↑</span> {previousRecord.uploadMbps.toFixed(1)}
+                    </span>
+                  </span>
+                </div>
+              )}
             </div>
           )}
 

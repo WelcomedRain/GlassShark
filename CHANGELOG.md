@@ -7,6 +7,17 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.53] - 2026-12-23
+
+### Performance page
+
+- **Moved the 30-second countdown gauge beside the CPU box**, full height of the box with `30s`→`0s` to its left, snapping instantaneously back to full on reset rather than animating upward.
+- **Eliminated vertical layout jump** when **Zoom to selection** (renamed from *Zoom into window*) appears or disappears as the pointer moves over the charts.
+
+### Speed test
+
+- **Stacked Last test directly above Previous** in the same comparison row layout so both runs align for instant side-by-side comparison; starting a new test shifts the last run into **Previous** until the new result finishes.
+
 ## [1.0.52] - 2026-12-23
 
 ### Performance page

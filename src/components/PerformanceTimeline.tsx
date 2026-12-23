@@ -422,6 +422,11 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
   const remainingMs = Math.max(0, refreshMs - Math.max(0, countdownNow - lastLoadedAt));
   const remainingFrac = refreshMs > 0 ? Math.min(1, remainingMs / refreshMs) : 0;
   const remainingSec = Math.ceil(remainingMs / 1000);
+  const prevFracRef = useRef<number>(remainingFrac);
+  const isInstantRefill = remainingFrac > prevFracRef.current + 0.05;
+  useEffect(() => {
+    prevFracRef.current = remainingFrac;
+  }, [remainingFrac]);
 
   const isDark = tokens.isDark;
   const span = Math.max(1, toMs - fromMs);
@@ -792,30 +797,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
   return (
     <section className={`flex h-full flex-col rounded-xl border p-4 sm:p-5 ${tokens.surface}`}>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        <div className="flex items-center gap-2.5">
-          <h3 className="text-sm font-semibold">Recorded History</h3>
-          {/* Slim vertical thermometer drain gauge for the 30-second refresh cadence (click to refresh now) */}
-          {!isZoomed && refreshMs > 0 && (
-            <button
-              type="button"
-              onClick={() => onRefreshNow?.()}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200/90 bg-slate-50/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-slate-500 transition-colors hover:border-sky-400/60 hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-400 dark:hover:border-sky-400/50 dark:hover:text-sky-300"
-              title={`Next reading in ${remainingSec}s — click to refresh now`}
-              aria-label={`Next reading in ${remainingSec} seconds. Click to refresh now.`}
-            >
-              <span
-                className="flex h-3.5 w-1.5 flex-col justify-end overflow-hidden rounded-full bg-slate-200 dark:bg-white/15"
-                aria-hidden="true"
-              >
-                <span
-                  className="w-full rounded-full bg-sky-500 transition-[height] duration-700 ease-linear"
-                  style={{ height: `${Math.round(remainingFrac * 100)}%` }}
-                />
-              </span>
-              <span>{loading ? '…' : `${remainingSec}s`}</span>
-            </button>
-          )}
-        </div>
+        <h3 className="text-sm font-semibold">Recorded History</h3>
         <div className="flex flex-wrap items-center gap-2">
           <div className={`flex items-center gap-0.5 rounded-lg ${tokens.segmentedBg} p-0.5`} role="group" aria-label="How far back to show">
             {TIMELINE_RANGES.map((r) => (
@@ -847,7 +829,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         </div>
       </div>
 
-      <div className="mt-1.5 flex flex-wrap min-h-[18px] items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400" aria-live="off">
+      <div className="mt-1.5 flex flex-wrap min-h-[26px] items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400" aria-live="off">
         <span className={activeCursor !== null || selection || isZoomed ? 'font-medium text-slate-700 dark:text-slate-200' : ''}>{describing}</span>
         {isPinnedActive && (
           <button
@@ -864,10 +846,10 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
               <button
                 type="button"
                 onClick={() => onZoomToWindow(selection)}
-                className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[11px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[11px] font-medium leading-tight text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
               >
                 <ZoomIn className="h-3 w-3" />
-                Zoom into window
+                Zoom to selection
               </button>
             )}
             <button
@@ -959,8 +941,35 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
             <span className="text-[13px] font-semibold text-slate-800 dark:text-slate-100">{load.def.label}</span>
             <span className="text-[11px] text-slate-600 dark:text-slate-400">{load.def.hint}</span>
           </div>
-          {/* The four headline figures double as the big chart's legend. */}
-          <div className="mb-2.5 grid grid-cols-2 gap-2 pl-11 sm:grid-cols-4">
+          {/* The four headline figures double as the big chart's legend, with the 30s countdown gauge aligned to the left of CPU. */}
+          <div className="mb-2.5 flex items-stretch gap-2">
+            <div className="flex w-9 shrink-0 items-stretch justify-end">
+              {!isZoomed && refreshMs > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onRefreshNow?.()}
+                  className="group flex h-full items-center gap-1 rounded py-0.5 text-slate-500 transition-colors hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-300"
+                  title={`Next reading in ${remainingSec}s — click to refresh now`}
+                  aria-label={`Next reading in ${remainingSec} seconds. Click to refresh now.`}
+                >
+                  <span className="text-[10px] font-medium tabular-nums leading-none">
+                    {loading ? '…' : `${remainingSec}s`}
+                  </span>
+                  <span
+                    className="flex h-full w-2 flex-col justify-end overflow-hidden rounded-full bg-slate-300/80 dark:bg-white/15"
+                    aria-hidden="true"
+                  >
+                    <span
+                      className={`w-full rounded-full bg-sky-500 ${
+                        isInstantRefill ? 'transition-none' : 'transition-[height] duration-700 ease-linear'
+                      }`}
+                      style={{ height: `${Math.round(remainingFrac * 100)}%` }}
+                    />
+                  </span>
+                </button>
+              )}
+            </div>
+            <div className="grid min-w-0 flex-1 grid-cols-2 gap-2 sm:grid-cols-4">
             {load.built.map((b) => {
               const off = hidden.has(b.def.field);
               const main = activeCursor !== null ? valueAt(b) : latest[b.def.field];
@@ -999,6 +1008,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                 </button>
               );
             })}
+            </div>
           </div>
           {renderPlot(load, 'min-h-[230px]', true)}
           {renderAxis()}
