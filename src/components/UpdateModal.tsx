@@ -64,6 +64,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    let current = true;
     setError(null);
     setSavedNotice(false);
 
@@ -83,6 +84,28 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           setLastUpdateLog(cfg.lastUpdateLog || '');
         })
         .catch(() => {});
+
+      // Ask afresh on every opening. This panel stays mounted while closed, so
+      // it used to reopen on its previous answer: "up to date", minutes after a
+      // release. Checking here never saves settings, which have yet to load.
+      if (!installing) {
+        setResult(null);
+        setChecking(true);
+        desktopApi
+          .checkForUpdates()
+          .then((res) => {
+            if (!current) return;
+            setResult(res);
+            if (!res.ok && res.error) setError(res.error);
+            onUpdateAvailabilityChange?.(Boolean(res.updateAvailable), res.latestVersion);
+          })
+          .catch((err) => {
+            if (current) setError(err instanceof Error ? err.message : 'Unable to reach GitHub.');
+          })
+          .finally(() => {
+            if (current) setChecking(false);
+          });
+      }
     } else {
       try {
         setRepo(localStorage.getItem(WEB_PREVIEW_REPO_KEY) || 'WelcomedRain/GlassShark');
@@ -96,6 +119,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         // ignore
       }
     }
+    return () => {
+      current = false;
+    };
   }, [open, desktopApi]);
 
   useEffect(() => {

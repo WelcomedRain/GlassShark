@@ -7,6 +7,24 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.50] - 2026-12-22
+
+### Performance page
+
+- **"Disk" named two different things, so each has its own name now.** **Disk
+  Load**, in the Load section, is how busy your hardest-working drive was.
+  **Disk Transfer**, the section below, is how much data moved.
+- Read has its own colour, where before it shared Disk Load's.
+- **Figures say what they are.** The large number in each box is marked
+  *average*, or *at pointer* while you point at a graph, with the peak written
+  out beneath it. The other legends read "avg 1.8, peak 946".
+
+### Fixed
+
+- **The update panel checks for a new version every time it opens.** It used to
+  show its previous answer, so it could say you were up to date just after a
+  release, until you pressed the button.
+
 ## [1.0.49] - 2026-12-22
 
 ### Performance page

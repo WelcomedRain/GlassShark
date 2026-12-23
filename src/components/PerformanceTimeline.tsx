@@ -65,6 +65,8 @@ const COLORS = {
   // The same blue and violet the speed test beside it uses for these.
   down: { light: '#0284c7', dark: '#38a5e0' },
   up: { light: '#7c3aed', dark: '#8b5cf6' },
+  // Not the Disk Load colour: how much a drive moves is not how busy it was.
+  diskRead: { light: '#a62bb5', dark: '#c65fd3' },
   diskWrite: { light: '#e8894a', dark: '#e07a3f' },
 } as const;
 
@@ -106,7 +108,7 @@ const oneDp = (v: number) => (v >= 100 ? Math.round(v).toString() : v.toFixed(1)
 const LOAD_CHART: ChartDef = {
   id: 'load',
   label: 'Load',
-  hint: 'how close each part was to its limit. Disk is whichever of your drives was working hardest.',
+  hint: 'how close each part was to its limit. Disk Load is the busiest of your drives.',
   tops: [
     { top: 25, steps: 5 },
     { top: 50, steps: 5 },
@@ -124,7 +126,7 @@ const LOAD_CHART: ChartDef = {
     },
     {
       field: 'diskBusyPct',
-      name: 'Disk',
+      name: 'Disk Load',
       color: COLORS.disk,
       absent: 'Recorded from version 1.0.45 onward, so earlier history has none.',
     },
@@ -151,12 +153,12 @@ const DETAIL_CHARTS: ChartDef[] = [
   },
   {
     id: 'disk',
-    label: 'Disk',
+    label: 'Disk Transfer',
     hint: 'MB/s across all drives',
     minimumTop: 1,
     zoomable: true,
     series: [
-      { field: 'diskReadMBs', name: 'Read', color: COLORS.disk, absent: 'Not recorded in this window.' },
+      { field: 'diskReadMBs', name: 'Read', color: COLORS.diskRead, absent: 'Not recorded in this window.' },
       { field: 'diskWriteMBs', name: 'Write', color: COLORS.diskWrite, absent: 'Not recorded in this window.' },
       {
         field: 'diskQueue',
@@ -804,12 +806,17 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                   style={off ? { borderColor: b.color } : { borderColor: b.color, background: b.def.color.box, color: '#0b0f17' }}
                 >
                   <span className="block truncate text-xs font-semibold">{name}</span>
-                  <span className="mt-0.5 block text-2xl font-semibold leading-tight tabular-nums">
-                    {main === null ? '—' : b.def.format?.(main) ?? load.def.format(main)}
+                  <span className="mt-0.5 flex items-baseline gap-1.5 leading-tight">
+                    <span className="text-2xl font-semibold tabular-nums">
+                      {main === null ? '—' : b.def.format?.(main) ?? load.def.format(main)}
+                    </span>
+                    {main !== null && (
+                      <span className="truncate text-[11px] font-medium">{hover !== null ? 'at pointer' : 'average'}</span>
+                    )}
                   </span>
                   <span className="block truncate text-[11px] font-medium tabular-nums">
                     {b.stats
-                      ? `${hover !== null ? `avg ${pct(b.stats.avg)}` : 'average'} · peak ${pct(b.stats.peak)}`
+                      ? `${hover !== null ? `avg ${pct(b.stats.avg)}, peak` : 'Peak'} ${pct(b.stats.peak)}`
                       : 'no readings here'}
                   </span>
                 </button>
@@ -885,7 +892,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                             ? now === null
                               ? '—'
                               : f(now)
-                            : `${f(b.stats.avg)} · peak ${f(b.stats.peak)}`}
+                            : `avg ${f(b.stats.avg)}, peak ${f(b.stats.peak)}`}
                       </span>
                     </>
                   );
@@ -940,7 +947,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
           </span>
         )}
         {charts.some((c) => c.offChart.length > 0) && <span>↑ Went off the top, to the figure shown.</span>}
-        <span>Drag across a chart to measure part of it.</span>
+        <span>Point at a graph to read one moment, or drag across it to measure a stretch.</span>
       </div>
     </section>
   );
