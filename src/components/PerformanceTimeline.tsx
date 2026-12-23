@@ -7,6 +7,7 @@ import {
   columnsForWindow,
   laneGeometry,
   highestDrawn,
+  latestReading,
   normalTop,
   overflows,
   memoryPercentRows,
@@ -212,6 +213,9 @@ const PANEL =
 const CONTROL =
   'border-slate-400/70 bg-white text-slate-700 enabled:hover:bg-slate-100 dark:border-white/20 dark:bg-white/[0.06] dark:text-slate-200 dark:enabled:hover:bg-white/15';
 
+/** Older than this and a reading no longer describes the present. */
+const CURRENT_MS = 90 * 1000;
+
 const MAX_COLUMNS = 480;
 const VIEW_W = 1000;
 const VIEW_H = 100;
@@ -349,6 +353,8 @@ const PlotMarks = React.memo(function PlotMarks({
 
 interface PerformanceTimelineProps {
   rows: VitalsRow[];
+  /** The last couple of minutes at full detail, for the figures marked "now". */
+  recentRows: VitalsRow[];
   fromMs: number;
   toMs: number;
   tier: VitalsTier | null;
@@ -368,6 +374,7 @@ interface PerformanceTimelineProps {
 
 export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
   rows,
+  recentRows,
   fromMs,
   toMs,
   tier,
@@ -393,6 +400,16 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
   const span = Math.max(1, toMs - fromMs);
   const columnCount = columnsForWindow(span, stepMs, MAX_COLUMNS);
   const memRows = useMemo(() => memoryPercentRows(rows), [rows]);
+  const latest = useMemo(() => {
+    const byField: Record<string, number | null> = {};
+    const recentMem = memoryPercentRows(recentRows);
+    for (const def of [LOAD_CHART, ...DETAIL_CHARTS]) {
+      for (const s of def.series) {
+        byField[s.field] = latestReading(s.field === 'memPct' ? recentMem : recentRows, s.field, toMs, CURRENT_MS);
+      }
+    }
+    return byField;
+  }, [recentRows, toMs]);
   const testsShown = useMemo(
     () => speedTests.filter((w) => w.toMs > fromMs && w.fromMs < toMs),
     [speedTests, fromMs, toMs]
@@ -422,8 +439,8 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
       }));
       const plotted = folded.filter((f) => !f.def.figureOnly);
       // Only what is on show sets the scale, so hiding a line refits the rest.
-      const shown = plotted.filter((f) => !hidden.has(f.def.field)).map((f) => f.series);
-      const scaledBy = shown.length > 0 ? shown : plotted.map((f) => f.series);
+      const visible = plotted.filter((f) => !hidden.has(f.def.field));
+      const scaledBy = visible.length > 0 ? visible : plotted;
       // A column counts as a test if any part of it was one, plus the reading
       // that lands just after and still describes it.
       const inTest = (column: number) => {
@@ -432,9 +449,9 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
       };
       const isNetwork = def.id === 'network';
       const usual = def.zoomable
-        ? normalTop(scaledBy, def.minimumTop ?? 1, isNetwork ? inTest : undefined)
+        ? normalTop(scaledBy.map((f) => f.series), def.minimumTop ?? 1, isNetwork ? inTest : undefined)
         : Number.POSITIVE_INFINITY;
-      const highest = highestDrawn(scaledBy.map((s) => withTruePeaks(s, usual)));
+      const highest = highestDrawn(scaledBy.map((f) => withTruePeaks(f.series, usual, latest[f.def.field])));
       const fitted = def.tops?.find((t) => highest <= t.top) ?? def.tops?.[def.tops.length - 1];
       const fullTop = fitted?.top ?? Math.max(def.minimumTop ?? 1, niceCeiling(highest));
       const gridSteps = fitted?.steps ?? 2;
@@ -447,7 +464,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
       }));
       const offChart = def.zoomable
         ? overflows(
-            shown.map((s) => withTruePeaks(s, usual)),
+            visible.map((f) => withTruePeaks(f.series, usual, latest[f.def.field])),
             top,
             columnCount * 0.12
           ).map((o) => ({
@@ -466,7 +483,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         canZoomOut: !!def.zoomable && top < fullTop,
         hasData: plotted.some((f) => f.series.filled > 0),
         built: folded.map((f) => {
-          const series = withTruePeaks(f.series, usual);
+          const series = withTruePeaks(f.series, usual, latest[f.def.field]);
           return {
             ...f,
             series,
@@ -476,7 +493,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
       };
     };
     return [LOAD_CHART, ...DETAIL_CHARTS].map(build);
-  }, [rows, memRows, testsShown, zoom, hidden, fromMs, toMs, span, tier, columnCount, isDark]);
+  }, [rows, memRows, latest, testsShown, zoom, hidden, fromMs, toMs, span, tier, columnCount, isDark]);
 
   const charts = useMemo<BuiltChart[]>(
     () =>
@@ -565,7 +582,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
       ? `${formatMoment(fromMs + hover * span, span)}${hoverUnrecorded ? ' · not recorded' : hoverTest ? ' · speed test running' : ''}`
       : selection
         ? `Average and peak, ${formatMoment(selection.fromMs, span)} to ${formatMoment(selection.toMs, span)}`
-        : `Average and peak over the last ${rangeLabel}`;
+        : `Latest readings, with average and peak over the last ${rangeLabel}`;
 
   const renderPlot = (chart: BuiltChart, sizing: string, isFirst: boolean) => (
     <div className={`flex flex-1 gap-2 ${sizing}`}>
@@ -790,8 +807,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
           <div className="mb-2.5 grid grid-cols-2 gap-2 pl-11 sm:grid-cols-4">
             {load.built.map((b) => {
               const off = hidden.has(b.def.field);
-              const now = valueAt(b);
-              const main = hover !== null ? now : (b.stats?.avg ?? null);
+              const main = hover !== null ? valueAt(b) : latest[b.def.field];
               const name =
                 b.def.field === 'memPct' && installedGB ? `Memory of ${Math.round(installedGB)} GB` : b.def.name;
               return (
@@ -810,13 +826,11 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                     <span className="text-2xl font-semibold tabular-nums">
                       {main === null ? '—' : b.def.format?.(main) ?? load.def.format(main)}
                     </span>
-                    {main !== null && (
-                      <span className="truncate text-[11px] font-medium">{hover !== null ? 'at pointer' : 'average'}</span>
-                    )}
+                    <span className="truncate text-[11px] font-medium">{hover !== null ? 'at pointer' : 'now'}</span>
                   </span>
                   <span className="block truncate text-[11px] font-medium tabular-nums">
                     {b.stats
-                      ? `${hover !== null ? `avg ${pct(b.stats.avg)}, peak` : 'Peak'} ${pct(b.stats.peak)}`
+                      ? `avg ${pct(b.stats.avg)}, peak ${pct(b.stats.peak)}`
                       : 'no readings here'}
                   </span>
                 </button>
@@ -877,7 +891,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
               </span>
               <span className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                 {chart.built.map((b) => {
-                  const now = valueAt(b);
+                  const main = hover !== null ? valueAt(b) : latest[b.def.field];
                   const f = b.def.format ?? chart.def.format;
                   const body = (
                     <>
@@ -885,15 +899,14 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                         <span className="h-0.5 w-3 shrink-0 self-center rounded-full" style={{ background: b.color }} aria-hidden="true" />
                       )}
                       <span className="text-slate-600 dark:text-slate-400">{b.def.name}</span>
-                      <span className="font-medium tabular-nums text-slate-700 dark:text-slate-200">
-                        {!b.stats
-                          ? '—'
-                          : hover !== null
-                            ? now === null
-                              ? '—'
-                              : f(now)
-                            : `avg ${f(b.stats.avg)}, peak ${f(b.stats.peak)}`}
+                      <span className="text-xs font-semibold tabular-nums text-slate-800 dark:text-slate-100">
+                        {main === null ? '—' : f(main)}
                       </span>
+                      {b.stats && (
+                        <span className="tabular-nums text-slate-600 dark:text-slate-400">
+                          avg {f(b.stats.avg)}, peak {f(b.stats.peak)}
+                        </span>
+                      )}
                     </>
                   );
                   const cls = 'inline-flex items-baseline gap-1.5 text-[11px]';
@@ -924,8 +937,8 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
 
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 pl-[55px] text-[11px] text-slate-600 dark:text-slate-400">
         <span>
-          Lines are averages. Each line's peak, and anything past a chart's normal range, is drawn at the highest
-          reading.
+          Lines are averages, ending at the latest reading. Each line's peak, and anything past a chart's normal range,
+          is drawn at the highest reading.
         </span>
         {gaps.length > 0 && anyData && (
           <span className="inline-flex items-center gap-1.5">

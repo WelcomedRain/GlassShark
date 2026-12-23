@@ -59,6 +59,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
   const [result, setResult] = useState<UpdateCheckResult | null>(null);
+  const [checkedAt, setCheckedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
 
@@ -96,6 +97,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           .then((res) => {
             if (!current) return;
             setResult(res);
+            setCheckedAt(Date.now());
             if (!res.ok && res.error) setError(res.error);
             onUpdateAvailabilityChange?.(Boolean(res.updateAvailable), res.latestVersion);
           })
@@ -132,6 +134,13 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   }, [desktopApi]);
 
   if (!open) return null;
+
+  // Code reaches GitHub minutes before the installer built from it, and pressing
+  // the button in between looked like the check was broken.
+  const pushed = /^v(\d+)\.(\d+)\.(\d+)\b/.exec(result?.latestCommit?.message ?? '');
+  const installed = (result?.currentVersion ?? '').split('.').map(Number);
+  const ahead = pushed ? pushed.slice(1).map(Number).map((n, i) => n - (installed[i] ?? 0)).find((n) => n !== 0) ?? 0 : 0;
+  const onItsWay = result && !result.updateAvailable && pushed && ahead > 0 ? pushed[0] : null;
 
   const cleanRepoInput = (val: string) =>
     val
@@ -234,6 +243,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         }
         const checkRes = await desktopApi.checkForUpdates(normalizedRepo);
         setResult(checkRes);
+        setCheckedAt(Date.now());
         if (!checkRes.ok && checkRes.error) {
           setError(checkRes.error);
         }
@@ -503,6 +513,11 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                         ? `Up to Date (v${result.currentVersion})`
                         : 'Repository Connected'}
                   </span>
+                  {checkedAt !== null && (
+                    <span className="text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                      checked {new Date(checkedAt).toLocaleTimeString()}
+                    </span>
+                  )}
                 </div>
 
                 {result.publishedAt && (
@@ -511,6 +526,12 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   </span>
                 )}
               </div>
+
+              {onItsWay && (
+                <p className="leading-relaxed text-slate-700 dark:text-slate-200">
+                  {onItsWay} is on its way. Its installer is not published yet, which usually takes about five minutes.
+                </p>
+              )}
 
               {result.message && (
                 <p className="leading-relaxed text-slate-600 dark:text-slate-300">

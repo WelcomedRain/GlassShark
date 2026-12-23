@@ -53,6 +53,10 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
     refreshMs: 30000,
     enabled: showHistory,
   });
+  // Beyond six hours the history comes as minutes, a minute or two behind, which
+  // is too coarse and too late for the figures marked "now".
+  const wantsRecent = range.spanMs > 6 * 3600 * 1000;
+  const recent = useVitalsHistory({ spanMs: 120000, refreshMs: 30000, enabled: showHistory && wantsRecent });
   // Re-read along with the history, so a test just run is recognised by the
   // same refresh that brings its traffic in.
   const speedTests = useMemo(() => loadTestWindows(), [history.rows]);
@@ -67,6 +71,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
         showHistory ? (
           <PerformanceTimeline
             rows={history.rows}
+            recentRows={wantsRecent ? recent.rows : history.rows}
             fromMs={history.fromMs}
             toMs={history.toMs}
             tier={history.tier}

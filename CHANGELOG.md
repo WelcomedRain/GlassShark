@@ -7,6 +7,22 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.51] - 2026-12-22
+
+### Performance page
+
+- **The large figures show what is happening now**, with the average and peak
+  beside each other underneath. The smaller legends follow the same order.
+  Point at a graph and they show that moment, as before.
+- Every line ends at the latest reading, so the tip of the line and the large
+  figure agree.
+
+### Updates
+
+- **The update panel says when a newer version is on its way.** Code reaches
+  GitHub a few minutes before its installer, and checking in between only said
+  you were up to date. It also shows the time of each check.
+
 ## [1.0.50] - 2026-12-22
 
 ### Performance page

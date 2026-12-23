@@ -203,13 +203,27 @@ export function laneGeometry(
  * one averaging half of it because of something ten times larger. Over a week a
  * column is 21 minutes, which waters the same nightly backup down to just over
  * the line one night and just under it the next.
+ *
+ * `latest` ends the line on the newest reading, so its tip is the figure shown
+ * as "now" and not an average of the last few minutes. A burst or peak in that
+ * column still wins, or the line would miss a height quoted beside it.
  */
-export function withTruePeaks(series: LaneSeries, usual = Number.POSITIVE_INFINITY): LaneSeries {
+export function withTruePeaks(
+  series: LaneSeries,
+  usual = Number.POSITIVE_INFINITY,
+  latest: number | null = null
+): LaneSeries {
   const isBurst = (c: VitalsColumnValue) => c.avg > usual || (c.avg > usual / 2 && c.max > usual * 10);
   const peakAt = series.columns.findIndex((c) => c !== null && c.max === series.hi);
+  let tip = series.columns.length - 1;
+  while (tip >= 0 && series.columns[tip] === null) tip -= 1;
   return {
     ...series,
-    columns: series.columns.map((c, i) => (c && (i === peakAt || isBurst(c)) ? { ...c, avg: c.max } : c)),
+    columns: series.columns.map((c, i) => {
+      if (c === null) return c;
+      if (i === peakAt || isBurst(c)) return { ...c, avg: c.max };
+      return i === tip && latest !== null ? { ...c, avg: latest } : c;
+    }),
   };
 }
 
@@ -298,6 +312,23 @@ export function windowStats(
     }
   }
   return count === 0 ? null : { avg: sum / count, peak };
+}
+
+/**
+ * The newest reading of a field, or null when there is none recent enough to
+ * call current: GlassShark snoozed, just started, or the sensor went away.
+ */
+export function latestReading(
+  rows: VitalsRowLike[],
+  field: string,
+  nowMs: number,
+  maxAgeMs: number
+): number | null {
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    if (nowMs - rows[i].t > maxAgeMs) return null;
+    if (Number.isFinite(rows[i][field])) return rows[i][field];
+  }
+  return null;
 }
 
 /** Memory in use as a share of what is installed, so it can sit on a 0–100 scale. */

@@ -4,6 +4,7 @@ import assert from 'assert';
 import {
   buildLaneSeries,
   withTruePeaks,
+  latestReading,
   highestDrawn,
   laneGeometry,
   gapRuns,
@@ -245,6 +246,20 @@ test('a backup diluted to just under the range is still a burst; busy use is not
   );
   assert.deepStrictEqual(withTruePeaks(s, 14).columns.map((c) => c!.avg), [1, 141, 1, 15, 160]);
   assert.deepStrictEqual(withTruePeaks(s, 20).columns.map((c) => c!.avg), [1, 15, 1, 15, 160]);
+});
+
+test('the line ends on the latest reading, unless its peak is there', () => {
+  const s = buildLaneSeries(rowsOf(0, 1000, 50, 'cpu', (i) => (i === 5 ? 90 : 10)), 'cpu', 0, 50000, 5);
+  assert.deepStrictEqual(withTruePeaks(s, undefined, 33).columns.map((c) => c!.avg), [90, 10, 10, 10, 33]);
+  const rising = buildLaneSeries(rowsOf(0, 1000, 50, 'cpu', (i) => (i === 45 ? 90 : 10)), 'cpu', 0, 50000, 5);
+  assert.strictEqual(withTruePeaks(rising, undefined, 33).columns[4]!.avg, 90);
+});
+
+test('a reading is only current while it is recent', () => {
+  const rows = [{ t: 1000, cpu: 20 }, { t: 2000, cpu: 30 }, { t: 3000, cpu: NaN }] as VitalsRowLike[];
+  assert.strictEqual(latestReading(rows, 'cpu', 3500, 5000), 30, 'skips a missed sample');
+  assert.strictEqual(latestReading(rows, 'cpu', 60000, 5000), null, 'too old to be now');
+  assert.strictEqual(latestReading([], 'cpu', 0, 5000), null);
 });
 
 test('drawing peaks keeps gaps as gaps and an empty lane empty', () => {
