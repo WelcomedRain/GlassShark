@@ -1482,7 +1482,7 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
               {!isRunning && inspectedRecord && (
                 <div className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs ${tokens.surfaceSubtle}`}>
                   <span className="min-w-0 truncate font-medium">
-                    {isViewingLatestRecord ? 'Last test' : 'Selected test'}{' '}
+                    {isViewingLatestRecord ? 'Latest test' : 'Selected test'}{' '}
                     <span className="font-normal text-slate-500 dark:text-slate-400">
                       · {formatRunDate(inspectedRecord.timestamp)}
                     </span>
@@ -1493,6 +1493,9 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                     </span>
                     <span>
                       <span className="text-violet-600 dark:text-violet-400">↑</span> {inspectedRecord.uploadMbps.toFixed(1)}
+                    </span>
+                    <span className="font-sans text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                      Multi-Stream
                     </span>
                   </span>
                 </div>
@@ -1511,6 +1514,9 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
                     </span>
                     <span>
                       <span className="text-violet-600 dark:text-violet-400">↑</span> {previousRecord.uploadMbps.toFixed(1)}
+                    </span>
+                    <span className="font-sans text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                      Multi-Stream
                     </span>
                   </span>
                 </div>

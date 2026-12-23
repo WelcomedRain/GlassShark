@@ -7,6 +7,19 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.54] - 2026-12-23
+
+### Performance page
+
+- **Radial arc gauges inside the four Load cards.** Replaced the plain numeric tiles with split two-tone cards pairing stacked **Avg** / **Peak** stats on the left with a 270° radial arc and centered live/hovered `%` readout on the right.
+- **Measured-threshold Notable peaks strip.** Automatically highlights real saturation peaks (`Disk Load ≥ 90%`, `Memory ≥ 90%`, `CPU ≥ 92%`, `GPU ≥ 95%`, `CPU Temp ≥ 90°C`, `GPU Temp ≥ 88°C`) in the visible window; clicking any pill pins the timeline to that moment and explains the physical consequence in plain English (or confirms all vitals stayed within normal headroom).
+- **Fixed crosshair pinning & 30-second refresh.** Pinning now stays locked to the exact timestamp across 30-second auto-refreshes and while moving the pointer, with a high-visibility light-yellow **Pinned** status pill and matching **Unpin** pill button.
+- **Clearer labels and instructions.** Moved the interaction cue (`Hover to inspect · Click to pin · Drag to zoom`) into the top headroom bar in light blue, clarified the Load chart subtitle, and simplified the bottom chart key.
+
+### Speed test
+
+- **Clarified comparison labels.** Renamed **Last test** to **Latest test** and added a **Multi-Stream** label beside the `↓ / ↑` results on both the **Latest test** and **Previous** rows.
+
 ## [1.0.53] - 2026-12-23
 
 ### Performance page

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Clock, Download, ZoomIn } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock, Download, Info, ZoomIn } from 'lucide-react';
 import type { ThemeTokens } from '../types/theme';
 import type { VitalsRow, VitalsTier } from '../types/desktop';
 import { downloadCsv } from '../utils/format';
@@ -110,7 +110,7 @@ const oneDp = (v: number) => (v >= 100 ? Math.round(v).toString() : v.toFixed(1)
 const LOAD_CHART: ChartDef = {
   id: 'load',
   label: 'Load',
-  hint: 'how close each part was to its limit. Disk Load is the busiest of your drives.',
+  hint: '% of capacity — CPU, memory, GPU, and busiest drive.',
   tops: [
     { top: 25, steps: 5 },
     { top: 50, steps: 5 },
@@ -265,6 +265,149 @@ interface BuiltChart {
   hasData: boolean;
 }
 
+/** 270° open radial arc gauge with centered readout, matching the Hardware Focus HUD aesthetic. */
+const MiniLoadArc: React.FC<{
+  value: number | null;
+  formatted: string;
+  sublabel?: string;
+  color: string;
+  muted?: boolean;
+  isDark?: boolean;
+}> = ({ value, formatted, sublabel, color, muted = false, isDark = false }) => {
+  const size = 68;
+  const stroke = 6;
+  const r = (size - stroke) / 2;
+  const circ = 2 * Math.PI * r;
+  const arcLen = circ * 0.75; // 270° sweep
+  const clamped = value === null || muted ? 0 : Math.max(0, Math.min(100, value));
+  const fillLen = (clamped / 100) * arcLen;
+  const trackColor = muted
+    ? isDark
+      ? 'rgba(148,163,184,0.18)'
+      : 'rgba(15,23,42,0.10)'
+    : isDark
+      ? 'rgba(255,255,255,0.14)'
+      : 'rgba(15,23,42,0.11)';
+
+  return (
+    <div className="relative shrink-0 select-none" style={{ width: size, height: size }} aria-hidden="true">
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+        <g transform={`rotate(135 ${size / 2} ${size / 2})`}>
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={r}
+            fill="none"
+            stroke={trackColor}
+            strokeWidth={stroke}
+            strokeDasharray={`${arcLen} ${circ}`}
+            strokeLinecap="round"
+          />
+          {fillLen > 0.5 && (
+            <circle
+              cx={size / 2}
+              cy={size / 2}
+              r={r}
+              fill="none"
+              stroke={color}
+              strokeWidth={stroke}
+              strokeDasharray={`${fillLen} ${circ}`}
+              strokeLinecap="round"
+              className="transition-[stroke-dasharray] duration-300 ease-out"
+            />
+          )}
+        </g>
+      </svg>
+      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+        <span
+          className={`text-base font-bold leading-none tabular-nums ${
+            muted
+              ? 'text-slate-400 dark:text-slate-500'
+              : 'text-slate-900 dark:text-slate-100'
+          }`}
+        >
+          {formatted}
+        </span>
+      </div>
+      {sublabel && (
+        <span
+          className="pointer-events-none absolute inset-x-0 bottom-0.5 text-center text-[9px] font-semibold uppercase tracking-wide leading-none"
+          style={{ color: muted ? undefined : color }}
+        >
+          {sublabel}
+        </span>
+      )}
+    </div>
+  );
+};
+
+interface NotableMoment {
+  id: string;
+  label: string;
+  reading: string;
+  timeMs: number;
+  fraction: number;
+  color: string;
+  consequence: string;
+}
+
+const SATURATION_RULES: {
+  field: string;
+  label: string;
+  threshold: number;
+  format: (v: number) => string;
+  consequence: string;
+}[] = [
+  {
+    field: 'diskBusyPct',
+    label: 'Disk Load',
+    threshold: 90,
+    format: pct,
+    consequence:
+      'A drive was running flat out — opening apps, saving files, or loading pages can feel sluggish even while CPU looks low.',
+  },
+  {
+    field: 'memPct',
+    label: 'Memory',
+    threshold: 90,
+    format: pct,
+    consequence:
+      'Memory was nearly full — Windows often pauses apps to swap data to disk, which feels like freezing or slow tab switching.',
+  },
+  {
+    field: 'cpuPct',
+    label: 'CPU',
+    threshold: 92,
+    format: pct,
+    consequence:
+      'CPU ran near capacity — apps, browser tabs, or video calls can stutter while waiting for processor time.',
+  },
+  {
+    field: 'gpuPct',
+    label: 'GPU',
+    threshold: 95,
+    format: pct,
+    consequence:
+      'GPU ran flat out — 3D apps, video playback, or screen rendering can drop frames.',
+  },
+  {
+    field: 'cpuTempC',
+    label: 'CPU Temp',
+    threshold: 90,
+    format: (v) => `${Math.round(v)}°C`,
+    consequence:
+      'CPU temperature ran high — modern processors reduce clock speed to protect themselves, which can cause sudden slowdowns.',
+  },
+  {
+    field: 'gpuTempC',
+    label: 'GPU Temp',
+    threshold: 88,
+    format: (v) => `${Math.round(v)}°C`,
+    consequence:
+      'GPU temperature ran high — graphics chips throttle clock speed under thermal limits, which can cause frame drops.',
+  },
+];
+
 /**
  * The drawn part of one chart. Kept apart and memoised so that following the
  * pointer redraws a hairline and some figures, not several thousand points.
@@ -405,7 +548,8 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
   const [hover, setHover] = useState<number | null>(null);
-  const [pinned, setPinned] = useState<number | null>(null);
+  const [pinnedMs, setPinnedMs] = useState<number | null>(null);
+  const [activeNotableId, setActiveNotableId] = useState<string | null>(null);
   const [countdownNow, setCountdownNow] = useState<number>(() => Date.now());
   /** Steps from the ordinary range per chart: up shows more, 'full' everything. */
   const [zoom, setZoom] = useState<Record<string, number | 'full'>>({});
@@ -581,11 +725,16 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         onSelectWindow(null);
       } else {
         const at = (lo + hi) / 2;
-        setPinned((prev) => (prev !== null && Math.abs(prev - at) < 0.015 ? null : at));
+        const clickMs = fromMs + at * span;
+        setActiveNotableId(null);
+        setPinnedMs((prev) =>
+          prev !== null && Math.abs((prev - fromMs) / span - at) < 0.015 ? null : clickMs
+        );
       }
       return;
     }
-    setPinned(null);
+    setPinnedMs(null);
+    setActiveNotableId(null);
     onSelectWindow({ fromMs: fromMs + lo * span, toMs: fromMs + hi * span });
   };
 
@@ -598,13 +747,21 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
   }, [drag, selection, fromMs, span]);
 
   // A range or zoom change moves the clock under the pointer, so clear hover & pin.
+  // Do NOT clear on routine 30s auto-refresh (fromMs/toMs advancing): pinnedMs tracks
+  // the exact historical timestamp so the pin stays locked across refreshes.
   useEffect(() => {
     setHover(null);
-    setPinned(null);
-  }, [rangeId, isZoomed, fromMs, toMs]);
+    setPinnedMs(null);
+    setActiveNotableId(null);
+  }, [rangeId, isZoomed]);
 
-  const activeCursor = hover !== null ? hover : pinned;
-  const isPinnedActive = hover === null && pinned !== null;
+  const pinnedFraction =
+    pinnedMs !== null && pinnedMs >= fromMs && pinnedMs <= toMs
+      ? (pinnedMs - fromMs) / span
+      : null;
+  // When pinned, lock the crosshair and gauges to the pinned moment even as the cursor moves.
+  const activeCursor = pinnedFraction !== null ? pinnedFraction : hover;
+  const isPinnedActive = pinnedFraction !== null;
   const hoverColumn =
     activeCursor === null ? null : Math.min(columnCount - 1, Math.floor(activeCursor * columnCount));
   const valueAt = (b: BuiltSeries): number | null =>
@@ -794,6 +951,49 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
 
   const [load, ...details] = charts;
 
+  // Scan visible charts for real physical saturation thresholds (no fake verdicts —
+  // strictly measured peak moments linked to their plain-English physical consequences).
+  const notableMoments = useMemo<NotableMoment[]>(() => {
+    if (!anyData) return [];
+    const seriesByField = new Map<string, BuiltSeries>();
+    for (const c of charts) {
+      for (const b of c.built) {
+        seriesByField.set(b.def.field, b);
+      }
+    }
+    const found: NotableMoment[] = [];
+    for (const rule of SATURATION_RULES) {
+      const b = seriesByField.get(rule.field);
+      if (!b) continue;
+      let peakVal = -Infinity;
+      let peakCol = -1;
+      for (let i = 0; i < b.series.columns.length; i++) {
+        const col = b.series.columns[i];
+        if (!col) continue;
+        const v = col.max ?? col.avg;
+        if (v !== null && v !== undefined && v >= rule.threshold && v > peakVal) {
+          peakVal = v;
+          peakCol = i;
+        }
+      }
+      if (peakCol >= 0) {
+        const fraction = Math.min(0.999, Math.max(0.001, (peakCol + 0.5) / columnCount));
+        found.push({
+          id: rule.field,
+          label: rule.label,
+          reading: rule.format(peakVal),
+          timeMs: fromMs + fraction * span,
+          fraction,
+          color: b.color,
+          consequence: rule.consequence,
+        });
+      }
+    }
+    return found.slice(0, 4);
+  }, [anyData, charts, columnCount, fromMs, span]);
+
+  const activeNotable = notableMoments.find((m) => m.id === activeNotableId) ?? null;
+
   return (
     <section className={`flex h-full flex-col rounded-xl border p-4 sm:p-5 ${tokens.surface}`}>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
@@ -829,15 +1029,28 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         </div>
       </div>
 
-      <div className="mt-1.5 flex flex-wrap min-h-[26px] items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400" aria-live="off">
-        <span className={activeCursor !== null || selection || isZoomed ? 'font-medium text-slate-700 dark:text-slate-200' : ''}>{describing}</span>
+      <div className="mt-1.5 flex flex-wrap min-h-[26px] items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400" aria-live="off">
+        <span
+          className={
+            isPinnedActive
+              ? 'inline-flex items-center rounded-full border border-amber-400/70 bg-amber-100/90 px-2.5 py-0.5 text-[11px] font-semibold leading-tight text-amber-900 dark:border-amber-400/40 dark:bg-amber-400/15 dark:text-amber-200'
+              : activeCursor !== null || selection || isZoomed
+                ? 'font-medium text-slate-700 dark:text-slate-200'
+                : ''
+          }
+        >
+          {describing}
+        </span>
         {isPinnedActive && (
           <button
             type="button"
-            onClick={() => setPinned(null)}
-            className="underline decoration-dotted underline-offset-2 hover:text-slate-700 dark:hover:text-slate-200"
+            onClick={() => {
+              setPinnedMs(null);
+              setActiveNotableId(null);
+            }}
+            className="inline-flex items-center rounded-full border border-amber-400/70 bg-white px-2.5 py-0.5 text-[11px] font-semibold leading-tight text-amber-800 transition-colors hover:bg-amber-100 dark:border-amber-400/40 dark:bg-white/[0.06] dark:text-amber-200 dark:hover:bg-amber-400/20"
           >
-            unpin
+            Unpin
           </button>
         )}
         {selection && hover === null && (
@@ -891,6 +1104,84 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
         </div>
       )}
 
+      {/* Measured-threshold Notable Moments strip with plain-English physical consequences */}
+      {anyData && (
+        <div className="mt-2.5 rounded-lg border border-slate-200/90 bg-slate-50/75 px-3 py-2 text-[11px] dark:border-white/10 dark:bg-white/[0.03]">
+          {notableMoments.length === 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span>All recorded vitals stayed within normal headroom in this window.</span>
+              </div>
+              <span className="font-medium text-sky-600 dark:text-sky-400">
+                Hover to inspect · Click to pin · Drag to zoom
+              </span>
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                    Notable peaks:
+                  </span>
+                  {notableMoments.map((m) => {
+                    const isActive = activeNotableId === m.id && pinnedFraction !== null;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          if (isActive) {
+                            setActiveNotableId(null);
+                            setPinnedMs(null);
+                          } else {
+                            setActiveNotableId(m.id);
+                            setPinnedMs(m.timeMs);
+                            onSelectWindow(null);
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium tabular-nums transition-colors ${
+                          isActive
+                            ? 'border-sky-500 bg-sky-500/15 text-sky-800 dark:text-sky-200'
+                            : 'border-slate-300/80 bg-white text-slate-700 hover:border-sky-400/70 hover:text-sky-700 dark:border-white/15 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:border-sky-400/60'
+                        }`}
+                        title="Click to pin the timeline at this peak and see what it means"
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full shrink-0"
+                          style={{ background: m.color }}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {m.label} {m.reading}
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          · {formatTick(m.timeMs, span)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="font-medium text-sky-600 dark:text-sky-400">
+                  Hover to inspect · Click to pin · Drag to zoom
+                </span>
+              </div>
+              {activeNotable && (
+                <div className="flex items-start gap-1.5 border-t border-slate-200/80 pt-1.5 text-slate-600 dark:border-white/10 dark:text-slate-300">
+                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-500" />
+                  <span>
+                    <strong className="font-semibold text-slate-800 dark:text-slate-100">
+                      {activeNotable.label} hit {activeNotable.reading}
+                    </strong>{' '}
+                    ({formatMoment(activeNotable.timeMs, span)}) — {activeNotable.consequence}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       <div
         className="mt-3 flex min-h-0 flex-1 select-none flex-col gap-2.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-sky-500/50"
         tabIndex={0}
@@ -904,7 +1195,8 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
             setHover((h) => Math.min(1, Math.max(0, (h ?? 1) + by)));
           } else if (e.key === 'Escape') {
             setHover(null);
-            setPinned(null);
+            setPinnedMs(null);
+            setActiveNotableId(null);
           }
         }}
         onBlur={() => setHover(null)}
@@ -973,11 +1265,15 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
             {load.built.map((b) => {
               const off = hidden.has(b.def.field);
               const main = activeCursor !== null ? valueAt(b) : latest[b.def.field];
+              const formattedMain =
+                main === null ? '—' : b.def.format?.(main) ?? load.def.format(main);
               const name =
                 b.def.field === 'memPct' && installedGB ? `Memory of ${Math.round(installedGB)} GB` : b.def.name;
-              const activeCardStyle = isDark
-                ? { borderColor: b.color, background: b.def.color.darkBox, color: '#f1f5f9' }
-                : { borderColor: b.color, background: b.def.color.box, color: '#0b0f17' };
+              const leftPaneStyle = off
+                ? undefined
+                : isDark
+                  ? { background: b.def.color.darkBox, color: '#f1f5f9' }
+                  : { background: b.def.color.box, color: '#0b0f17' };
               return (
                 <button
                   key={b.def.field}
@@ -985,26 +1281,43 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                   onClick={() => toggle(b.def.field)}
                   aria-pressed={!off}
                   title={b.stats ? `${off ? 'Show' : 'Hide'} ${b.def.name} on the chart` : b.def.absent}
-                  // Light mode: pastel fill with dark text; Dark mode: translucent tint with crisp light text.
-                  className={`rounded-lg border-2 px-2.5 py-1.5 text-left transition-colors ${off ? 'text-slate-500 dark:text-slate-400' : ''}`}
-                  style={off ? { borderColor: b.color } : activeCardStyle}
+                  className={`flex items-stretch overflow-hidden rounded-lg border-2 text-left transition-colors ${
+                    off ? 'bg-slate-50/70 text-slate-500 dark:bg-white/[0.02] dark:text-slate-400' : ''
+                  }`}
+                  style={{ borderColor: b.color }}
                 >
-                  <span className="block truncate text-xs font-semibold">{name}</span>
-                  <span className="mt-0.5 flex items-baseline gap-1.5 leading-tight">
-                    <span className="text-2xl font-semibold tabular-nums">
-                      {main === null ? '—' : b.def.format?.(main) ?? load.def.format(main)}
-                    </span>
-                    {activeCursor !== null && (
-                      <span className="truncate text-[11px] font-medium">
-                        {isPinnedActive ? 'pinned' : 'at pointer'}
+                  <div
+                    className="flex min-w-0 flex-1 flex-col justify-between px-2.5 py-2"
+                    style={leftPaneStyle}
+                  >
+                    <span className="block truncate text-xs font-semibold leading-tight">{name}</span>
+                    {b.stats ? (
+                      <div className="mt-1.5 space-y-0.5 tabular-nums">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-[11px] font-medium opacity-75">Avg</span>
+                          <span className="text-sm font-semibold leading-tight">{pct(b.stats.avg)}</span>
+                        </div>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-[11px] font-medium opacity-75">Peak</span>
+                          <span className="text-sm font-semibold leading-tight">{pct(b.stats.peak)}</span>
+                        </div>
+                      </div>
+                    ) : (
+                      <span className="mt-1.5 block truncate text-[11px] font-medium opacity-75">
+                        no readings here
                       </span>
                     )}
-                  </span>
-                  <span className="block truncate text-[11px] font-medium tabular-nums">
-                    {b.stats
-                      ? `avg ${pct(b.stats.avg)}, peak ${pct(b.stats.peak)}`
-                      : 'no readings here'}
-                  </span>
+                  </div>
+                  <div className="flex shrink-0 items-center justify-center border-l border-slate-900/10 bg-white px-2.5 py-1.5 dark:border-white/10 dark:bg-[#0B0F17]">
+                    <MiniLoadArc
+                      value={main}
+                      formatted={formattedMain}
+                      sublabel={activeCursor !== null ? (isPinnedActive ? 'pinned' : 'hover') : undefined}
+                      color={b.color}
+                      muted={off}
+                      isDark={isDark}
+                    />
+                  </div>
                 </button>
               );
             })}
@@ -1109,10 +1422,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 pl-[55px] text-[11px] text-slate-600 dark:text-slate-400">
-        <span>
-          Lines are averages, ending at the latest reading. Each line's peak, and anything past a chart's normal range,
-          is drawn at the highest reading.
-        </span>
+        <span>Lines show interval averages; peaks mark the highest spike.</span>
         {gaps.length > 0 && anyData && (
           <span className="inline-flex items-center gap-1.5">
             <span
@@ -1123,7 +1433,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
               }}
               aria-hidden="true"
             />
-            Not recorded: GlassShark closed or snoozed, or the PC asleep
+            Not recorded (app closed or PC asleep)
           </span>
         )}
         {testsShown.length > 0 && (
@@ -1132,8 +1442,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
             Speed test
           </span>
         )}
-        {charts.some((c) => c.offChart.length > 0) && <span>↑ Went off the top, to the figure shown.</span>}
-        <span>Point to read, click to pin, or drag across a graph to measure and zoom.</span>
+        {charts.some((c) => c.offChart.length > 0) && <span>↑ Above chart scale (click to expand)</span>}
       </div>
     </section>
   );
