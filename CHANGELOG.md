@@ -7,6 +7,20 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.52] - 2026-12-23
+
+### Performance page
+
+- **Replaced the `"now"` label with a 30-second refresh countdown gauge.** The four Load boxes no longer print `"now"` beside each figure (keeping *at pointer* on hover and *pinned* when clicked), and a slim vertical drain gauge in the Recorded History header shows time until the next reading—click it anytime to refresh immediately.
+- **Zoom into a dragged window.** Dragging across any graph now offers **Zoom into window** to inspect that exact stretch at full resolution, with a one-click **Back to `<range>`** reset.
+- **Click to pin the shared crosshair.** Clicking any point on a graph freezes all four sections on that moment (`unpin` or `Esc` to release).
+- **Dark-mode Load boxes.** In Obsidian and Midnight themes, the four Load boxes use a translucent tint of each line's dark colour with light text instead of bright pastel fills.
+- **CSV export** for the visible range or dragged selection.
+
+### Speed test
+
+- **Separated the Last Test timestamp from the Multi-Stream pill.** The test date now appears on its own centered line (`Last Test · <date>`) above both meters—pairing cleanly with the **Previous** comparison below—while the pill above the main dial reads simply **Multi-Stream**.
+
 ## [1.0.51] - 2026-12-22
 
 ### Performance page

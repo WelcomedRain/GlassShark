@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Clock } from 'lucide-react';
+import { AlertCircle, Clock, Download, ZoomIn } from 'lucide-react';
 import type { ThemeTokens } from '../types/theme';
 import type { VitalsRow, VitalsTier } from '../types/desktop';
+import { downloadCsv } from '../utils/format';
 import {
   buildLaneSeries,
   columnsForWindow,
@@ -59,10 +60,10 @@ export const TIMELINE_RANGES: TimelineRange[] = [
  * `box` is a pastel of the same colour, pale enough for black text.
  */
 const COLORS = {
-  cpu: { light: '#1b64be', dark: '#338ced', box: '#a8c8f3' },
-  memory: { light: '#d99400', dark: '#d28e05', box: '#f8d587' },
-  gpu: { light: '#00a88a', dark: '#12b39a', box: '#92dfcc' },
-  disk: { light: '#c92a5f', dark: '#d43d6f', box: '#f5b0c6' },
+  cpu: { light: '#1b64be', dark: '#338ced', box: '#a8c8f3', darkBox: 'rgba(51, 140, 237, 0.22)' },
+  memory: { light: '#d99400', dark: '#d28e05', box: '#f8d587', darkBox: 'rgba(210, 142, 5, 0.22)' },
+  gpu: { light: '#00a88a', dark: '#12b39a', box: '#92dfcc', darkBox: 'rgba(18, 179, 154, 0.22)' },
+  disk: { light: '#c92a5f', dark: '#d43d6f', box: '#f5b0c6', darkBox: 'rgba(212, 61, 111, 0.22)' },
   // The same blue and violet the speed test beside it uses for these.
   down: { light: '#0284c7', dark: '#38a5e0' },
   up: { light: '#7c3aed', dark: '#8b5cf6' },
@@ -74,7 +75,7 @@ const COLORS = {
 interface SeriesDef {
   field: string;
   name: string;
-  color: { light: string; dark: string; box?: string };
+  color: { light: string; dark: string; box?: string; darkBox?: string };
   /** Said on hover when this machine has no such reading. */
   absent: string;
   /** Shown as a figure only, for a reading in a different unit to its chart. */
@@ -366,6 +367,12 @@ interface PerformanceTimelineProps {
   /** Speed tests, marked on the network chart and not counted as ordinary use. */
   speedTests: SpeedTestWindow[];
   rangeId: string;
+  refreshMs?: number;
+  lastLoadedAt?: number;
+  onRefreshNow?: () => void;
+  isZoomed?: boolean;
+  onZoomToWindow?: (range: { fromMs: number; toMs: number }) => void;
+  onResetZoom?: () => void;
   onRangeChange: (id: string) => void;
   selection: { fromMs: number; toMs: number } | null;
   /** Notified when the reader drags out a window, or clears one. */
@@ -385,6 +392,12 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
   coverageFromMs,
   speedTests,
   rangeId,
+  refreshMs = 30000,
+  lastLoadedAt = Date.now(),
+  onRefreshNow,
+  isZoomed = false,
+  onZoomToWindow,
+  onResetZoom,
   onRangeChange,
   selection,
   onSelectWindow,
@@ -392,9 +405,23 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
   const [hover, setHover] = useState<number | null>(null);
+  const [pinned, setPinned] = useState<number | null>(null);
+  const [countdownNow, setCountdownNow] = useState<number>(() => Date.now());
   /** Steps from the ordinary range per chart: up shows more, 'full' everything. */
   const [zoom, setZoom] = useState<Record<string, number | 'full'>>({});
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
+
+  // Tick the 30-second vertical drain countdown once per second while auto-refreshing
+  useEffect(() => {
+    if (isZoomed || refreshMs <= 0) return undefined;
+    setCountdownNow(Date.now());
+    const id = window.setInterval(() => setCountdownNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isZoomed, refreshMs, lastLoadedAt]);
+
+  const remainingMs = Math.max(0, refreshMs - Math.max(0, countdownNow - lastLoadedAt));
+  const remainingFrac = refreshMs > 0 ? Math.min(1, remainingMs / refreshMs) : 0;
+  const remainingSec = Math.ceil(remainingMs / 1000);
 
   const isDark = tokens.isDark;
   const span = Math.max(1, toMs - fromMs);
@@ -542,9 +569,19 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
     const lo = Math.min(next.from, next.to);
     const hi = Math.max(next.from, next.to);
     setDrag(null);
-    // A click rather than a drag clears the window instead of choosing one of
-    // nearly zero length, which no reading could be made from.
-    onSelectWindow(hi - lo < 0.01 ? null : { fromMs: fromMs + lo * span, toMs: fromMs + hi * span });
+    // A click rather than a drag clears a window if one is active, or pins/unpins
+    // the shared crosshair at that exact moment so all 4 charts stay frozen to read.
+    if (hi - lo < 0.01) {
+      if (selection) {
+        onSelectWindow(null);
+      } else {
+        const at = (lo + hi) / 2;
+        setPinned((prev) => (prev !== null && Math.abs(prev - at) < 0.015 ? null : at));
+      }
+      return;
+    }
+    setPinned(null);
+    onSelectWindow({ fromMs: fromMs + lo * span, toMs: fromMs + hi * span });
   };
 
   const band = useMemo(() => {
@@ -555,19 +592,25 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
     return to > from ? { from, to } : null;
   }, [drag, selection, fromMs, span]);
 
-  // A range change moves the clock under the pointer, so an old reading would
-  // be labelled with a moment nobody pointed at.
-  useEffect(() => setHover(null), [rangeId]);
+  // A range or zoom change moves the clock under the pointer, so clear hover & pin.
+  useEffect(() => {
+    setHover(null);
+    setPinned(null);
+  }, [rangeId, isZoomed, fromMs, toMs]);
 
-  const hoverColumn = hover === null ? null : Math.min(columnCount - 1, Math.floor(hover * columnCount));
+  const activeCursor = hover !== null ? hover : pinned;
+  const isPinnedActive = hover === null && pinned !== null;
+  const hoverColumn =
+    activeCursor === null ? null : Math.min(columnCount - 1, Math.floor(activeCursor * columnCount));
   const valueAt = (b: BuiltSeries): number | null =>
     hoverColumn === null ? null : (b.series.columns[hoverColumn]?.avg ?? null);
-  const hoverMs = hover === null ? null : fromMs + hover * span;
+  const hoverMs = activeCursor === null ? null : fromMs + activeCursor * span;
   // Within a column's width, so the marker can be hit on a long view.
   const hoverTest =
     hoverMs !== null &&
     testsShown.some((w) => hoverMs >= w.fromMs - span / columnCount && hoverMs <= w.toMs + span / columnCount);
-  const hoverUnrecorded = hover !== null && gaps.some((g) => hover >= g.from && hover < g.to);
+  const hoverUnrecorded =
+    activeCursor !== null && gaps.some((g) => activeCursor >= g.from && activeCursor < g.to);
 
   const toggle = (field: string) =>
     setHidden((prev) => {
@@ -576,13 +619,57 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
       return next;
     });
 
+  const handleExportCsv = () => {
+    const exportFrom = selection ? selection.fromMs : fromMs;
+    const exportTo = selection ? selection.toMs : toMs;
+    const slice = rows.filter((r) => r.t >= exportFrom && r.t <= exportTo);
+    const memByT = new Map<number, number | undefined>();
+    for (const m of memRows) {
+      memByT.set(m.t, (m as VitalsRow & { memPct?: number }).memPct);
+    }
+    const label = selection ? 'selection' : isZoomed ? 'zoomed' : rangeId;
+    downloadCsv(
+      `glassshark-performance-${label}.csv`,
+      [
+        'Timestamp (ISO)',
+        'CPU %',
+        'Memory %',
+        'GPU %',
+        'Disk Load %',
+        'Net Down (Mbps)',
+        'Net Up (Mbps)',
+        'Disk Read (MB/s)',
+        'Disk Write (MB/s)',
+        'Disk Queue',
+        'CPU Temp (C)',
+        'GPU Temp (C)',
+      ],
+      slice.map((r) => [
+        new Date(r.t).toISOString(),
+        r.cpuPct ?? '',
+        memByT.get(r.t) !== undefined ? Number(memByT.get(r.t)!.toFixed(1)) : '',
+        r.gpuPct ?? '',
+        r.diskBusyPct ?? '',
+        r.netInMbps ?? '',
+        r.netOutMbps ?? '',
+        r.diskReadMBs ?? '',
+        r.diskWriteMBs ?? '',
+        r.diskQueue ?? '',
+        r.cpuTempC ?? '',
+        r.gpuTempC ?? '',
+      ])
+    );
+  };
+
   const rangeLabel = TIMELINE_RANGES.find((r) => r.id === rangeId)?.label ?? '';
   const describing =
-    hover !== null
-      ? `${formatMoment(fromMs + hover * span, span)}${hoverUnrecorded ? ' · not recorded' : hoverTest ? ' · speed test running' : ''}`
+    activeCursor !== null
+      ? `${isPinnedActive ? 'Pinned · ' : ''}${formatMoment(fromMs + activeCursor * span, span)}${hoverUnrecorded ? ' · not recorded' : hoverTest ? ' · speed test running' : ''}`
       : selection
         ? `Average and peak, ${formatMoment(selection.fromMs, span)} to ${formatMoment(selection.toMs, span)}`
-        : `Latest readings, with average and peak over the last ${rangeLabel}`;
+        : isZoomed
+          ? `Zoomed window, ${formatMoment(fromMs, span)} to ${formatMoment(toMs, span)}`
+          : `Latest readings, with average and peak over the last ${rangeLabel}`;
 
   const renderPlot = (chart: BuiltChart, sizing: string, isFirst: boolean) => (
     <div className={`flex flex-1 gap-2 ${sizing}`}>
@@ -652,11 +739,14 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
             aria-hidden="true"
           />
         )}
-        {hover !== null && (
+        {activeCursor !== null && (
           <>
             <div
               className="absolute inset-y-0 w-px"
-              style={{ left: `${hover * 100}%`, background: tokens.graphColors.crosshair }}
+              style={{
+                left: `${activeCursor * 100}%`,
+                background: isPinnedActive ? '#0284c7' : tokens.graphColors.crosshair,
+              }}
               aria-hidden="true"
             />
             {chart.built.map((b) => {
@@ -667,7 +757,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                   key={b.def.field}
                   className="absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-white dark:ring-[#0B0F17]"
                   style={{
-                    left: `${hover * 100}%`,
+                    left: `${activeCursor * 100}%`,
                     top: `${100 - Math.min(100, Math.max(0, (v / chart.top) * 100))}%`,
                     background: b.color,
                   }}
@@ -701,36 +791,101 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
 
   return (
     <section className={`flex h-full flex-col rounded-xl border p-4 sm:p-5 ${tokens.surface}`}>
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <h3 className="text-sm font-semibold">Recorded History</h3>
-        <div className={`flex items-center gap-0.5 rounded-lg ${tokens.segmentedBg} p-0.5`} role="group" aria-label="How far back to show">
-          {TIMELINE_RANGES.map((r) => (
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <div className="flex items-center gap-2.5">
+          <h3 className="text-sm font-semibold">Recorded History</h3>
+          {/* Slim vertical thermometer drain gauge for the 30-second refresh cadence (click to refresh now) */}
+          {!isZoomed && refreshMs > 0 && (
             <button
-              key={r.id}
               type="button"
-              onClick={() => onRangeChange(r.id)}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                r.id === rangeId
-                  ? `${tokens.segmentedActive} text-slate-900 dark:text-white`
-                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100'
-              }`}
-              aria-pressed={r.id === rangeId}
+              onClick={() => onRefreshNow?.()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200/90 bg-slate-50/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-slate-500 transition-colors hover:border-sky-400/60 hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-400 dark:hover:border-sky-400/50 dark:hover:text-sky-300"
+              title={`Next reading in ${remainingSec}s — click to refresh now`}
+              aria-label={`Next reading in ${remainingSec} seconds. Click to refresh now.`}
             >
-              {r.label}
+              <span
+                className="flex h-3.5 w-1.5 flex-col justify-end overflow-hidden rounded-full bg-slate-200 dark:bg-white/15"
+                aria-hidden="true"
+              >
+                <span
+                  className="w-full rounded-full bg-sky-500 transition-[height] duration-700 ease-linear"
+                  style={{ height: `${Math.round(remainingFrac * 100)}%` }}
+                />
+              </span>
+              <span>{loading ? '…' : `${remainingSec}s`}</span>
             </button>
-          ))}
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className={`flex items-center gap-0.5 rounded-lg ${tokens.segmentedBg} p-0.5`} role="group" aria-label="How far back to show">
+            {TIMELINE_RANGES.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => onRangeChange(r.id)}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  !isZoomed && r.id === rangeId
+                    ? `${tokens.segmentedActive} text-slate-900 dark:text-white`
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+                aria-pressed={!isZoomed && r.id === rangeId}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={!anyData}
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-40 ${CONTROL}`}
+            title={selection ? 'Export selected window to CSV' : 'Export visible range to CSV'}
+          >
+            <Download className="h-3 w-3" />
+            CSV
+          </button>
         </div>
       </div>
 
-      <div className="mt-1.5 flex min-h-[18px] items-center gap-2 text-xs text-slate-500 dark:text-slate-400" aria-live="off">
-        <span className={hover !== null || selection ? 'font-medium text-slate-700 dark:text-slate-200' : ''}>{describing}</span>
-        {selection && hover === null && (
+      <div className="mt-1.5 flex flex-wrap min-h-[18px] items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400" aria-live="off">
+        <span className={activeCursor !== null || selection || isZoomed ? 'font-medium text-slate-700 dark:text-slate-200' : ''}>{describing}</span>
+        {isPinnedActive && (
           <button
             type="button"
-            onClick={() => onSelectWindow(null)}
+            onClick={() => setPinned(null)}
             className="underline decoration-dotted underline-offset-2 hover:text-slate-700 dark:hover:text-slate-200"
           >
-            clear
+            unpin
+          </button>
+        )}
+        {selection && hover === null && (
+          <>
+            {onZoomToWindow && (
+              <button
+                type="button"
+                onClick={() => onZoomToWindow(selection)}
+                className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[11px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+              >
+                <ZoomIn className="h-3 w-3" />
+                Zoom into window
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onSelectWindow(null)}
+              className="underline decoration-dotted underline-offset-2 hover:text-slate-700 dark:hover:text-slate-200"
+            >
+              clear
+            </button>
+          </>
+        )}
+        {isZoomed && onResetZoom && (
+          <button
+            type="button"
+            onClick={onResetZoom}
+            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-white/20 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:bg-white/15"
+          >
+            Back to {rangeLabel}
           </button>
         )}
         {loading && !anyData && <span>Reading…</span>}
@@ -767,6 +922,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
             setHover((h) => Math.min(1, Math.max(0, (h ?? 1) + by)));
           } else if (e.key === 'Escape') {
             setHover(null);
+            setPinned(null);
           }
         }}
         onBlur={() => setHover(null)}
@@ -807,9 +963,12 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
           <div className="mb-2.5 grid grid-cols-2 gap-2 pl-11 sm:grid-cols-4">
             {load.built.map((b) => {
               const off = hidden.has(b.def.field);
-              const main = hover !== null ? valueAt(b) : latest[b.def.field];
+              const main = activeCursor !== null ? valueAt(b) : latest[b.def.field];
               const name =
                 b.def.field === 'memPct' && installedGB ? `Memory of ${Math.round(installedGB)} GB` : b.def.name;
+              const activeCardStyle = isDark
+                ? { borderColor: b.color, background: b.def.color.darkBox, color: '#f1f5f9' }
+                : { borderColor: b.color, background: b.def.color.box, color: '#0b0f17' };
               return (
                 <button
                   key={b.def.field}
@@ -817,16 +976,20 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                   onClick={() => toggle(b.def.field)}
                   aria-pressed={!off}
                   title={b.stats ? `${off ? 'Show' : 'Hide'} ${b.def.name} on the chart` : b.def.absent}
-                  // Filled with a pastel of the line's colour, and only outlined when hidden.
+                  // Light mode: pastel fill with dark text; Dark mode: translucent tint with crisp light text.
                   className={`rounded-lg border-2 px-2.5 py-1.5 text-left transition-colors ${off ? 'text-slate-500 dark:text-slate-400' : ''}`}
-                  style={off ? { borderColor: b.color } : { borderColor: b.color, background: b.def.color.box, color: '#0b0f17' }}
+                  style={off ? { borderColor: b.color } : activeCardStyle}
                 >
                   <span className="block truncate text-xs font-semibold">{name}</span>
                   <span className="mt-0.5 flex items-baseline gap-1.5 leading-tight">
                     <span className="text-2xl font-semibold tabular-nums">
                       {main === null ? '—' : b.def.format?.(main) ?? load.def.format(main)}
                     </span>
-                    <span className="truncate text-[11px] font-medium">{hover !== null ? 'at pointer' : 'now'}</span>
+                    {activeCursor !== null && (
+                      <span className="truncate text-[11px] font-medium">
+                        {isPinnedActive ? 'pinned' : 'at pointer'}
+                      </span>
+                    )}
                   </span>
                   <span className="block truncate text-[11px] font-medium tabular-nums">
                     {b.stats
@@ -891,7 +1054,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
               </span>
               <span className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                 {chart.built.map((b) => {
-                  const main = hover !== null ? valueAt(b) : latest[b.def.field];
+                  const main = activeCursor !== null ? valueAt(b) : latest[b.def.field];
                   const f = b.def.format ?? chart.def.format;
                   const body = (
                     <>
@@ -960,7 +1123,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
           </span>
         )}
         {charts.some((c) => c.offChart.length > 0) && <span>↑ Went off the top, to the figure shown.</span>}
-        <span>Point at a graph to read one moment, or drag across it to measure a stretch.</span>
+        <span>Point to read, click to pin, or drag across a graph to measure and zoom.</span>
       </div>
     </section>
   );

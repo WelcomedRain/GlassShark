@@ -23,13 +23,17 @@ export interface VitalsHistory {
   toMs: number;
   /** Oldest sample anywhere on disk, for saying how far back the page can see. */
   coverageFromMs: number | null;
-  /** Re-read now. */
+  /** Timestamp (ms) when the current readings finished loading. */
+  lastLoadedAt: number;
+  /** Re-read now (and restart the refresh countdown). */
   refresh: () => void;
 }
 
 export interface VitalsHistoryOptions {
   /** How far back from now to read. */
   spanMs: number;
+  /** Optional fixed historical window (when zoomed into a dragged selection). */
+  customWindow?: { fromMs: number; toMs: number } | null;
   /** How often to re-read. Zero or less disables refreshing. */
   refreshMs?: number;
   /** Skip reading entirely, for a page that is not on screen. */
@@ -37,7 +41,9 @@ export interface VitalsHistoryOptions {
 }
 
 export function useVitalsHistory(options: VitalsHistoryOptions): VitalsHistory {
-  const { spanMs, refreshMs = 30000, enabled = true } = options;
+  const { spanMs, customWindow = null, refreshMs = 30000, enabled = true } = options;
+  const customFrom = customWindow?.fromMs ?? null;
+  const customTo = customWindow?.toMs ?? null;
 
   const [state, setState] = useState<{
     rows: VitalsRow[];
@@ -46,12 +52,22 @@ export function useVitalsHistory(options: VitalsHistoryOptions): VitalsHistory {
     error: string | null;
     fromMs: number;
     toMs: number;
+    lastLoadedAt: number;
   }>(() => {
     const now = Date.now();
-    return { rows: [], tier: null, stepMs: null, error: null, fromMs: now - spanMs, toMs: now };
+    return {
+      rows: [],
+      tier: null,
+      stepMs: null,
+      error: null,
+      fromMs: customFrom ?? now - spanMs,
+      toMs: customTo ?? now,
+      lastLoadedAt: now,
+    };
   });
   const [loading, setLoading] = useState(false);
   const [coverageFromMs, setCoverageFromMs] = useState<number | null>(null);
+  const [refreshEpoch, setRefreshEpoch] = useState(0);
 
   // A read in flight must not overwrite a newer one that has already landed,
   // which is easy to hit by clicking through the range buttons quickly.
@@ -60,14 +76,15 @@ export function useVitalsHistory(options: VitalsHistoryOptions): VitalsHistory {
   const read = useCallback(async () => {
     const api = typeof window !== 'undefined' ? window.glasssharkDesktop : undefined;
     if (!api?.readVitals) {
-      setState((prev) => ({ ...prev, rows: [], error: null }));
+      setState((prev) => ({ ...prev, rows: [], error: null, lastLoadedAt: Date.now() }));
       return;
     }
     const ticket = requestRef.current + 1;
     requestRef.current = ticket;
     setLoading(true);
-    const toMs = Date.now();
-    const fromMs = toMs - spanMs;
+    const now = Date.now();
+    const toMs = customTo ?? now;
+    const fromMs = customFrom ?? toMs - spanMs;
     try {
       const res = await api.readVitals(fromMs, toMs);
       if (requestRef.current !== ticket) return;
@@ -80,6 +97,7 @@ export function useVitalsHistory(options: VitalsHistoryOptions): VitalsHistory {
         error: res?.ok === false ? res.error || 'History could not be read.' : null,
         fromMs,
         toMs,
+        lastLoadedAt: Date.now(),
       });
     } catch (err) {
       if (requestRef.current !== ticket) return;
@@ -89,19 +107,21 @@ export function useVitalsHistory(options: VitalsHistoryOptions): VitalsHistory {
         error: err instanceof Error ? err.message : 'History could not be read.',
         fromMs,
         toMs,
+        lastLoadedAt: Date.now(),
       }));
     } finally {
       if (requestRef.current === ticket) setLoading(false);
     }
-  }, [spanMs]);
+  }, [spanMs, customFrom, customTo]);
 
   useEffect(() => {
     if (!enabled) return;
     void read();
-    if (refreshMs <= 0) return undefined;
+    // Pause auto-refresh while inspecting a fixed zoomed historical window
+    if (refreshMs <= 0 || customFrom !== null) return undefined;
     const timer = window.setInterval(() => void read(), refreshMs);
     return () => window.clearInterval(timer);
-  }, [enabled, read, refreshMs]);
+  }, [enabled, read, refreshMs, customFrom, refreshEpoch]);
 
   // How far back anything exists. Read once: it only moves when the oldest
   // record is finally overwritten, which is days away.
@@ -136,6 +156,7 @@ export function useVitalsHistory(options: VitalsHistoryOptions): VitalsHistory {
     fromMs: state.fromMs,
     toMs: state.toMs,
     coverageFromMs,
-    refresh: () => void read(),
+    lastLoadedAt: state.lastLoadedAt,
+    refresh: () => setRefreshEpoch((e) => e + 1),
   };
 }

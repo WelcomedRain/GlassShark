@@ -39,6 +39,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
 }) => {
   const [rangeId, setRangeId] = useState<string>('6h');
   const [selection, setSelection] = useState<{ fromMs: number; toMs: number } | null>(null);
+  const [zoomedWindow, setZoomedWindow] = useState<{ fromMs: number; toMs: number } | null>(null);
 
   const range = useMemo(
     () => TIMELINE_RANGES.find((r) => r.id === rangeId) ?? TIMELINE_RANGES[1],
@@ -46,20 +47,31 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
   );
 
   const showHistory = isWindowsDesktop && !isFocusMode;
+  const refreshMs = 30000;
   const history = useVitalsHistory({
     spanMs: range.spanMs,
+    customWindow: zoomedWindow,
     // Slow on purpose: this is a page for looking back, and a chart that
     // redraws constantly would make a long view twitch for nothing.
-    refreshMs: 30000,
+    refreshMs,
     enabled: showHistory,
   });
   // Beyond six hours the history comes as minutes, a minute or two behind, which
-  // is too coarse and too late for the figures marked "now".
-  const wantsRecent = range.spanMs > 6 * 3600 * 1000;
-  const recent = useVitalsHistory({ spanMs: 120000, refreshMs: 30000, enabled: showHistory && wantsRecent });
+  // is too coarse and too late for the latest figures (also used while zoomed into an older stretch).
+  const wantsRecent = Boolean(zoomedWindow) || range.spanMs > 6 * 3600 * 1000;
+  const recent = useVitalsHistory({
+    spanMs: 120000,
+    refreshMs,
+    enabled: showHistory && wantsRecent,
+  });
   // Re-read along with the history, so a test just run is recognised by the
   // same refresh that brings its traffic in.
   const speedTests = useMemo(() => loadTestWindows(), [history.rows]);
+
+  const handleRefreshNow = () => {
+    history.refresh();
+    if (wantsRecent) recent.refresh();
+  };
 
   return (
     <SpeedTestView
@@ -82,8 +94,21 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
             coverageFromMs={history.coverageFromMs}
             speedTests={speedTests}
             rangeId={rangeId}
+            refreshMs={refreshMs}
+            lastLoadedAt={history.lastLoadedAt}
+            onRefreshNow={handleRefreshNow}
+            isZoomed={Boolean(zoomedWindow)}
+            onZoomToWindow={(win) => {
+              setZoomedWindow(win);
+              setSelection(null);
+            }}
+            onResetZoom={() => {
+              setZoomedWindow(null);
+              setSelection(null);
+            }}
             onRangeChange={(id) => {
               setRangeId(id);
+              setZoomedWindow(null);
               // A window chosen inside the old range rarely makes sense in the
               // new one, so it is dropped rather than rescaled.
               setSelection(null);

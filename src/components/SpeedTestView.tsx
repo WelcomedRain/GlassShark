@@ -708,11 +708,15 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
           : `Multi-Stream · ${isWindowsDesktop ? '8' : '6'} Parallel Down`
     : inspectedRecord
       ? inspectedRecord.mode === 'single'
-        ? `Single-Stream · ${formatRunDate(inspectedRecord.timestamp)}`
+        ? 'Single-Stream'
         : inRail
-          ? `Multi-Stream · ${formatRunDate(inspectedRecord.timestamp)}`
-          : `Multi-Stream (${multiStreamSpec}) · ${formatRunDate(inspectedRecord.timestamp)}`
+          ? 'Multi-Stream'
+          : `Multi-Stream (${multiStreamSpec})`
       : 'Full Diagnostic · Single → Multi';
+
+  const isViewingLatestRecord = Boolean(
+    inspectedRecord && (!history[0] || history[0].id === inspectedRecord.id)
+  );
 
   // Stepper states: 1. Ping -> 2. Single-Stream -> 3. Multi-Stream
   const pingStepState: 'pending' | 'active' | 'done' =
@@ -1146,6 +1150,19 @@ export const SpeedTestView: React.FC<SpeedTestViewProps> = ({
             </div>
             )}
           </div>
+
+          {/* Standalone Last Test / Selected Test timestamp covering both Single-Stream and Multi-Stream */}
+          {!isRunning && inspectedRecord && (
+            <div className="mt-1.5 flex items-center justify-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                {isViewingLatestRecord ? 'Last Test' : 'Selected Test'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                {formatRunDate(inspectedRecord.timestamp)}
+              </span>
+            </div>
+          )}
 
           {/* Upper-Left Docked Compact Single-Stream Box (glides into upper-left corner without shifting Hero Meter) */}
           <div className={inRail ? 'relative mt-2 [container-type:inline-size]' : 'contents'}>
