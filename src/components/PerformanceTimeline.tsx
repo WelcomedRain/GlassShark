@@ -56,14 +56,12 @@ export const TIMELINE_RANGES: TimelineRange[] = [
  * Checked for colour-blind separation across every pair, not just neighbours,
  * because any of these lines can cross any other. A colour belongs to a
  * component wherever it appears: CPU temperature is CPU blue.
- *
- * `box` is a pastel of the same colour, pale enough for black text.
  */
 const COLORS = {
-  cpu: { light: '#1b64be', dark: '#338ced', box: '#a8c8f3', darkBox: 'rgba(51, 140, 237, 0.22)' },
-  memory: { light: '#d99400', dark: '#d28e05', box: '#f8d587', darkBox: 'rgba(210, 142, 5, 0.22)' },
-  gpu: { light: '#00a88a', dark: '#12b39a', box: '#92dfcc', darkBox: 'rgba(18, 179, 154, 0.22)' },
-  disk: { light: '#c92a5f', dark: '#d43d6f', box: '#f5b0c6', darkBox: 'rgba(212, 61, 111, 0.22)' },
+  cpu: { light: '#1b64be', dark: '#338ced' },
+  memory: { light: '#d99400', dark: '#d28e05' },
+  gpu: { light: '#00a88a', dark: '#12b39a' },
+  disk: { light: '#c92a5f', dark: '#d43d6f' },
   // The same blue and violet the speed test beside it uses for these.
   down: { light: '#0284c7', dark: '#38a5e0' },
   up: { light: '#7c3aed', dark: '#8b5cf6' },
@@ -75,7 +73,7 @@ const COLORS = {
 interface SeriesDef {
   field: string;
   name: string;
-  color: { light: string; dark: string; box?: string; darkBox?: string };
+  color: { light: string; dark: string };
   /** Said on hover when this machine has no such reading. */
   absent: string;
   /** Shown as a figure only, for a reading in a different unit to its chart. */
@@ -115,6 +113,7 @@ const LOAD_CHART: ChartDef = {
     { top: 25, steps: 5 },
     { top: 50, steps: 5 },
     { top: 75, steps: 3 },
+    { top: 90, steps: 3 },
     { top: 100, steps: 4 },
   ],
   series: [
@@ -265,78 +264,84 @@ interface BuiltChart {
   hasData: boolean;
 }
 
-/** 270° open radial arc gauge with centered readout, matching the Hardware Focus HUD aesthetic. */
-const MiniLoadArc: React.FC<{
+/** A soft wash of a line's own colour over the card's base, so the card belongs to it. */
+const cardTint = (color: string, percent: number, isDark: boolean) =>
+  `color-mix(in srgb, ${color} ${percent}%, ${isDark ? '#0B0F17' : '#ffffff'})`;
+
+/** The arc sweeps 270°, starting at the lower left. */
+const DIAL_SIZE = 118;
+const DIAL_STROKE = 10;
+const DIAL_RIM = '#808080';
+
+/**
+ * One Load reading as a dial: the arc is the reading, and the window's average
+ * and peak ride on the same scale, so "6% now, but it reached 79%" is one look.
+ */
+const LoadDial: React.FC<{
   value: number | null;
   formatted: string;
+  stats: { avg: number; peak: number } | null;
   sublabel?: string;
   color: string;
-  muted?: boolean;
-  isDark?: boolean;
-}> = ({ value, formatted, sublabel, color, muted = false, isDark = false }) => {
-  const size = 68;
-  const stroke = 6;
-  const r = (size - stroke) / 2;
-  const circ = 2 * Math.PI * r;
-  const arcLen = circ * 0.75; // 270° sweep
-  const clamped = value === null || muted ? 0 : Math.max(0, Math.min(100, value));
-  const fillLen = (clamped / 100) * arcLen;
-  const trackColor = muted
-    ? isDark
-      ? 'rgba(148,163,184,0.18)'
-      : 'rgba(15,23,42,0.10)'
-    : isDark
-      ? 'rgba(255,255,255,0.14)'
-      : 'rgba(15,23,42,0.11)';
+  isDark: boolean;
+}> = ({ value, formatted, stats, sublabel, color, isDark }) => {
+  const centre = DIAL_SIZE / 2;
+  // Room outside the arc for the peak marker.
+  const r = (DIAL_SIZE - DIAL_STROKE) / 2 - 5;
+  const rimR = r + DIAL_STROKE / 2 + 0.5;
+  const sweep = (radius: number, percent: number) => {
+    const circumference = 2 * Math.PI * radius;
+    return `${circumference * 0.75 * (percent / 100)} ${circumference}`;
+  };
+  const clamp = (v: number) => Math.max(0, Math.min(100, v));
+  const pointAt = (percent: number, radius: number) => {
+    const angle = ((135 + clamp(percent) * 2.7) * Math.PI) / 180;
+    return { x: centre + radius * Math.cos(angle), y: centre + radius * Math.sin(angle) };
+  };
+  const face = isDark ? '#0B0F17' : '#ffffff';
+  const ink = isDark ? '#e2e8f0' : '#1e293b';
+  const filled = value === null ? 0 : clamp(value);
+  const avgAt = stats && pointAt(stats.avg, r);
+  const peakFrom = stats && pointAt(stats.peak, r - DIAL_STROKE / 2 - 1);
+  const peakTo = stats && pointAt(stats.peak, r + DIAL_STROKE / 2 + 5);
 
   return (
-    <div className="relative shrink-0 select-none" style={{ width: size, height: size }} aria-hidden="true">
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-        <g transform={`rotate(135 ${size / 2} ${size / 2})`}>
+    <div className="relative shrink-0 select-none" style={{ width: DIAL_SIZE, height: DIAL_SIZE }}>
+      <svg width={DIAL_SIZE} height={DIAL_SIZE} aria-hidden="true">
+        <circle cx={centre} cy={centre} r={r} fill={face} />
+        <g transform={`rotate(135 ${centre} ${centre})`} fill="none">
+          <circle cx={centre} cy={centre} r={rimR} stroke={DIAL_RIM} strokeWidth={1} strokeDasharray={sweep(rimR, 100)} />
           <circle
-            cx={size / 2}
-            cy={size / 2}
+            cx={centre}
+            cy={centre}
             r={r}
-            fill="none"
-            stroke={trackColor}
-            strokeWidth={stroke}
-            strokeDasharray={`${arcLen} ${circ}`}
+            stroke={isDark ? '#2b303a' : '#e3e6ea'}
+            strokeWidth={DIAL_STROKE}
             strokeLinecap="round"
+            strokeDasharray={sweep(r, 100)}
           />
-          {fillLen > 0.5 && (
+          {filled > 0.2 && (
             <circle
-              cx={size / 2}
-              cy={size / 2}
+              cx={centre}
+              cy={centre}
               r={r}
-              fill="none"
               stroke={color}
-              strokeWidth={stroke}
-              strokeDasharray={`${fillLen} ${circ}`}
+              strokeWidth={DIAL_STROKE}
               strokeLinecap="round"
+              strokeDasharray={sweep(r, filled)}
               className="transition-[stroke-dasharray] duration-300 ease-out"
             />
           )}
         </g>
+        {peakFrom && peakTo && (
+          <line x1={peakFrom.x} y1={peakFrom.y} x2={peakTo.x} y2={peakTo.y} stroke={ink} strokeWidth={2} strokeLinecap="round" />
+        )}
+        {avgAt && <circle cx={avgAt.x} cy={avgAt.y} r={2.6} fill={face} stroke={ink} strokeWidth={1.4} />}
       </svg>
       <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-        <span
-          className={`text-base font-bold leading-none tabular-nums ${
-            muted
-              ? 'text-slate-400 dark:text-slate-500'
-              : 'text-slate-900 dark:text-slate-100'
-          }`}
-        >
-          {formatted}
-        </span>
+        <span className="text-[28px] font-bold leading-none tabular-nums text-slate-900 dark:text-slate-50">{formatted}</span>
+        {sublabel && <span className="mt-0.5 text-[10px] leading-none text-slate-600 dark:text-slate-300">{sublabel}</span>}
       </div>
-      {sublabel && (
-        <span
-          className="pointer-events-none absolute inset-x-0 bottom-0.5 text-center text-[9px] font-semibold uppercase tracking-wide leading-none"
-          style={{ color: muted ? undefined : color }}
-        >
-          {sublabel}
-        </span>
-      )}
     </div>
   );
 };
@@ -1240,7 +1245,7 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                 <button
                   type="button"
                   onClick={() => onRefreshNow?.()}
-                  className="group flex h-full items-center gap-1 rounded py-0.5 text-slate-500 transition-colors hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-300"
+                  className="group flex h-full items-center gap-1.5 rounded text-slate-500 transition-colors hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100"
                   title={`Next reading in ${remainingSec}s — click to refresh now`}
                   aria-label={`Next reading in ${remainingSec} seconds. Click to refresh now.`}
                 >
@@ -1248,11 +1253,11 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                     {loading ? '…' : `${remainingSec}s`}
                   </span>
                   <span
-                    className="flex h-full w-2 flex-col justify-end overflow-hidden rounded-full bg-slate-300/80 dark:bg-white/15"
+                    className="flex h-full w-[3px] flex-col justify-end overflow-hidden rounded-full bg-slate-300 dark:bg-white/10"
                     aria-hidden="true"
                   >
                     <span
-                      className={`w-full rounded-full bg-sky-500 ${
+                      className={`w-full rounded-full bg-slate-500 dark:bg-slate-400 ${
                         isInstantRefill ? 'transition-none' : 'transition-[height] duration-700 ease-linear'
                       }`}
                       style={{ height: `${Math.round(remainingFrac * 100)}%` }}
@@ -1269,11 +1274,6 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                 main === null ? '—' : b.def.format?.(main) ?? load.def.format(main);
               const name =
                 b.def.field === 'memPct' && installedGB ? `Memory of ${Math.round(installedGB)} GB` : b.def.name;
-              const leftPaneStyle = off
-                ? undefined
-                : isDark
-                  ? { background: b.def.color.darkBox, color: '#f1f5f9' }
-                  : { background: b.def.color.box, color: '#0b0f17' };
               return (
                 <button
                   key={b.def.field}
@@ -1281,43 +1281,40 @@ export const PerformanceTimeline: React.FC<PerformanceTimelineProps> = ({
                   onClick={() => toggle(b.def.field)}
                   aria-pressed={!off}
                   title={b.stats ? `${off ? 'Show' : 'Hide'} ${b.def.name} on the chart` : b.def.absent}
-                  className={`flex items-stretch overflow-hidden rounded-lg border-2 text-left transition-colors ${
-                    off ? 'bg-slate-50/70 text-slate-500 dark:bg-white/[0.02] dark:text-slate-400' : ''
-                  }`}
-                  style={{ borderColor: b.color }}
+                  className={`@container flex min-w-0 flex-col items-center rounded-lg border px-1.5 py-2 transition-opacity ${off ? 'opacity-45' : ''}`}
+                  style={{
+                    background: cardTint(b.color, isDark ? 15 : 10, isDark),
+                    borderColor: cardTint(b.color, isDark ? 45 : 38, isDark),
+                  }}
                 >
-                  <div
-                    className="flex min-w-0 flex-1 flex-col justify-between px-2.5 py-2"
-                    style={leftPaneStyle}
-                  >
-                    <span className="block truncate text-xs font-semibold leading-tight">{name}</span>
-                    {b.stats ? (
-                      <div className="mt-1.5 space-y-0.5 tabular-nums">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-[11px] font-medium opacity-75">Avg</span>
-                          <span className="text-sm font-semibold leading-tight">{pct(b.stats.avg)}</span>
-                        </div>
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-[11px] font-medium opacity-75">Peak</span>
-                          <span className="text-sm font-semibold leading-tight">{pct(b.stats.peak)}</span>
-                        </div>
-                      </div>
-                    ) : (
-                      <span className="mt-1.5 block truncate text-[11px] font-medium opacity-75">
-                        no readings here
+                  <span className="flex max-w-full items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-50">
+                    <span className="h-[3px] w-3.5 shrink-0 rounded-full" style={{ background: b.color }} aria-hidden="true" />
+                    <span className="truncate">{name}</span>
+                  </span>
+                  <LoadDial
+                    value={off ? null : main}
+                    formatted={formattedMain}
+                    stats={off ? null : b.stats}
+                    sublabel={activeCursor !== null ? (isPinnedActive ? 'pinned' : 'at pointer') : undefined}
+                    color={b.color}
+                    isDark={isDark}
+                  />
+                  {b.stats ? (
+                    // One line where it fits, otherwise two; never cut short, since "43%" cut to "4" still reads as a figure.
+                    <span className="-mt-1.5 flex flex-col items-start gap-y-0.5 whitespace-nowrap text-xs tabular-nums text-slate-600 @[146px]:flex-row @[146px]:items-center @[146px]:gap-x-[5px] dark:text-slate-300">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-[7px] w-[7px] rounded-full border-[1.4px] border-slate-800 dark:border-slate-200" aria-hidden="true" />
+                        avg <span className="font-semibold text-slate-900 dark:text-slate-50">{pct(b.stats.avg)}</span>
                       </span>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center justify-center border-l border-slate-900/10 bg-white px-2.5 py-1.5 dark:border-white/10 dark:bg-[#0B0F17]">
-                    <MiniLoadArc
-                      value={main}
-                      formatted={formattedMain}
-                      sublabel={activeCursor !== null ? (isPinnedActive ? 'pinned' : 'hover') : undefined}
-                      color={b.color}
-                      muted={off}
-                      isDark={isDark}
-                    />
-                  </div>
+                      <span className="hidden @[146px]:inline" aria-hidden="true">–</span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2.5 w-[2px] rounded-full bg-slate-800 dark:bg-slate-200" aria-hidden="true" />
+                        peak <span className="font-semibold text-slate-900 dark:text-slate-50">{pct(b.stats.peak)}</span>
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="-mt-1.5 text-xs text-slate-600 dark:text-slate-300">no readings here</span>
+                  )}
                 </button>
               );
             })}

@@ -7,6 +7,24 @@ matching that version becomes the GitHub release notes, which GlassShark also
 shows in its own **Updates** panel. Add a new `## [x.y.z] - YYYY-MM-DD` section
 at the top before bumping the version in `package.json`.
 
+## [1.0.55] - 2026-12-24
+
+### Performance page
+
+- **Larger dials in the Load section.** The current reading is now clearly the
+  biggest figure, and the dial also marks the average and the peak, so you can
+  see at a glance that a drive at 6% now had reached 79%.
+- **Softer cards.** Each one has a light tint of its own colour around a white
+  dial, which sets the Load section apart from the rest of the page.
+- **The refresh countdown is slimmer and grey**, so it no longer looks like part
+  of the CPU card.
+- **The Load chart can top out at 90%**, where before it jumped from 75 to 100.
+
+### Fixed
+
+- **Average and peak figures were cut off in a narrower window**, so a 43% peak
+  could show as "4". They now move onto separate lines when space is short.
+
 ## [1.0.54] - 2026-12-23
 
 ### Performance page
